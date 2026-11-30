@@ -1,0 +1,4 @@
+exclude = ["target/**", "mutants.out*/**"]
+
+[formatting]
+indent_string = "    "

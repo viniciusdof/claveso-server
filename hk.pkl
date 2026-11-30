@@ -1,0 +1,38 @@
+amends "package://github.com/jdx/hk/releases/download/v2.14.0/hk@2.14.0#/Config.pkl"
+import "package://github.com/jdx/hk/releases/download/v2.14.0/hk@2.14.0#/Builtins.pkl"
+
+fail_fast = true
+
+hooks {
+  ["pre-commit"] {
+    fix = false
+    stash = "git"
+    steps {
+      ["fmt-check"] {
+        check = "just fmt-check"
+      }
+      ["lint"] {
+        check = "just lint"
+        depends = "fmt-check"
+      }
+      ["spell"] {
+        check = "just spell"
+      }
+    }
+  }
+
+  ["commit-msg"] {
+    steps {
+      ["conventional-commit"] = Builtins.check_conventional_commit
+    }
+  }
+
+  ["pre-push"] {
+    steps {
+      ["ci"] {
+        check = "just ci"
+        exclusive = true
+      }
+    }
+  }
+}
