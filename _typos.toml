@@ -1,2 +1,6 @@
+[default]
+# Argon2 PHC strings contain random base64 salts and digests.
+extend-ignore-re = ['\$argon2id\$[^"]+']
+
 [files]
 extend-exclude = ["target/", "mutants.out*/"]

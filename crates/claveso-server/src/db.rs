@@ -1,7 +1,5 @@
-//! SQLite connection pool with embedded migrations.
-
 use std::path::Path;
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use sqlx::SqlitePool;
 use sqlx::migrate::Migrator;
@@ -43,7 +41,6 @@ impl Database {
         Self::migrate(pool).await
     }
 
-    /// Fresh, migrated, private in-memory database.
     #[cfg(test)]
     pub async fn open_in_memory() -> Result<Self, DatabaseError> {
         use std::str::FromStr as _;
@@ -86,6 +83,15 @@ impl Database {
         }
         self.pool.close().await;
     }
+}
+
+#[must_use]
+pub fn now_ms() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |elapsed| {
+            i64::try_from(elapsed.as_millis()).unwrap_or(i64::MAX)
+        })
 }
 
 /// The database holds password hashes, so other local accounts must not read it.

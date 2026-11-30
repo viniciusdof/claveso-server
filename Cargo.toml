@@ -9,8 +9,12 @@ edition = "2024"
 [workspace.dependencies]
 claveso-protocol = { path = "crates/claveso-protocol" }
 
+argon2 = "0.6.0"
 axum = "0.8.9"
+getrandom = "0.4.3"
+governor = { version = "0.10.4", default-features = false, features = ["std"] }
 http-body-util = "0.1.5"
+ipnet = "2.12.3"
 opentelemetry = "0.33.1"
 opentelemetry-otlp = { version = "0.33.1", default-features = false, features = [
     "http-proto",
@@ -20,6 +24,7 @@ opentelemetry-otlp = { version = "0.33.1", default-features = false, features = 
 opentelemetry_sdk = { version = "0.33.1", features = ["rt-tokio"] }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
+sha2 = "0.11.3"
 sqlx = { version = "0.9.1", default-features = false, features = [
     "macros",
     "migrate",
@@ -32,6 +37,7 @@ tokio = { version = "1.54.1", features = [
     "net",
     "rt-multi-thread",
     "signal",
+    "sync",
 ] }
 toml = "1.2.3"
 tower = { version = "0.5.3", features = ["util"] }
@@ -48,6 +54,7 @@ tracing-subscriber = { version = "0.3.23", features = [
     "fmt",
     "json",
 ] }
+uuid = { version = "1.29.3", features = ["v7"] }
 utoipa = { version = "6.0.0", features = ["axum_extras"] }
 utoipa-axum = "0.3.0"
 utoipa-scalar = { version = "0.4.0", features = ["axum"] }

@@ -1,6 +1,7 @@
-//! Layered server configuration (defaults, optional TOML, `CLAVESO_*` env).
-
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::num::NonZeroU32;
+
+use ipnet::IpNet;
 use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
@@ -20,6 +21,24 @@ pub struct Config {
     pub openapi: OpenApiConfig,
 
     pub storage: StorageConfig,
+
+    pub auth: AuthConfig,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(default)]
+pub struct AuthConfig {
+    /// Login attempts allowed per client address (IPv6: per /64): a burst of
+    /// this size, refilled evenly over a minute.
+    pub login_attempts_per_minute: NonZeroU32,
+}
+
+impl Default for AuthConfig {
+    fn default() -> Self {
+        Self {
+            login_attempts_per_minute: NonZeroU32::new(5).unwrap_or(NonZeroU32::MIN),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -30,6 +49,10 @@ pub struct ServerConfig {
     pub port: u16,
     /// Allowed CORS origins (`["*"]` for any).
     pub cors_allowed_origins: Vec<String>,
+    /// Reverse proxies (addresses or CIDR ranges) whose `X-Forwarded-For` is
+    /// trusted to name the real client. Empty: the TCP peer is the client.
+    #[serde(deserialize_with = "deserialize_proxies")]
+    pub trusted_proxies: Vec<IpNet>,
 }
 
 impl Default for ServerConfig {
@@ -38,6 +61,7 @@ impl Default for ServerConfig {
             host: IpAddr::V4(Ipv4Addr::LOCALHOST),
             port: 3000,
             cors_allowed_origins: Vec::new(),
+            trusted_proxies: Vec::new(),
         }
     }
 }
@@ -193,6 +217,20 @@ fn apply_env_overrides(
             .collect();
     }
 
+    if let Some(value) = env("CLAVESO_TRUSTED_PROXIES") {
+        config.server.trusted_proxies = value
+            .split(',')
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(parse_proxy)
+            .collect::<Result<_, _>>()
+            .map_err(|reason| ConfigError::InvalidEnv {
+                key: "CLAVESO_TRUSTED_PROXIES",
+                value: value.clone(),
+                reason,
+            })?;
+    }
+
     if let Some(value) = env("CLAVESO_DATA_DIR") {
         config.storage.data_dir = PathBuf::from(value);
     }
@@ -223,7 +261,36 @@ fn apply_env_overrides(
         })?;
     }
 
+    if let Some(value) = env("CLAVESO_LOGIN_ATTEMPTS_PER_MINUTE") {
+        config.auth.login_attempts_per_minute =
+            value
+                .trim()
+                .parse::<NonZeroU32>()
+                .map_err(|err| ConfigError::InvalidEnv {
+                    key: "CLAVESO_LOGIN_ATTEMPTS_PER_MINUTE",
+                    value,
+                    reason: err.to_string(),
+                })?;
+    }
+
     Ok(())
+}
+
+/// Accepts a CIDR range or a bare address (a single host).
+fn parse_proxy(value: &str) -> Result<IpNet, String> {
+    value
+        .parse::<IpNet>()
+        .or_else(|_| value.parse::<IpAddr>().map(IpNet::from))
+        .map_err(|_| format!("{value:?} is not an IP address or CIDR range"))
+}
+
+fn deserialize_proxies<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Vec<IpNet>, D::Error> {
+    Vec::<String>::deserialize(deserializer)?
+        .iter()
+        .map(|value| parse_proxy(value.trim()).map_err(serde::de::Error::custom))
+        .collect()
 }
 
 fn parse_bool(value: &str) -> Option<bool> {
@@ -310,6 +377,80 @@ data_dir = "/srv/claveso"
         let config =
             Config::load_from_parts(None, |k| envs.get(k).map(|v| (*v).to_owned())).unwrap();
         assert_eq!(config, Config::default());
+    }
+
+    #[test]
+    fn trusted_proxies_accept_addresses_and_ranges() {
+        let toml = "[server]\ntrusted_proxies = [\"10.0.0.0/8\", \"::1\"]\n";
+        let config = Config::load_from_parts(Some(toml), |_| None).unwrap();
+        assert_eq!(
+            config.server.trusted_proxies,
+            [
+                "10.0.0.0/8".parse::<IpNet>().unwrap(),
+                "::1/128".parse().unwrap()
+            ]
+        );
+
+        let config = Config::load_from_parts(Some(toml), |k| {
+            (k == "CLAVESO_TRUSTED_PROXIES").then(|| "172.16.0.0/12, 192.0.2.1".to_owned())
+        })
+        .unwrap();
+        assert_eq!(
+            config.server.trusted_proxies,
+            [
+                "172.16.0.0/12".parse::<IpNet>().unwrap(),
+                "192.0.2.1/32".parse().unwrap()
+            ]
+        );
+
+        let bad_toml = "[server]\ntrusted_proxies = [\"proxy.local\"]\n";
+        assert!(matches!(
+            Config::load_from_parts(Some(bad_toml), |_| None),
+            Err(ConfigError::ParseToml(_))
+        ));
+        let err = Config::load_from_parts(None, |k| {
+            (k == "CLAVESO_TRUSTED_PROXIES").then(|| "10.0.0.0/33".to_owned())
+        })
+        .unwrap_err();
+        assert!(matches!(
+            err,
+            ConfigError::InvalidEnv {
+                key: "CLAVESO_TRUSTED_PROXIES",
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn login_attempts_layer_and_reject_zero() {
+        assert_eq!(Config::default().auth.login_attempts_per_minute.get(), 5);
+
+        let toml = "[auth]\nlogin_attempts_per_minute = 20\n";
+        let config = Config::load_from_parts(Some(toml), |_| None).unwrap();
+        assert_eq!(config.auth.login_attempts_per_minute.get(), 20);
+
+        let config = Config::load_from_parts(Some(toml), |k| {
+            (k == "CLAVESO_LOGIN_ATTEMPTS_PER_MINUTE").then(|| "30".to_owned())
+        })
+        .unwrap();
+        assert_eq!(config.auth.login_attempts_per_minute.get(), 30);
+
+        let toml_zero = "[auth]\nlogin_attempts_per_minute = 0\n";
+        assert!(matches!(
+            Config::load_from_parts(Some(toml_zero), |_| None),
+            Err(ConfigError::ParseToml(_))
+        ));
+        let err = Config::load_from_parts(None, |k| {
+            (k == "CLAVESO_LOGIN_ATTEMPTS_PER_MINUTE").then(|| "0".to_owned())
+        })
+        .unwrap_err();
+        assert!(matches!(
+            err,
+            ConfigError::InvalidEnv {
+                key: "CLAVESO_LOGIN_ATTEMPTS_PER_MINUTE",
+                ..
+            }
+        ));
     }
 
     #[test]

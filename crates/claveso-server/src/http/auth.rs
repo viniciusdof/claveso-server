@@ -1,0 +1,461 @@
+use std::net::{IpAddr, SocketAddr};
+use std::num::NonZeroU32;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicI64, Ordering};
+use std::time::Duration;
+
+use axum::Json;
+use axum::extract::rejection::JsonRejection;
+use axum::extract::{ConnectInfo, FromRequestParts, State};
+use axum::http::request::Parts;
+use axum::http::{HeaderMap, StatusCode, header};
+use claveso_protocol::{
+    ApiErrorResponse, ApiResponse, CurrentUser, FieldError, LoginRequest, LoginResponse,
+};
+use governor::clock::Clock as _;
+use governor::{DefaultKeyedRateLimiter, Quota, RateLimiter};
+
+use crate::auth::{AuthError, AuthUser};
+use crate::db::now_ms;
+use crate::http::client_ip::client_ip;
+use crate::http::error::HttpError;
+use crate::state::AppState;
+
+const MAX_DEVICE_NAME_CHARS: usize = 100;
+
+/// Clients whose quota is full again are forgotten this often, so the map only
+/// holds recent clients. Cleanup scans the whole map, hence not per request.
+const CLEANUP_INTERVAL_MS: i64 = 60 * 1000;
+
+/// Against password guessing and Argon2 floods; keyed by [`client_ip`].
+#[derive(Clone)]
+pub struct LoginLimiter(Arc<LimiterState>);
+
+struct LimiterState {
+    limiter: DefaultKeyedRateLimiter<IpAddr>,
+    last_cleanup_ms: AtomicI64,
+}
+
+impl LoginLimiter {
+    #[must_use]
+    pub fn new(attempts_per_minute: NonZeroU32) -> Self {
+        Self(Arc::new(LimiterState {
+            limiter: RateLimiter::keyed(Quota::per_minute(attempts_per_minute)),
+            last_cleanup_ms: AtomicI64::new(now_ms()),
+        }))
+    }
+
+    /// On rejection, returns how long until the next attempt is allowed.
+    fn check(&self, ip: IpAddr) -> Result<(), Duration> {
+        let LimiterState {
+            limiter,
+            last_cleanup_ms,
+        } = &*self.0;
+
+        let now = now_ms();
+        let last = last_cleanup_ms.load(Ordering::Relaxed);
+        if now - last >= CLEANUP_INTERVAL_MS
+            && last_cleanup_ms
+                .compare_exchange(last, now, Ordering::Relaxed, Ordering::Relaxed)
+                .is_ok()
+        {
+            limiter.retain_recent();
+        }
+
+        limiter
+            .check_key(&client_key(ip))
+            .map_err(|not_until| not_until.wait_time_from(limiter.clock().now()))
+    }
+}
+
+impl std::fmt::Debug for LoginLimiter {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("LoginLimiter")
+            .field("tracked_clients", &self.0.limiter.len())
+            .finish()
+    }
+}
+
+/// An IPv6 host usually owns a whole /64, so one quota covers the /64. Expects
+/// a canonical address (see [`client_ip`]).
+fn client_key(ip: IpAddr) -> IpAddr {
+    match ip {
+        IpAddr::V4(_) => ip,
+        IpAddr::V6(v6) => IpAddr::V6((v6.to_bits() & (u128::MAX << 64)).into()),
+    }
+}
+
+impl From<AuthError> for HttpError {
+    fn from(err: AuthError) -> Self {
+        match err {
+            AuthError::InvalidCredentials => {
+                Self::unauthorized("invalid_credentials", "Invalid username or password")
+            }
+            AuthError::InvalidToken => {
+                Self::unauthorized("unauthorized", "Missing, invalid or revoked Bearer token")
+            }
+            AuthError::EmptyUsername => Self::validation(vec![field_error(
+                "username",
+                "required",
+                "Must not be empty",
+            )]),
+            AuthError::UsernameTaken(_) => {
+                Self::new(StatusCode::CONFLICT, "username_taken", err.to_string())
+            }
+            AuthError::Database(_)
+            | AuthError::Hashing(_)
+            | AuthError::Random(_)
+            | AuthError::Task(_) => Self::internal(&err),
+        }
+    }
+}
+
+impl From<AuthUser> for CurrentUser {
+    fn from(user: AuthUser) -> Self {
+        Self {
+            id: user.user_id,
+            username: user.username,
+            is_admin: user.is_admin,
+        }
+    }
+}
+
+impl FromRequestParts<AppState> for AuthUser {
+    type Rejection = HttpError;
+
+    async fn from_request_parts(parts: &mut Parts, state: &AppState) -> Result<Self, HttpError> {
+        let token = parts
+            .headers
+            .get(header::AUTHORIZATION)
+            .and_then(|value| value.to_str().ok())
+            .and_then(|value| value.split_once(' '))
+            .filter(|(scheme, _)| scheme.eq_ignore_ascii_case("bearer"))
+            .map(|(_, token)| token.trim())
+            .ok_or(AuthError::InvalidToken)?;
+
+        Ok(state.auth().authenticate(token).await?)
+    }
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/v1/auth/login",
+    operation_id = "login",
+    summary = "Log in a device",
+    description = "Exchanges username and password for a Bearer token bound to a new device. The token is returned only once.",
+    tag = "auth",
+    request_body = LoginRequest,
+    responses(
+        (status = 200, description = "Credentials accepted", body = ApiResponse<LoginResponse>),
+        (status = 401, description = "Invalid username or password", body = ApiErrorResponse),
+        (status = 422, description = "Missing or invalid fields", body = ApiErrorResponse),
+        (status = 429, description = "Too many login attempts from this client; see `Retry-After`", body = ApiErrorResponse)
+    )
+)]
+pub async fn login(
+    State(state): State<AppState>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    body: Result<Json<LoginRequest>, JsonRejection>,
+) -> Result<Json<ApiResponse<LoginResponse>>, HttpError> {
+    let client = client_ip(peer.ip(), &headers, &state.config().server.trusted_proxies);
+    state
+        .login_limiter()
+        .check(client)
+        .map_err(HttpError::too_many_requests)?;
+    let Json(request) = body?;
+    let username = request.username.trim();
+    let device_name = request.device_name.trim();
+
+    let mut details = Vec::new();
+    if username.is_empty() {
+        details.push(field_error("username", "required", "Must not be empty"));
+    }
+    if request.password.is_empty() {
+        details.push(field_error("password", "required", "Must not be empty"));
+    }
+    if device_name.is_empty() {
+        details.push(field_error("device_name", "required", "Must not be empty"));
+    } else if device_name.chars().count() > MAX_DEVICE_NAME_CHARS {
+        details.push(field_error(
+            "device_name",
+            "too_long",
+            "Must be at most 100 characters",
+        ));
+    }
+    if !details.is_empty() {
+        return Err(HttpError::validation(details));
+    }
+
+    let (token, user) = state
+        .auth()
+        .login(username, &request.password, device_name)
+        .await?;
+    Ok(Json(ApiResponse::new(LoginResponse {
+        token,
+        device_id: user.device_id.clone(),
+        user: user.into(),
+    })))
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/v1/auth/logout",
+    operation_id = "logout",
+    summary = "Log out the current device",
+    description = "Revokes the device the Bearer token belongs to.",
+    tag = "auth",
+    security(("bearer_auth" = [])),
+    responses(
+        (status = 204, description = "Device revoked"),
+        (status = 401, description = "Missing, invalid or revoked token", body = ApiErrorResponse)
+    )
+)]
+pub async fn logout(
+    State(state): State<AppState>,
+    user: AuthUser,
+) -> Result<StatusCode, HttpError> {
+    state
+        .auth()
+        .revoke_device(&user.user_id, &user.device_id)
+        .await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/v1/me",
+    operation_id = "getCurrentUser",
+    summary = "Get the authenticated user",
+    tag = "auth",
+    security(("bearer_auth" = [])),
+    responses(
+        (status = 200, description = "Authenticated user", body = ApiResponse<CurrentUser>),
+        (status = 401, description = "Missing, invalid or revoked token", body = ApiErrorResponse)
+    )
+)]
+pub async fn current_user(user: AuthUser) -> Json<ApiResponse<CurrentUser>> {
+    Json(ApiResponse::new(user.into()))
+}
+
+fn field_error(field: &str, code: &str, message: &str) -> FieldError {
+    FieldError {
+        field: field.to_owned(),
+        message: message.to_owned(),
+        code: code.to_owned(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use axum::Router;
+    use axum::body::Body;
+    use axum::http::Request;
+    use http_body_util::BodyExt as _;
+    use serde_json::{Value, json};
+    use tower::ServiceExt as _;
+
+    use super::*;
+    use crate::config::Config;
+    use crate::db::Database;
+    use crate::http::build_router;
+
+    async fn app() -> (Router, AppState) {
+        let state = AppState::new(Config::default(), Database::open_in_memory().await.unwrap());
+        state
+            .auth()
+            .create_user("alice", "s3cret!", false)
+            .await
+            .unwrap();
+        (build_router(state.clone()).unwrap(), state)
+    }
+
+    async fn send(app: &Router, request: Request<Body>) -> (StatusCode, Value) {
+        let response = app.clone().oneshot(request).await.unwrap();
+        let status = response.status();
+        let bytes = response.into_body().collect().await.unwrap().to_bytes();
+        let body = if bytes.is_empty() {
+            Value::Null
+        } else {
+            serde_json::from_slice(&bytes).unwrap()
+        };
+        (status, body)
+    }
+
+    fn login_request(body: &Value) -> Request<Body> {
+        login_request_from(body, "192.0.2.1:5000")
+    }
+
+    fn login_request_from(body: &Value, peer: &str) -> Request<Body> {
+        let peer: SocketAddr = peer.parse().unwrap();
+        Request::post("/api/v1/auth/login")
+            .header(header::CONTENT_TYPE, "application/json")
+            .extension(ConnectInfo(peer))
+            .body(Body::from(body.to_string()))
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn login_is_rate_limited_per_client() {
+        let (app, _) = app().await;
+        let bad = json!({ "username": "alice", "password": "nope", "device_name": "phone" });
+
+        for _ in 0..Config::default().auth.login_attempts_per_minute.get() {
+            let (status, _) = send(&app, login_request_from(&bad, "192.0.2.7:1")).await;
+            assert_eq!(status, StatusCode::UNAUTHORIZED);
+        }
+
+        let response = app
+            .clone()
+            .oneshot(login_request_from(&bad, "192.0.2.7:2"))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::TOO_MANY_REQUESTS);
+        let retry_after: u64 = response.headers()[header::RETRY_AFTER]
+            .to_str()
+            .unwrap()
+            .parse()
+            .unwrap();
+        assert!((1..=60).contains(&retry_after), "{retry_after}");
+
+        // Other clients keep their own quota.
+        let (status, _) = send(&app, login_request_from(&bad, "192.0.2.8:1")).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+    }
+
+    #[tokio::test]
+    async fn clients_behind_a_trusted_proxy_get_their_own_quota() {
+        let mut config = Config::default();
+        config.server.trusted_proxies = vec!["10.0.0.0/8".parse().unwrap()];
+        let state = AppState::new(config, Database::open_in_memory().await.unwrap());
+        let app = build_router(state).unwrap();
+        let bad = json!({ "username": "alice", "password": "nope", "device_name": "phone" });
+        let via_proxy = |client: &str| {
+            let mut request = login_request_from(&bad, "10.0.0.1:443");
+            request
+                .headers_mut()
+                .insert("x-forwarded-for", client.parse().unwrap());
+            request
+        };
+
+        for _ in 0..Config::default().auth.login_attempts_per_minute.get() {
+            send(&app, via_proxy("198.51.100.1")).await;
+        }
+        let (status, _) = send(&app, via_proxy("198.51.100.1")).await;
+        assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
+
+        let (status, _) = send(&app, via_proxy("198.51.100.2")).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+    }
+
+    #[test]
+    fn ipv6_clients_share_a_quota_per_64() {
+        let key = |ip: &str| client_key(ip.parse().unwrap());
+
+        assert_eq!(key("2001:db8:1:2:aaaa::1"), key("2001:db8:1:2:bbbb::2"));
+        assert_ne!(key("2001:db8:1:2::1"), key("2001:db8:1:3::1"));
+        assert_ne!(key("192.0.2.1"), key("192.0.2.2"));
+    }
+
+    fn with_token(builder: axum::http::request::Builder, token: &str) -> Request<Body> {
+        builder
+            .header(header::AUTHORIZATION, format!("Bearer {token}"))
+            .body(Body::empty())
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn login_me_logout_flow() {
+        let (app, _) = app().await;
+
+        let (status, body) = send(
+            &app,
+            login_request(&json!({
+                "username": " Alice ",
+                "password": "s3cret!",
+                "device_name": "phone"
+            })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        let login: LoginResponse = serde_json::from_value(body["data"].clone()).unwrap();
+        assert_eq!(login.user.username, "alice");
+
+        let (status, body) = send(&app, with_token(Request::get("/api/v1/me"), &login.token)).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["data"]["id"], login.user.id);
+
+        let (status, _) = send(
+            &app,
+            with_token(Request::post("/api/v1/auth/logout"), &login.token),
+        )
+        .await;
+        assert_eq!(status, StatusCode::NO_CONTENT);
+
+        let (status, body) = send(&app, with_token(Request::get("/api/v1/me"), &login.token)).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+        assert_eq!(body["error"]["code"], "unauthorized");
+    }
+
+    #[tokio::test]
+    async fn wrong_password_is_unauthorized_with_bearer_challenge() {
+        let (app, _) = app().await;
+        let response = app
+            .oneshot(login_request(&json!({
+                "username": "alice",
+                "password": "nope",
+                "device_name": "phone"
+            })))
+            .await
+            .unwrap();
+
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+        assert_eq!(response.headers()[header::WWW_AUTHENTICATE], "Bearer");
+    }
+
+    #[tokio::test]
+    async fn login_validates_fields_and_body() {
+        let (app, _) = app().await;
+
+        let (status, body) = send(
+            &app,
+            login_request(&json!({
+                "username": "  ",
+                "password": "",
+                "device_name": "x".repeat(101)
+            })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+        let fields: Vec<&str> = body["error"]["details"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|d| d["field"].as_str().unwrap())
+            .collect();
+        assert_eq!(fields, ["username", "password", "device_name"]);
+
+        let (status, body) = send(&app, login_request(&json!({ "username": "alice" }))).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(body["error"]["code"], "invalid_body");
+    }
+
+    #[tokio::test]
+    async fn protected_routes_reject_missing_or_foreign_schemes() {
+        let (app, _) = app().await;
+
+        let (status, _) = send(
+            &app,
+            Request::get("/api/v1/me").body(Body::empty()).unwrap(),
+        )
+        .await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+
+        let basic = Request::get("/api/v1/me")
+            .header(header::AUTHORIZATION, "Basic YWxpY2U6czNjcmV0IQ==")
+            .body(Body::empty())
+            .unwrap();
+        let (status, _) = send(&app, basic).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+    }
+}

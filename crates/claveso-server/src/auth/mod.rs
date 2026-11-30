@@ -1,0 +1,360 @@
+pub mod password;
+pub mod token;
+
+use std::num::NonZeroUsize;
+use std::sync::Arc;
+
+use thiserror::Error;
+use tokio::sync::Semaphore;
+use uuid::Uuid;
+
+use crate::db::{Database, now_ms};
+
+/// `last_seen_at` is refreshed at most this often, so authenticated reads do
+/// not turn into a database write per request.
+const LAST_SEEN_RESOLUTION_MS: i64 = 5 * 60 * 1000;
+
+#[derive(Debug, Error)]
+pub enum AuthError {
+    #[error("invalid username or password")]
+    InvalidCredentials,
+
+    #[error("missing, malformed or revoked token")]
+    InvalidToken,
+
+    #[error("username must not be empty")]
+    EmptyUsername,
+
+    #[error("username {0:?} is already taken")]
+    UsernameTaken(String),
+
+    #[error("database error: {0}")]
+    Database(#[from] sqlx::Error),
+
+    #[error("password hashing failed: {0}")]
+    Hashing(String),
+
+    #[error("random number generator failed: {0}")]
+    Random(#[from] getrandom::Error),
+
+    #[error("password hashing task failed: {0}")]
+    Task(#[from] tokio::task::JoinError),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AuthUser {
+    pub user_id: String,
+    pub username: String,
+    pub is_admin: bool,
+    pub device_id: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct AuthService {
+    db: Database,
+    /// Each Argon2 run allocates ~19 MiB; bounding concurrent runs keeps a
+    /// burst of logins from exhausting memory.
+    hashing_permits: Arc<Semaphore>,
+}
+
+impl AuthService {
+    #[must_use]
+    pub fn new(db: Database) -> Self {
+        let permits = std::thread::available_parallelism().map_or(1, NonZeroUsize::get);
+        Self {
+            db,
+            hashing_permits: Arc::new(Semaphore::new(permits)),
+        }
+    }
+
+    #[tracing::instrument(skip(self, password))]
+    pub async fn create_user(
+        &self,
+        username: &str,
+        password: &str,
+        is_admin: bool,
+    ) -> Result<String, AuthError> {
+        // Same normalization as login, so a stored name is always reachable.
+        let username = username.trim();
+        if username.is_empty() {
+            return Err(AuthError::EmptyUsername);
+        }
+        let password = password.to_owned();
+        let password_hash = self
+            .hashing(move || password::hash(&password))
+            .await?
+            .map_err(|err| AuthError::Hashing(err.to_string()))?;
+
+        let id = Uuid::now_v7().to_string();
+        let now = now_ms();
+        let result = sqlx::query!(
+            "INSERT INTO users (id, username, password_hash, is_admin, created_at, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?)",
+            id,
+            username,
+            password_hash,
+            is_admin,
+            now,
+            now,
+        )
+        .execute(self.db.pool())
+        .await;
+
+        match result {
+            Ok(_) => Ok(id),
+            Err(sqlx::Error::Database(err)) if err.is_unique_violation() => {
+                Err(AuthError::UsernameTaken(username.to_owned()))
+            }
+            Err(err) => Err(err.into()),
+        }
+    }
+
+    /// Every successful login creates a new device.
+    #[tracing::instrument(skip(self, password))]
+    pub async fn login(
+        &self,
+        username: &str,
+        password: &str,
+        device_name: &str,
+    ) -> Result<(String, AuthUser), AuthError> {
+        let user = sqlx::query!(
+            r#"SELECT id, username, password_hash, is_admin AS "is_admin: bool"
+               FROM users WHERE username = ?"#,
+            username,
+        )
+        .fetch_optional(self.db.pool())
+        .await?;
+
+        let stored_hash = user
+            .as_ref()
+            .map_or(password::DUMMY_HASH, |u| u.password_hash.as_str())
+            .to_owned();
+        let password = password.to_owned();
+        let matches = self
+            .hashing(move || password::verify(&password, &stored_hash))
+            .await?;
+        let Some(user) = user.filter(|_| matches) else {
+            return Err(AuthError::InvalidCredentials);
+        };
+
+        let token = token::generate()?;
+        let token_hash = token::digest(&token);
+        let token_hash = token_hash.as_slice();
+        let device_id = Uuid::now_v7().to_string();
+        let now = now_ms();
+        sqlx::query!(
+            "INSERT INTO devices (id, user_id, name, token_hash, created_at, last_seen_at)
+             VALUES (?, ?, ?, ?, ?, ?)",
+            device_id,
+            user.id,
+            device_name,
+            token_hash,
+            now,
+            now,
+        )
+        .execute(self.db.pool())
+        .await?;
+
+        tracing::info!(user_id = %user.id, %device_id, "device token issued");
+        Ok((
+            token,
+            AuthUser {
+                user_id: user.id,
+                username: user.username,
+                is_admin: user.is_admin,
+                device_id,
+            },
+        ))
+    }
+
+    pub async fn authenticate(&self, token: &str) -> Result<AuthUser, AuthError> {
+        if !token::is_well_formed(token) {
+            return Err(AuthError::InvalidToken);
+        }
+        let token_hash = token::digest(token);
+        let token_hash = token_hash.as_slice();
+
+        let row = sqlx::query!(
+            r#"SELECT d.id AS "device_id!", d.last_seen_at,
+                      u.id AS "user_id!", u.username AS "username!",
+                      u.is_admin AS "is_admin!: bool"
+               FROM devices d
+               JOIN users u ON u.id = d.user_id
+               WHERE d.token_hash = ? AND d.revoked_at IS NULL"#,
+            token_hash,
+        )
+        .fetch_optional(self.db.pool())
+        .await?
+        .ok_or(AuthError::InvalidToken)?;
+
+        let now = now_ms();
+        if row
+            .last_seen_at
+            .is_none_or(|seen| now - seen >= LAST_SEEN_RESOLUTION_MS)
+        {
+            sqlx::query!(
+                "UPDATE devices SET last_seen_at = ? WHERE id = ?",
+                now,
+                row.device_id,
+            )
+            .execute(self.db.pool())
+            .await?;
+        }
+
+        Ok(AuthUser {
+            user_id: row.user_id,
+            username: row.username,
+            is_admin: row.is_admin,
+            device_id: row.device_id,
+        })
+    }
+
+    /// Returns whether an active device was revoked.
+    #[tracing::instrument(skip(self))]
+    pub async fn revoke_device(&self, user_id: &str, device_id: &str) -> Result<bool, AuthError> {
+        let now = now_ms();
+        let result = sqlx::query!(
+            "UPDATE devices SET revoked_at = ?
+             WHERE id = ? AND user_id = ? AND revoked_at IS NULL",
+            now,
+            device_id,
+            user_id,
+        )
+        .execute(self.db.pool())
+        .await?;
+        Ok(result.rows_affected() == 1)
+    }
+
+    async fn hashing<T: Send + 'static>(
+        &self,
+        work: impl FnOnce() -> T + Send + 'static,
+    ) -> Result<T, AuthError> {
+        let permit = Arc::clone(&self.hashing_permits)
+            .acquire_owned()
+            .await
+            .map_err(|err| AuthError::Hashing(err.to_string()))?;
+        // The permit moves into the blocking job: if the client disconnects and
+        // this future is dropped, the hash keeps running and keeps its permit.
+        Ok(tokio::task::spawn_blocking(move || {
+            let _permit = permit;
+            work()
+        })
+        .await?)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    async fn service() -> AuthService {
+        AuthService::new(Database::open_in_memory().await.unwrap())
+    }
+
+    #[tokio::test]
+    async fn login_issues_a_token_that_authenticates() {
+        let auth = service().await;
+        let user_id = auth.create_user("Alice", "s3cret!", true).await.unwrap();
+
+        let (token, user) = auth.login("alice", "s3cret!", "phone").await.unwrap();
+        assert_eq!(user.user_id, user_id);
+        assert_eq!(user.username, "Alice");
+        assert!(user.is_admin);
+
+        assert_eq!(auth.authenticate(&token).await.unwrap(), user);
+    }
+
+    #[tokio::test]
+    async fn rejects_wrong_password_and_unknown_user_alike() {
+        let auth = service().await;
+        auth.create_user("alice", "s3cret!", false).await.unwrap();
+
+        for (username, password) in [("alice", "wrong"), ("bob", "s3cret!")] {
+            let err = auth.login(username, password, "phone").await.unwrap_err();
+            assert!(matches!(err, AuthError::InvalidCredentials), "{err}");
+        }
+    }
+
+    #[tokio::test]
+    async fn duplicate_usernames_are_reported() {
+        let auth = service().await;
+        auth.create_user("alice", "a", false).await.unwrap();
+
+        let err = auth.create_user("ALICE", "b", false).await.unwrap_err();
+        assert!(matches!(err, AuthError::UsernameTaken(_)), "{err}");
+    }
+
+    #[tokio::test]
+    async fn usernames_are_trimmed_and_must_not_be_empty() {
+        let auth = service().await;
+        auth.create_user(" bob ", "pw", false).await.unwrap();
+        let (_, user) = auth.login("bob", "pw", "phone").await.unwrap();
+        assert_eq!(user.username, "bob");
+
+        let err = auth.create_user("   ", "pw", false).await.unwrap_err();
+        assert!(matches!(err, AuthError::EmptyUsername), "{err}");
+    }
+
+    #[tokio::test]
+    async fn stores_only_the_token_digest() {
+        let auth = service().await;
+        auth.create_user("alice", "s3cret!", false).await.unwrap();
+        let (token, _) = auth.login("alice", "s3cret!", "phone").await.unwrap();
+
+        let stored: Vec<u8> = sqlx::query_scalar("SELECT token_hash FROM devices")
+            .fetch_one(auth.db.pool())
+            .await
+            .unwrap();
+        assert_eq!(stored, token::digest(&token));
+    }
+
+    #[tokio::test]
+    async fn revoking_a_device_invalidates_only_its_token() {
+        let auth = service().await;
+        auth.create_user("alice", "s3cret!", false).await.unwrap();
+        let (phone, phone_user) = auth.login("alice", "s3cret!", "phone").await.unwrap();
+        let (laptop, _) = auth.login("alice", "s3cret!", "laptop").await.unwrap();
+
+        assert!(
+            auth.revoke_device(&phone_user.user_id, &phone_user.device_id)
+                .await
+                .unwrap()
+        );
+        assert!(
+            !auth
+                .revoke_device(&phone_user.user_id, &phone_user.device_id)
+                .await
+                .unwrap()
+        );
+
+        assert!(matches!(
+            auth.authenticate(&phone).await,
+            Err(AuthError::InvalidToken)
+        ));
+        assert!(auth.authenticate(&laptop).await.is_ok());
+    }
+
+    #[tokio::test]
+    async fn users_cannot_revoke_other_users_devices() {
+        let auth = service().await;
+        let alice_id = auth.create_user("alice", "a", false).await.unwrap();
+        auth.create_user("bob", "b", false).await.unwrap();
+        let (bob_token, bob) = auth.login("bob", "b", "phone").await.unwrap();
+
+        assert!(!auth.revoke_device(&alice_id, &bob.device_id).await.unwrap());
+        assert!(auth.authenticate(&bob_token).await.is_ok());
+    }
+
+    #[tokio::test]
+    async fn rejects_malformed_and_unknown_tokens() {
+        let auth = service().await;
+        let unknown = token::generate().unwrap();
+
+        for candidate in ["", "Bearer x", unknown.as_str()] {
+            assert!(matches!(
+                auth.authenticate(candidate).await,
+                Err(AuthError::InvalidToken)
+            ));
+        }
+    }
+}

@@ -30,6 +30,23 @@ spell:
 unused-deps:
     cargo shear
 
+# Rebuild the dev database from migrations and refresh `.sqlx` offline query data.
+db-prepare: (_sqlx-prepare "")
+
+# Fail if `.sqlx` is out of date with the queries or migrations.
+db-check: (_sqlx-prepare "--check")
+
+_sqlx-prepare flags:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    db="{{justfile_directory()}}/target/sqlx/dev.db"
+    mkdir -p "$(dirname "$db")"
+    rm -f "$db" "$db-wal" "$db-shm"
+    export DATABASE_URL="sqlite:$db"
+    sqlx database create
+    sqlx migrate run --source crates/claveso-server/migrations
+    cargo sqlx prepare --workspace {{flags}} -- --all-targets --all-features
+
 # Run nextest and doctests.
 test:
     cargo nextest run --all-targets --all-features
@@ -65,7 +82,7 @@ audit:
 pre-commit: fmt-check lint spell
 
 # Required gate, run by pre-push.
-ci: fmt-check lint spell unused-deps test build doc audit
+ci: fmt-check lint spell unused-deps db-check test build doc audit
 
 # Preview unreleased changelog notes.
 changelog:

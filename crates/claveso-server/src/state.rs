@@ -5,13 +5,17 @@ use claveso_protocol::{
     API_VERSION, CONNECT_PROTOCOL_VERSION, ServerFeatures, ServerInfo, TranscodeProfile,
 };
 
+use crate::auth::AuthService;
 use crate::config::Config;
 use crate::db::Database;
+use crate::http::auth::LoginLimiter;
 
 #[derive(Debug, Clone)]
 pub struct AppState {
     config: Arc<Config>,
     db: Database,
+    auth: AuthService,
+    login_limiter: LoginLimiter,
     ready: Arc<AtomicBool>,
 }
 
@@ -20,7 +24,9 @@ impl AppState {
     #[must_use]
     pub fn new(config: Config, db: Database) -> Self {
         Self {
+            login_limiter: LoginLimiter::new(config.auth.login_attempts_per_minute),
             config: Arc::new(config),
+            auth: AuthService::new(db.clone()),
             db,
             ready: Arc::new(AtomicBool::new(true)),
         }
@@ -34,6 +40,16 @@ impl AppState {
     #[must_use]
     pub fn db(&self) -> &Database {
         &self.db
+    }
+
+    #[must_use]
+    pub fn auth(&self) -> &AuthService {
+        &self.auth
+    }
+
+    #[must_use]
+    pub fn login_limiter(&self) -> &LoginLimiter {
+        &self.login_limiter
     }
 
     #[must_use]

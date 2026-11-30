@@ -1,3 +1,5 @@
+pub mod auth;
+pub mod client_ip;
 pub mod error;
 pub mod health;
 pub mod info;
@@ -46,7 +48,8 @@ impl Modify for SecurityAddon {
     modifiers(&SecurityAddon),
     components(schemas(ApiErrorResponse, ApiError, FieldError)),
     tags(
-        (name = "system", description = "Health probes and server capability discovery")
+        (name = "system", description = "Health probes and server capability discovery"),
+        (name = "auth", description = "Device login and token management")
     )
 )]
 pub struct ApiDoc;
@@ -59,6 +62,9 @@ pub fn build_router(state: AppState) -> Result<Router, ServerError> {
         .routes(routes!(health::healthz))
         .routes(routes!(health::readyz))
         .routes(routes!(info::server_info))
+        .routes(routes!(auth::login))
+        .routes(routes!(auth::logout))
+        .routes(routes!(auth::current_user))
         .with_state(state)
         .split_for_parts();
 

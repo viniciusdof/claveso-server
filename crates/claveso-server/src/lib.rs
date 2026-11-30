@@ -3,6 +3,7 @@
     reason = "internal crate; error types are self-describing"
 )]
 
+pub mod auth;
 pub mod config;
 pub mod db;
 pub mod error;
@@ -37,7 +38,9 @@ async fn serve(addr: std::net::SocketAddr, state: AppState) -> Result<(), Server
     let local_addr = listener.local_addr()?;
     tracing::info!(%local_addr, "claveso-server listening");
 
-    axum::serve(listener, router)
+    // Peer addresses key the login rate limiter.
+    let app = router.into_make_service_with_connect_info::<std::net::SocketAddr>();
+    axum::serve(listener, app)
         .with_graceful_shutdown(shutdown::shutdown_signal(state))
         .await?;
     Ok(())

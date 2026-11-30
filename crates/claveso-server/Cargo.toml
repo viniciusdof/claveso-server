@@ -14,12 +14,17 @@ otel = [
 ]
 
 [dependencies]
+argon2.workspace = true
 axum.workspace = true
 claveso-protocol = { workspace = true, features = ["openapi"] }
+getrandom.workspace = true
+governor.workspace = true
+ipnet.workspace = true
 opentelemetry = { workspace = true, optional = true }
 opentelemetry-otlp = { workspace = true, optional = true }
 opentelemetry_sdk = { workspace = true, optional = true }
 serde.workspace = true
+sha2.workspace = true
 sqlx.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
@@ -29,6 +34,7 @@ tracing.workspace = true
 tracing-opentelemetry = { workspace = true, optional = true }
 tracing-subscriber.workspace = true
 utoipa.workspace = true
+uuid.workspace = true
 utoipa-axum.workspace = true
 utoipa-scalar.workspace = true
 

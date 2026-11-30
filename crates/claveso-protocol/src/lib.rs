@@ -1,11 +1,13 @@
 //! Shared protocol DTOs for Claveso.
 #![deny(missing_docs)]
 
+pub mod auth;
 pub mod error;
 pub mod info;
 
 use serde::{Deserialize, Serialize};
 
+pub use auth::{CurrentUser, LoginRequest, LoginResponse};
 pub use error::{ApiError, ApiErrorResponse, FieldError};
 pub use info::{HealthResponse, HealthStatus, ServerFeatures, ServerInfo, TranscodeProfile};
 
