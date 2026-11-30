@@ -109,7 +109,7 @@ pub struct LoggingConfig {
 impl Default for LoggingConfig {
     fn default() -> Self {
         Self {
-            filter: "claveso_server=info,tower_http=info".to_owned(),
+            filter: "warn,claveso_server=info".to_owned(),
             format: LogFormat::Pretty,
         }
     }

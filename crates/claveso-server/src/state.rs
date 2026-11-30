@@ -10,6 +10,7 @@ use crate::config::Config;
 use crate::db::Database;
 use crate::http::auth::LoginLimiter;
 use crate::library::LibraryService;
+use crate::metrics::Metrics;
 
 #[derive(Debug, Clone)]
 pub struct AppState {
@@ -18,6 +19,7 @@ pub struct AppState {
     auth: AuthService,
     libraries: LibraryService,
     login_limiter: LoginLimiter,
+    metrics: Metrics,
     ready: Arc<AtomicBool>,
 }
 
@@ -30,6 +32,7 @@ impl AppState {
             libraries: LibraryService::new(db.clone()),
             config: Arc::new(config),
             db,
+            metrics: Metrics::new(),
             ready: Arc::new(AtomicBool::new(true)),
         }
     }
@@ -52,6 +55,11 @@ impl AppState {
     #[must_use]
     pub fn libraries(&self) -> &LibraryService {
         &self.libraries
+    }
+
+    #[must_use]
+    pub fn metrics(&self) -> &Metrics {
+        &self.metrics
     }
 
     #[must_use]

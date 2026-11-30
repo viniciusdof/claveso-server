@@ -3,8 +3,7 @@ use std::process::ExitCode;
 use claveso_server::config::Config;
 use claveso_server::telemetry;
 
-#[tokio::main]
-async fn main() -> ExitCode {
+fn main() -> ExitCode {
     let config = match Config::load() {
         Ok(config) => config,
         Err(err) => {
@@ -13,6 +12,7 @@ async fn main() -> ExitCode {
         }
     };
 
+    // The OTLP exporter's blocking HTTP client must be built and dropped outside the runtime.
     let telemetry_guard = match telemetry::init(&config.logging) {
         Ok(guard) => guard,
         Err(err) => {
@@ -21,10 +21,16 @@ async fn main() -> ExitCode {
         }
     };
 
-    let exit_code = match claveso_server::run(config).await {
-        Ok(()) => ExitCode::SUCCESS,
+    let exit_code = match tokio::runtime::Runtime::new() {
+        Ok(runtime) => match runtime.block_on(claveso_server::run(config)) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(err) => {
+                tracing::error!(error = %err, "server exited with error");
+                ExitCode::FAILURE
+            }
+        },
         Err(err) => {
-            tracing::error!(error = %err, "server exited with error");
+            tracing::error!(error = %err, "failed to start the async runtime");
             ExitCode::FAILURE
         }
     };

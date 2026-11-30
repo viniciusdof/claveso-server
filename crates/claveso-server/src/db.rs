@@ -1,9 +1,10 @@
 use std::path::Path;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use sqlx::SqlitePool;
 use sqlx::migrate::Migrator;
 use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions, SqliteSynchronous};
+use sqlx::{Sqlite, SqlitePool};
+use sqlx_otel::QueryAnnotateExt as _;
 
 use crate::error::DatabaseError;
 
@@ -11,7 +12,7 @@ static MIGRATOR: Migrator = sqlx::migrate!();
 
 #[derive(Debug, Clone)]
 pub struct Database {
-    pool: SqlitePool,
+    pool: sqlx_otel::Pool<Sqlite>,
 }
 
 impl Database {
@@ -68,16 +69,22 @@ impl Database {
 
     async fn migrate(pool: SqlitePool) -> Result<Self, DatabaseError> {
         MIGRATOR.run(&pool).await?;
+        let pool = sqlx_otel::PoolBuilder::from(pool)
+            .with_pool_name("claveso")
+            .with_database("claveso")
+            .build();
         Ok(Self { pool })
     }
 
     #[must_use]
-    pub fn pool(&self) -> &SqlitePool {
+    pub fn pool(&self) -> &sqlx_otel::Pool<Sqlite> {
         &self.pool
     }
 
+    #[tracing::instrument(skip_all)]
     pub async fn close(&self) {
         if let Err(err) = sqlx::query("PRAGMA wal_checkpoint(TRUNCATE)")
+            .with_operation("PRAGMA", "wal_checkpoint")
             .execute(&self.pool)
             .await
         {

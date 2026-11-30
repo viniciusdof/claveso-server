@@ -15,6 +15,7 @@ use uuid::Uuid;
 
 use crate::config::AuthConfig;
 use crate::db::{Database, now_ms};
+use sqlx_otel::QueryAnnotateExt as _;
 
 /// Throttles `last_seen_at` writes.
 const LAST_SEEN_RESOLUTION_MS: i64 = 5 * 60 * 1000;
@@ -107,7 +108,7 @@ impl AuthService {
         self.min_password_chars
     }
 
-    #[tracing::instrument(skip(self, password))]
+    #[tracing::instrument(skip(self, password), err(level = "info"))]
     pub async fn create_user(
         &self,
         username: &str,
@@ -127,6 +128,7 @@ impl AuthService {
             now,
             now,
         )
+        .with_operation("INSERT", "users")
         .execute(self.db.pool())
         .await;
 
@@ -160,6 +162,7 @@ impl AuthService {
     }
 
     /// Unknown users cost the same Argon2 run as wrong passwords.
+    #[tracing::instrument(skip(self, password))]
     async fn verify_credentials(
         &self,
         username: &str,
@@ -170,6 +173,7 @@ impl AuthService {
                FROM users WHERE username = ?"#,
             username,
         )
+        .with_operation("SELECT", "users")
         .fetch_optional(self.db.pool())
         .await?;
 
@@ -191,7 +195,7 @@ impl AuthService {
         }
     }
 
-    #[tracing::instrument(skip(self, password))]
+    #[tracing::instrument(skip(self, password), err(level = "info"))]
     pub async fn login(
         &self,
         username: &str,
@@ -214,6 +218,7 @@ impl AuthService {
             now,
             now,
         )
+        .with_operation("INSERT", "devices")
         .execute(self.db.pool())
         .await?;
 
@@ -229,6 +234,7 @@ impl AuthService {
         ))
     }
 
+    #[tracing::instrument(skip_all, fields(user_id, device_id), err(level = "info"))]
     pub async fn authenticate(&self, token: &str) -> Result<AuthUser, AuthError> {
         if !token::is_well_formed(token) {
             return Err(AuthError::InvalidToken);
@@ -245,9 +251,13 @@ impl AuthService {
                WHERE d.token_hash = ? AND d.revoked_at IS NULL"#,
             token_hash,
         )
+        .with_operation("SELECT", "devices")
         .fetch_optional(self.db.pool())
         .await?
         .ok_or(AuthError::InvalidToken)?;
+        let span = tracing::Span::current();
+        span.record("user_id", row.user_id.as_str());
+        span.record("device_id", row.device_id.as_str());
 
         let now = now_ms();
         if row
@@ -259,6 +269,7 @@ impl AuthService {
                 now,
                 row.device_id,
             )
+            .with_operation("UPDATE", "devices")
             .execute(self.db.pool())
             .await?;
         }
@@ -271,7 +282,7 @@ impl AuthService {
         })
     }
 
-    #[tracing::instrument(skip(self))]
+    #[tracing::instrument(skip(self), err(level = "info"))]
     pub async fn revoke_device(&self, user_id: &str, device_id: &str) -> Result<bool, AuthError> {
         let now = now_ms();
         let result = sqlx::query!(
@@ -281,23 +292,31 @@ impl AuthService {
             device_id,
             user_id,
         )
+        .with_operation("UPDATE", "devices")
         .execute(self.db.pool())
         .await?;
         Ok(result.rows_affected() == 1)
     }
 
+    #[tracing::instrument(name = "argon2", skip_all, fields(queue_wait_ms))]
     async fn hashing<T: Send + 'static>(
         &self,
         work: impl FnOnce() -> T + Send + 'static,
     ) -> Result<T, AuthError> {
+        let queued = std::time::Instant::now();
         let permit = Arc::clone(&self.hashing_permits)
             .acquire_owned()
             .await
             .map_err(|err| AuthError::Hashing(err.to_string()))?;
+        let span = tracing::Span::current();
+        span.record(
+            "queue_wait_ms",
+            u64::try_from(queued.elapsed().as_millis()).unwrap_or(u64::MAX),
+        );
         // Held until the hash ends, even if the request is dropped.
         Ok(tokio::task::spawn_blocking(move || {
             let _permit = permit;
-            work()
+            span.in_scope(work)
         })
         .await?)
     }

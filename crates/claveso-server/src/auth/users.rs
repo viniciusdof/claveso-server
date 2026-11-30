@@ -1,5 +1,6 @@
 use super::{AuthError, AuthService};
 use crate::db::now_ms;
+use sqlx_otel::QueryAnnotateExt as _;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UserSummary {
@@ -10,6 +11,7 @@ pub struct UserSummary {
 }
 
 impl AuthService {
+    #[tracing::instrument(skip(self))]
     pub async fn list_users(&self) -> Result<Vec<UserSummary>, AuthError> {
         let rows = sqlx::query!(
             r#"SELECT u.id, u.username, u.is_admin AS "is_admin: bool",
@@ -19,6 +21,7 @@ impl AuthService {
                GROUP BY u.id
                ORDER BY u.username"#,
         )
+        .with_operation("SELECT", "users")
         .fetch_all(self.db.pool())
         .await?;
         Ok(rows
@@ -32,7 +35,7 @@ impl AuthService {
             .collect())
     }
 
-    #[tracing::instrument(skip(self))]
+    #[tracing::instrument(skip(self), err(level = "info"))]
     pub async fn delete_user(&self, actor_id: &str, user_id: &str) -> Result<(), AuthError> {
         if actor_id == user_id {
             return Err(AuthError::CannotChangeSelf);
@@ -43,6 +46,7 @@ impl AuthService {
                AND (is_admin = 0 OR (SELECT COUNT(*) FROM users WHERE is_admin = 1) > 1)",
             user_id,
         )
+        .with_operation("DELETE", "users")
         .execute(self.db.pool())
         .await?
         .rows_affected();
@@ -53,7 +57,7 @@ impl AuthService {
         Ok(())
     }
 
-    #[tracing::instrument(skip(self))]
+    #[tracing::instrument(skip(self), err(level = "info"))]
     pub async fn set_admin(
         &self,
         actor_id: &str,
@@ -72,6 +76,7 @@ impl AuthService {
             is_admin,
             now,
         )
+        .with_operation("UPDATE", "users")
         .execute(self.db.pool())
         .await?
         .rows_affected();
@@ -87,6 +92,7 @@ impl AuthService {
             r#"SELECT EXISTS (SELECT 1 FROM users WHERE id = ?) AS "exists!: bool""#,
             user_id,
         )
+        .with_operation("SELECT", "users")
         .fetch_one(self.db.pool())
         .await?;
         Ok(if exists {

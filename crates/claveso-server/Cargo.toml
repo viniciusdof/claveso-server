@@ -4,15 +4,6 @@ version.workspace = true
 edition.workspace = true
 publish = false
 
-[features]
-default = []
-otel = [
-    "dep:opentelemetry",
-    "dep:opentelemetry-otlp",
-    "dep:opentelemetry_sdk",
-    "dep:tracing-opentelemetry",
-]
-
 [dependencies]
 argon2.workspace = true
 askama.workspace = true
@@ -21,18 +12,19 @@ claveso-protocol = { workspace = true, features = ["openapi"] }
 getrandom.workspace = true
 governor.workspace = true
 ipnet.workspace = true
-opentelemetry = { workspace = true, optional = true }
-opentelemetry-otlp = { workspace = true, optional = true }
-opentelemetry_sdk = { workspace = true, optional = true }
+opentelemetry.workspace = true
+opentelemetry-otlp.workspace = true
+opentelemetry_sdk.workspace = true
 serde.workspace = true
 sha2.workspace = true
 sqlx.workspace = true
+sqlx-otel.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
 toml.workspace = true
 tower-http.workspace = true
 tracing.workspace = true
-tracing-opentelemetry = { workspace = true, optional = true }
+tracing-opentelemetry.workspace = true
 tracing-subscriber.workspace = true
 utoipa.workspace = true
 uuid.workspace = true

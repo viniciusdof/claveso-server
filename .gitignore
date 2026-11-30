@@ -5,3 +5,4 @@ target
 **/mutants.out*/
 hk.local.pkl
 /data/
+.env

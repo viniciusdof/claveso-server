@@ -4,6 +4,7 @@ use uuid::Uuid;
 
 use super::{AuthError, AuthService, token};
 use crate::db::now_ms;
+use sqlx_otel::QueryAnnotateExt as _;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct AdminSessionLimits {
@@ -24,9 +25,11 @@ pub struct AdminUser {
 }
 
 impl AuthService {
+    #[tracing::instrument(skip(self))]
     pub async fn has_users(&self) -> Result<bool, AuthError> {
         Ok(
             sqlx::query_scalar!(r#"SELECT EXISTS (SELECT 1 FROM users) AS "exists!: bool""#)
+                .with_operation("SELECT", "users")
                 .fetch_one(self.db.pool())
                 .await?,
         )
@@ -38,7 +41,7 @@ impl AuthService {
         &self.setup_code
     }
 
-    #[tracing::instrument(skip(self, setup_code, password))]
+    #[tracing::instrument(skip(self, setup_code, password), err(level = "info"))]
     pub async fn create_first_admin(
         &self,
         setup_code: &str,
@@ -66,6 +69,7 @@ impl AuthService {
             now,
             now,
         )
+        .with_operation("INSERT", "users")
         .execute(self.db.pool())
         .await?
         .rows_affected();
@@ -81,7 +85,7 @@ impl AuthService {
     }
 
     /// Non-admins get the same error as a wrong password.
-    #[tracing::instrument(skip(self, password))]
+    #[tracing::instrument(skip(self, password), err(level = "info"))]
     pub async fn admin_login(
         &self,
         username: &str,
@@ -98,9 +102,11 @@ impl AuthService {
         Ok((self.start_admin_session(&user).await?, user))
     }
 
+    #[tracing::instrument(skip_all, fields(user_id = %user.user_id))]
     pub async fn start_admin_session(&self, user: &AdminUser) -> Result<String, AuthError> {
         let now = now_ms();
         sqlx::query!("DELETE FROM admin_sessions WHERE expires_at <= ?", now)
+            .with_operation("DELETE", "admin_sessions")
             .execute(self.db.pool())
             .await?;
 
@@ -119,12 +125,14 @@ impl AuthService {
             now,
             expires_at,
         )
+        .with_operation("INSERT", "admin_sessions")
         .execute(self.db.pool())
         .await?;
         Ok(token)
     }
 
     /// Extends the idle deadline, capped at the absolute one.
+    #[tracing::instrument(skip_all, fields(user_id), err(level = "info"))]
     pub async fn authenticate_admin_session(&self, token: &str) -> Result<AdminUser, AuthError> {
         if !token::is_well_formed(token) {
             return Err(AuthError::InvalidToken);
@@ -145,9 +153,11 @@ impl AuthService {
             now,
             max_ms,
         )
+        .with_operation("SELECT", "admin_sessions")
         .fetch_optional(self.db.pool())
         .await?
         .ok_or(AuthError::InvalidToken)?;
+        tracing::Span::current().record("user_id", row.user_id.as_str());
 
         let renewed_until = now.saturating_add(idle_ms);
         sqlx::query!(
@@ -156,6 +166,7 @@ impl AuthService {
             max_ms,
             row.session_id,
         )
+        .with_operation("UPDATE", "admin_sessions")
         .execute(self.db.pool())
         .await?;
 
@@ -165,6 +176,7 @@ impl AuthService {
         })
     }
 
+    #[tracing::instrument(skip_all)]
     pub async fn end_admin_session(&self, token: &str) -> Result<(), AuthError> {
         let token_hash = token::digest(token);
         let token_hash = token_hash.as_slice();
@@ -172,6 +184,7 @@ impl AuthService {
             "DELETE FROM admin_sessions WHERE token_hash = ?",
             token_hash
         )
+        .with_operation("DELETE", "admin_sessions")
         .execute(self.db.pool())
         .await?;
         Ok(())

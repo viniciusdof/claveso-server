@@ -4,6 +4,7 @@ use thiserror::Error;
 use uuid::Uuid;
 
 use crate::db::{Database, now_ms};
+use sqlx_otel::QueryAnnotateExt as _;
 
 const MAX_NAME_CHARS: usize = 100;
 const MAX_LISTED_DIRS: usize = 500;
@@ -80,6 +81,7 @@ impl LibraryService {
         Self { db }
     }
 
+    #[tracing::instrument(skip(self))]
     pub async fn list(&self) -> Result<Vec<LibrarySummary>, LibraryError> {
         let rows = sqlx::query!(
             r#"SELECT l.id, l.name, l.root_path, COUNT(p.user_id) AS "user_count!: i64"
@@ -88,6 +90,7 @@ impl LibraryService {
                GROUP BY l.id
                ORDER BY l.name"#,
         )
+        .with_operation("SELECT", "libraries")
         .fetch_all(self.db.pool())
         .await?;
         Ok(rows
@@ -101,19 +104,21 @@ impl LibraryService {
             .collect())
     }
 
+    #[tracing::instrument(skip(self), err(level = "info"))]
     pub async fn get(&self, id: &str) -> Result<Library, LibraryError> {
         sqlx::query_as!(
             Library,
             "SELECT id, name, root_path FROM libraries WHERE id = ?",
             id
         )
+        .with_operation("SELECT", "libraries")
         .fetch_optional(self.db.pool())
         .await?
         .ok_or(LibraryError::NotFound)
     }
 
     /// Stores the canonical path, so symlinks and `..` cannot dodge the overlap check.
-    #[tracing::instrument(skip(self))]
+    #[tracing::instrument(skip(self), err(level = "info"))]
     pub async fn create(&self, name: &str, path: &str) -> Result<String, LibraryError> {
         let name = name.trim();
         if name.is_empty() {
@@ -126,6 +131,7 @@ impl LibraryService {
         let root = root.to_str().ok_or(LibraryError::NonUtf8Path)?;
 
         let existing = sqlx::query!("SELECT name, root_path FROM libraries")
+            .with_operation("SELECT", "libraries")
             .fetch_all(self.db.pool())
             .await?;
         let roots = existing
@@ -149,6 +155,7 @@ impl LibraryService {
             now,
             now,
         )
+        .with_operation("INSERT", "libraries")
         .execute(self.db.pool())
         .await;
         match result {
@@ -163,9 +170,10 @@ impl LibraryService {
         }
     }
 
-    #[tracing::instrument(skip(self))]
+    #[tracing::instrument(skip(self), err(level = "info"))]
     pub async fn delete(&self, id: &str) -> Result<(), LibraryError> {
         let deleted = sqlx::query!("DELETE FROM libraries WHERE id = ?", id)
+            .with_operation("DELETE", "libraries")
             .execute(self.db.pool())
             .await?
             .rows_affected();
@@ -176,17 +184,19 @@ impl LibraryService {
         Ok(())
     }
 
+    #[tracing::instrument(skip(self))]
     pub async fn granted_user_ids(&self, library_id: &str) -> Result<Vec<String>, LibraryError> {
         Ok(sqlx::query_scalar!(
             "SELECT user_id FROM library_permissions WHERE library_id = ?",
             library_id
         )
+        .with_operation("SELECT", "library_permissions")
         .fetch_all(self.db.pool())
         .await?)
     }
 
     /// Replaces the library's grants with exactly `user_ids`.
-    #[tracing::instrument(skip(self))]
+    #[tracing::instrument(skip(self), err(level = "info"))]
     pub async fn set_access(
         &self,
         library_id: &str,
@@ -197,7 +207,8 @@ impl LibraryService {
             r#"SELECT EXISTS (SELECT 1 FROM libraries WHERE id = ?) AS "exists!: bool""#,
             library_id
         )
-        .fetch_one(&mut *tx)
+        .with_operation("SELECT", "libraries")
+        .fetch_one(&mut tx)
         .await?;
         if !exists {
             return Err(LibraryError::NotFound);
@@ -207,7 +218,8 @@ impl LibraryService {
             "DELETE FROM library_permissions WHERE library_id = ?",
             library_id
         )
-        .execute(&mut *tx)
+        .with_operation("DELETE", "library_permissions")
+        .execute(&mut tx)
         .await?;
         let now = now_ms();
         for user_id in user_ids {
@@ -217,13 +229,15 @@ impl LibraryService {
                 library_id,
                 now,
             )
-            .execute(&mut *tx)
+            .with_operation("INSERT", "library_permissions")
+            .execute(&mut tx)
             .await?;
         }
         tx.commit().await?;
         Ok(())
     }
 
+    #[tracing::instrument(skip(self))]
     pub async fn accessible(
         &self,
         user_id: &str,
@@ -237,12 +251,14 @@ impl LibraryService {
              ORDER BY l.name",
             user_id
         )
+        .with_operation("SELECT", "libraries")
         .fetch_all(self.db.pool())
         .await?)
     }
 }
 
 /// Subfolders of `path` for picking a library root: hidden ones are skipped, symlinks followed.
+#[tracing::instrument(err(level = "info"))]
 pub async fn list_subdirs(path: &str) -> Result<DirListing, LibraryError> {
     let root = canonical_dir(path.trim()).await?;
     let unreadable = |source| LibraryError::Unreadable {

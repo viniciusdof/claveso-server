@@ -33,7 +33,6 @@ pub enum TelemetryError {
     #[error("failed to install tracing subscriber: {0}")]
     InitSubscriber(String),
 
-    #[cfg(feature = "otel")]
     #[error("failed to initialize OpenTelemetry exporter: {0}")]
     OtelExporter(String),
 }

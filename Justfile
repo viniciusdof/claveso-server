@@ -1,12 +1,15 @@
+set dotenv-load
+
 # List commands.
 [default]
 help:
     @just --list
 
-# Install tools and this clone's git hooks.
+# Install tools, this clone's git hooks and the local `.env`.
 setup:
     mise install
     hk install --mise
+    cp -n .env.example .env || true
 
 # Format Rust and TOML sources.
 fmt:
@@ -56,7 +59,7 @@ test:
 cov min="0":
     cargo llvm-cov nextest --all-features --workspace --fail-under-lines {{min}}
 
-# Mutation testing (slow; not part of `just ci`).
+# Mutation testing.
 mutants *args:
     cargo mutants {{args}}
 
@@ -68,7 +71,15 @@ build:
 run *args:
     cargo run -p claveso-server -- {{args}}
 
-# Build API docs (no deps); warnings are errors.
+# Start a local Grafana + Tempo + Prometheus stack.
+otel-up:
+    podman compose -f compose.yaml up -d
+
+# Stop the local observability stack.
+otel-down:
+    podman compose -f compose.yaml down
+
+# Build API docs
 [env("RUSTDOCFLAGS", "-D warnings")]
 doc:
     cargo doc --no-deps --all-features

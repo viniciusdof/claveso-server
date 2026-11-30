@@ -4,14 +4,15 @@ pub mod error;
 pub mod health;
 pub mod info;
 pub mod libraries;
+pub mod observe;
 
 use axum::http::HeaderValue;
+use axum::middleware;
 use axum::routing::get;
 use axum::{Json, Router};
 use claveso_protocol::{ApiError, ApiErrorResponse, FieldError};
 use tower_http::compression::CompressionLayer;
 use tower_http::cors::{AllowOrigin, CorsLayer};
-use tower_http::trace::TraceLayer;
 use utoipa::openapi::security::{HttpAuthScheme, HttpBuilder, SecurityScheme};
 use utoipa::{Modify, OpenApi};
 use utoipa_axum::router::OpenApiRouter;
@@ -60,6 +61,7 @@ pub fn build_router(state: AppState) -> Result<Router, ServerError> {
     let cors = build_cors_layer(&state.config().server.cors_allowed_origins)?;
     let openapi_enabled = state.config().openapi.enabled;
     let admin = crate::admin::router(state.clone());
+    let observe = middleware::from_fn_with_state(state.clone(), observe::observe);
 
     let (router, api) = OpenApiRouter::with_openapi(ApiDoc::openapi())
         .routes(routes!(health::healthz))
@@ -88,9 +90,9 @@ pub fn build_router(state: AppState) -> Result<Router, ServerError> {
 
     Ok(router
         .fallback(error::not_found_fallback)
+        .layer(observe)
         .layer(CompressionLayer::new())
-        .layer(cors)
-        .layer(TraceLayer::new_for_http()))
+        .layer(cors))
 }
 
 fn build_cors_layer(allowed_origins: &[String]) -> Result<CorsLayer, ServerError> {

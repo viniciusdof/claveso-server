@@ -19,6 +19,7 @@ use crate::auth::{AuthError, AuthUser};
 use crate::db::now_ms;
 use crate::http::client_ip::client_ip;
 use crate::http::error::HttpError;
+use crate::metrics::{LoginChannel, LoginOutcome};
 use crate::state::AppState;
 
 const MAX_DEVICE_NAME_CHARS: usize = 100;
@@ -169,10 +170,12 @@ pub async fn login(
     body: Result<Json<LoginRequest>, JsonRejection>,
 ) -> Result<Json<ApiResponse<LoginResponse>>, HttpError> {
     let client = client_ip(peer.ip(), &headers, &state.config().server.trusted_proxies);
-    state
-        .login_limiter()
-        .check(client)
-        .map_err(HttpError::too_many_requests)?;
+    if let Err(wait) = state.login_limiter().check(client) {
+        state
+            .metrics()
+            .login(LoginChannel::Api, LoginOutcome::RateLimited);
+        return Err(HttpError::too_many_requests(wait));
+    }
     let Json(request) = body?;
     let username = request.username.trim();
     let device_name = request.device_name.trim();
@@ -197,10 +200,14 @@ pub async fn login(
         return Err(HttpError::validation(details));
     }
 
-    let (token, user) = state
+    let result = state
         .auth()
         .login(username, &request.password, device_name)
-        .await?;
+        .await;
+    state
+        .metrics()
+        .login(LoginChannel::Api, LoginOutcome::of(&result));
+    let (token, user) = result?;
     Ok(Json(ApiResponse::new(LoginResponse {
         token,
         device_id: user.device_id.clone(),

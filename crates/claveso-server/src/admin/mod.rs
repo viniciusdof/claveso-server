@@ -17,6 +17,7 @@ use serde::Deserialize;
 use crate::auth::{AdminUser, AuthError};
 use crate::http::client_ip::{client_ip, forwarded_https};
 use crate::http::error::HttpError;
+use crate::metrics::{LoginChannel, LoginOutcome};
 use crate::state::AppState;
 
 const SESSION_COOKIE: &str = "claveso_admin";
@@ -215,6 +216,9 @@ async fn login_submit(
 
     let client = client_ip(peer.ip(), &headers, &state.config().server.trusted_proxies);
     if let Err(wait) = state.login_limiter().check(client) {
+        state
+            .metrics()
+            .login(LoginChannel::Admin, LoginOutcome::RateLimited);
         let secs = wait.as_secs() + u64::from(wait.subsec_nanos() > 0);
         return failed(
             StatusCode::TOO_MANY_REQUESTS,
@@ -222,11 +226,14 @@ async fn login_submit(
         );
     }
 
-    match state
+    let result = state
         .auth()
         .admin_login(form.username.trim(), &form.password)
-        .await
-    {
+        .await;
+    state
+        .metrics()
+        .login(LoginChannel::Admin, LoginOutcome::of(&result));
+    match result {
         Ok((token, _)) => signed_in(&state, peer, &headers, &token),
         Err(AuthError::InvalidCredentials) => failed(
             StatusCode::UNAUTHORIZED,
