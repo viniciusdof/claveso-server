@@ -1,0 +1,61 @@
+{% extends "admin/base.html" %}
+{% block title %}Libraries{% endblock %}
+{% block content %}
+<p><a href="/admin">← Dashboard</a></p>
+<h1>Libraries</h1>
+{% if let Some(error) = error %}<p class="error" role="alert">{{ error }}</p>{% endif %}
+{% if libraries.is_empty() %}
+<p>No libraries yet.</p>
+{% else %}
+<table>
+  <thead><tr><th>Name</th><th>Path</th><th>Users</th></tr></thead>
+  <tbody>
+  {% for library in libraries %}
+    <tr>
+      <td><a href="/admin/libraries/{{ library.id }}">{{ library.name }}</a></td>
+      <td><code>{{ library.root_path }}</code></td>
+      <td>{{ library.user_count }}</td>
+    </tr>
+  {% endfor %}
+  </tbody>
+</table>
+{% endif %}
+
+<h2>New library</h2>
+<form method="post" action="/admin/libraries">
+  <label>Name
+    <input name="name" value="{{ name }}" required>
+  </label>
+  <label for="path">Folder on the server (absolute path)</label>
+  <div class="row">
+    <input id="path" name="path" value="{{ path }}" placeholder="/srv/music" required>
+    <button type="submit" name="browse" value="" formmethod="get" formaction="/admin/libraries" formnovalidate>Browse…</button>
+  </div>
+  <button type="submit">Add library</button>
+</form>
+
+{% if let Some(browser) = browser %}
+<div class="modal-backdrop">
+  <div class="modal" role="dialog" aria-modal="true" aria-labelledby="browse-title">
+    <h2 id="browse-title">Choose a folder</h2>
+    <p><code>{{ browser.path }}</code></p>
+    {% if let Some(error) = browser.error %}<p class="error" role="alert">{{ error }}</p>{% endif %}
+    <ul class="folders">
+      {% if let Some(parent) = browser.parent %}
+      <li><a href="/admin/libraries?browse={{ parent|urlencode }}&amp;name={{ name|urlencode }}&amp;path={{ path|urlencode }}">↑ ..</a></li>
+      {% endif %}
+      {% for (dir, full) in browser.subdirs %}
+      <li><a href="/admin/libraries?browse={{ full|urlencode }}&amp;name={{ name|urlencode }}&amp;path={{ path|urlencode }}">{{ dir }}/</a></li>
+      {% endfor %}
+    </ul>
+    {% if browser.truncated %}<p>Showing the first 500 folders.</p>{% endif %}
+    <div class="actions">
+      <a href="/admin/libraries?name={{ name|urlencode }}&amp;path={{ path|urlencode }}">Cancel</a>
+      {% if browser.error.is_none() %}
+      <a class="button" href="/admin/libraries?name={{ name|urlencode }}&amp;path={{ browser.path|urlencode }}">Select this folder</a>
+      {% endif %}
+    </div>
+  </div>
+</div>
+{% endif %}
+{% endblock %}

@@ -4,12 +4,14 @@
 pub mod auth;
 pub mod error;
 pub mod info;
+pub mod library;
 
 use serde::{Deserialize, Serialize};
 
 pub use auth::{CurrentUser, LoginRequest, LoginResponse};
 pub use error::{ApiError, ApiErrorResponse, FieldError};
 pub use info::{HealthResponse, HealthStatus, ServerFeatures, ServerInfo, TranscodeProfile};
+pub use library::Library;
 
 /// HTTP API version segment.
 pub const API_VERSION: &str = "v1";

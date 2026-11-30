@@ -1,0 +1,57 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT l.id, l.name, l.root_path, COUNT(p.user_id) AS \"user_count!: i64\"\n               FROM libraries l\n               LEFT JOIN library_permissions p ON p.library_id = l.id\n               GROUP BY l.id\n               ORDER BY l.name",
+  "describe": {
+    "columns": [
+      {
+        "name": "id",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "libraries",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "name": "name",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "libraries",
+            "name": "name"
+          }
+        }
+      },
+      {
+        "name": "root_path",
+        "ordinal": 2,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "libraries",
+            "name": "root_path"
+          }
+        }
+      },
+      {
+        "name": "user_count!: i64",
+        "ordinal": 3,
+        "type_info": "Integer",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Right": 0
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "1822b82d58a698477a693c47b9391519de97f1a5e29a688df85ba03923f26a58"
+}

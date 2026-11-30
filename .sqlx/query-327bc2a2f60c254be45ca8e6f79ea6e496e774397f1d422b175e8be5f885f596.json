@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO libraries (id, name, root_path, created_at, updated_at)\n             VALUES (?, ?, ?, ?, ?)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 5
+    },
+    "nullable": []
+  },
+  "hash": "327bc2a2f60c254be45ca8e6f79ea6e496e774397f1d422b175e8be5f885f596"
+}

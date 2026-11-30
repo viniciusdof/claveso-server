@@ -1,3 +1,4 @@
+mod libraries;
 mod users;
 
 use std::net::SocketAddr;
@@ -29,6 +30,13 @@ pub fn router(state: AppState) -> Router {
         .route("/admin/users", get(users::list).post(users::create))
         .route("/admin/users/{id}/delete", post(users::delete))
         .route("/admin/users/{id}/role", post(users::set_role))
+        .route(
+            "/admin/libraries",
+            get(libraries::list).post(libraries::create),
+        )
+        .route("/admin/libraries/{id}", get(libraries::show))
+        .route("/admin/libraries/{id}/access", post(libraries::set_access))
+        .route("/admin/libraries/{id}/delete", post(libraries::delete))
         .layer(middleware::from_fn(reject_cross_site))
         .with_state(state)
 }
@@ -585,6 +593,99 @@ mod tests {
             !html.contains("/delete") && !html.contains("/role"),
             "{html}"
         );
+    }
+
+    #[tokio::test]
+    async fn admins_manage_libraries_and_access() {
+        let (app, code) = app().await;
+        let session = signed_in_root(&app, &code).await;
+        let me = Some(session.as_str());
+        let dir = std::fs::canonicalize(std::env::temp_dir())
+            .unwrap()
+            .join(format!("claveso-admin-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.to_str().unwrap();
+
+        let (status, _, html) = send(
+            &app,
+            post_form("/admin/libraries", "name=Music&path=relative/dir", me),
+        )
+        .await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+        assert!(html.contains("Path must be absolute") && html.contains(r#"value="Music""#));
+
+        let (status, headers, _) = send(
+            &app,
+            post_form("/admin/libraries", &format!("name=Music&path={path}"), me),
+        )
+        .await;
+        assert_eq!(status, StatusCode::SEE_OTHER);
+        let page = location(&headers).to_owned();
+
+        let (_, _, html) = send(&app, get_with(&page, me)).await;
+        assert!(html.contains(path) && !html.contains(" checked"));
+        let field = &html[html.find("name=\"user_").unwrap() + "name=\"".len()..];
+        let field = &field[..field.find('"').unwrap()];
+
+        send(
+            &app,
+            post_form(&format!("{page}/access"), &format!("{field}=on"), me),
+        )
+        .await;
+        let (_, _, html) = send(&app, get_with(&page, me)).await;
+        assert!(html.contains(" checked"), "root now has access");
+        let (_, _, html) = send(&app, get_with("/admin/libraries", me)).await;
+        assert!(html.contains("<td>1</td>"), "{html}");
+
+        let (_, headers, _) = send(&app, post_form(&format!("{page}/delete"), "", me)).await;
+        assert_eq!(location(&headers), "/admin/libraries");
+        let (status, _, _) = send(&app, get_with(&page, me)).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn folder_picker_keeps_the_form_and_selects_a_folder() {
+        let (app, code) = app().await;
+        let session = signed_in_root(&app, &code).await;
+        let me = Some(session.as_str());
+        let dir = std::fs::canonicalize(std::env::temp_dir())
+            .unwrap()
+            .join(format!("claveso-browse-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(dir.join("My Music")).unwrap();
+        let path = dir.to_str().unwrap();
+        let encoded = path.replace(' ', "%20");
+
+        // "Browse…" submits the form by GET: empty `browse` opens the typed path.
+        let uri = format!("/admin/libraries?name=Rock&path={path}&browse=");
+        let (status, _, html) = send(&app, get_with(&uri, me)).await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(
+            html.contains(r#"role="dialog""#) && html.contains(">My Music/<"),
+            "{html}"
+        );
+        assert!(
+            html.contains("My%20Music&amp;name=Rock"),
+            "links carry the form: {html}"
+        );
+        assert!(
+            html.contains(&format!(
+                "name=Rock&amp;path={encoded}\">Select this folder"
+            )),
+            "{html}"
+        );
+
+        let (_, _, html) = send(
+            &app,
+            get_with(&format!("/admin/libraries?name=Rock&path={path}"), me),
+        )
+        .await;
+        assert!(!html.contains(r#"role="dialog""#), "selected: modal closed");
+        assert!(html.contains(r#"value="Rock""#) && html.contains(&format!(r#"value="{path}""#)));
+
+        let (_, _, html) = send(&app, get_with("/admin/libraries?browse=/no/such/dir", me)).await;
+        assert!(html.contains("Cannot read /no/such/dir") && !html.contains("Select this folder"));
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[tokio::test]

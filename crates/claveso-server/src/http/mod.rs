@@ -3,6 +3,7 @@ pub mod client_ip;
 pub mod error;
 pub mod health;
 pub mod info;
+pub mod libraries;
 
 use axum::http::HeaderValue;
 use axum::routing::get;
@@ -49,7 +50,8 @@ impl Modify for SecurityAddon {
     components(schemas(ApiErrorResponse, ApiError, FieldError)),
     tags(
         (name = "system", description = "Health probes and server capability discovery"),
-        (name = "auth", description = "Device login and token management")
+        (name = "auth", description = "Device login and token management"),
+        (name = "library", description = "Music libraries")
     )
 )]
 pub struct ApiDoc;
@@ -66,6 +68,7 @@ pub fn build_router(state: AppState) -> Result<Router, ServerError> {
         .routes(routes!(auth::login))
         .routes(routes!(auth::logout))
         .routes(routes!(auth::current_user))
+        .routes(routes!(libraries::list))
         .with_state(state)
         .split_for_parts();
 

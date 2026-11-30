@@ -13,6 +13,7 @@ argon2 = "0.6.0"
 askama = { version = "0.16.1", default-features = false, features = [
     "derive",
     "std",
+    "urlencode",
 ] }
 axum = "0.8.9"
 getrandom = "0.4.3"
@@ -37,6 +38,7 @@ sqlx = { version = "0.9.1", default-features = false, features = [
 ] }
 thiserror = "2.0.21"
 tokio = { version = "1.54.1", features = [
+    "fs",
     "macros",
     "net",
     "rt-multi-thread",

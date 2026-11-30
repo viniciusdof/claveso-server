@@ -1,0 +1,23 @@
+{% extends "admin/base.html" %}
+{% block title %}{{ library.name }}{% endblock %}
+{% block content %}
+<p><a href="/admin/libraries">← Libraries</a></p>
+<h1>{{ library.name }}</h1>
+<p><code>{{ library.root_path }}</code></p>
+
+<h2>Access</h2>
+<form method="post" action="/admin/libraries/{{ library.id }}/access">
+  {% for (user, has_access) in users %}
+  <label class="check">
+    <input type="checkbox" name="user_{{ user.id }}"{% if has_access %} checked{% endif %}>
+    {{ user.username }}{% if user.is_admin %} (admin){% endif %}
+  </label>
+  {% endfor %}
+  <button type="submit">Save access</button>
+</form>
+
+<h2>Delete</h2>
+<form method="post" action="/admin/libraries/{{ library.id }}/delete" onsubmit="return confirm('Delete this library and everything indexed from it? Files on disk are not touched.')">
+  <button type="submit">Delete library</button>
+</form>
+{% endblock %}
