@@ -32,6 +32,8 @@ allow-wildcard-paths = true
 deny = []
 # Unavoidable transitive ecosystem version transitions (e.g. syn 2->3, getrandom 0.2/0.3->0.4).
 skip = [
+    { crate = "base64@0.22", reason = "sqlx-core 0.9 uses base64 0.22 while hyper-util/reqwest use 0.23" },
+    { crate = "hashbrown@0.16", reason = "hashlink (via sqlx-core 0.9) uses hashbrown 0.16 while indexmap uses 0.17" },
     { crate = "getrandom@0.3", reason = "rand_core 0.9 depends on getrandom 0.3 while jobserver uses 0.4" },
     { crate = "r-efi@5", reason = "pulled transitively by getrandom 0.3 alongside r-efi 6 from getrandom 0.4" },
     { crate = "syn@2", reason = "utoipa-gen and tracing-attributes use syn 2 while serde/tokio use syn 3" },

@@ -9,6 +9,8 @@ use crate::error::ConfigError;
 
 pub const DEFAULT_CONFIG_FILE: &str = "claveso.toml";
 
+const DATABASE_FILE: &str = "claveso.db";
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(default)]
 pub struct Config {
@@ -16,6 +18,8 @@ pub struct Config {
     pub logging: LoggingConfig,
 
     pub openapi: OpenApiConfig,
+
+    pub storage: StorageConfig,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -82,6 +86,27 @@ pub struct OpenApiConfig {
 impl Default for OpenApiConfig {
     fn default() -> Self {
         Self { enabled: true }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(default)]
+pub struct StorageConfig {
+    pub data_dir: PathBuf,
+}
+
+impl Default for StorageConfig {
+    fn default() -> Self {
+        Self {
+            data_dir: PathBuf::from("data"),
+        }
+    }
+}
+
+impl StorageConfig {
+    #[must_use]
+    pub fn database_path(&self) -> PathBuf {
+        self.data_dir.join(DATABASE_FILE)
     }
 }
 
@@ -168,6 +193,10 @@ fn apply_env_overrides(
             .collect();
     }
 
+    if let Some(value) = env("CLAVESO_DATA_DIR") {
+        config.storage.data_dir = PathBuf::from(value);
+    }
+
     if let Some(value) = env("CLAVESO_LOG_FILTER").or_else(|| env("RUST_LOG")) {
         config.logging.filter = value;
     }
@@ -220,6 +249,10 @@ mod tests {
         assert_eq!(config.server.cors_allowed_origins, Vec::<String>::new());
         assert_eq!(config.logging.format, LogFormat::Pretty);
         assert!(config.openapi.enabled);
+        assert_eq!(
+            config.storage.database_path(),
+            Path::new("data").join("claveso.db")
+        );
     }
 
     #[test]
@@ -235,6 +268,9 @@ format = "json"
 
 [openapi]
 enabled = false
+
+[storage]
+data_dir = "/srv/claveso"
 "#;
         let envs = HashMap::from([
             ("CLAVESO_PORT", "9090"),
@@ -243,6 +279,7 @@ enabled = false
                 "https://a.example.com, https://b.example.com",
             ),
             ("CLAVESO_OPENAPI_ENABLED", "true"),
+            ("CLAVESO_DATA_DIR", "/var/lib/claveso"),
         ]);
 
         let config =
@@ -256,6 +293,7 @@ enabled = false
         );
         assert_eq!(config.logging.format, LogFormat::Json);
         assert!(config.openapi.enabled);
+        assert_eq!(config.storage.data_dir, Path::new("/var/lib/claveso"));
     }
 
     #[test]
@@ -266,6 +304,7 @@ enabled = false
             ("CLAVESO_LOG_FILTER", ""),
             ("CLAVESO_LOG_FORMAT", ""),
             ("CLAVESO_OPENAPI_ENABLED", " "),
+            ("CLAVESO_DATA_DIR", ""),
         ]);
 
         let config =

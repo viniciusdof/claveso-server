@@ -4,3 +4,4 @@ target
 *.pdb
 **/mutants.out*/
 hk.local.pkl
+/data/

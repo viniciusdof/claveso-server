@@ -6,19 +6,22 @@ use claveso_protocol::{
 };
 
 use crate::config::Config;
+use crate::db::Database;
 
 #[derive(Debug, Clone)]
 pub struct AppState {
     config: Arc<Config>,
+    db: Database,
     ready: Arc<AtomicBool>,
 }
 
 impl AppState {
     /// Starts as ready.
     #[must_use]
-    pub fn new(config: Config) -> Self {
+    pub fn new(config: Config, db: Database) -> Self {
         Self {
             config: Arc::new(config),
+            db,
             ready: Arc::new(AtomicBool::new(true)),
         }
     }
@@ -26,6 +29,11 @@ impl AppState {
     #[must_use]
     pub fn config(&self) -> &Config {
         &self.config
+    }
+
+    #[must_use]
+    pub fn db(&self) -> &Database {
+        &self.db
     }
 
     #[must_use]

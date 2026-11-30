@@ -120,6 +120,11 @@ mod tests {
 
     use super::*;
     use crate::config::Config;
+    use crate::db::Database;
+
+    async fn test_state(config: Config) -> AppState {
+        AppState::new(config, Database::open_in_memory().await.unwrap())
+    }
 
     async fn json_body<T: serde::de::DeserializeOwned>(response: axum::response::Response) -> T {
         let bytes = response.into_body().collect().await.unwrap().to_bytes();
@@ -128,7 +133,7 @@ mod tests {
 
     #[tokio::test]
     async fn healthz_and_readyz_reflect_readiness_state() {
-        let state = AppState::new(Config::default());
+        let state = test_state(Config::default()).await;
         let app = build_router(state.clone()).unwrap();
 
         let health_res = app
@@ -164,7 +169,7 @@ mod tests {
 
     #[tokio::test]
     async fn info_endpoint_returns_enveloped_capabilities() {
-        let app = build_router(AppState::new(Config::default())).unwrap();
+        let app = build_router(test_state(Config::default()).await).unwrap();
 
         let response = app
             .oneshot(Request::get("/api/v1/info").body(Body::empty()).unwrap())
@@ -184,7 +189,7 @@ mod tests {
 
     #[tokio::test]
     async fn unknown_route_returns_standard_json_not_found() {
-        let app = build_router(AppState::new(Config::default())).unwrap();
+        let app = build_router(test_state(Config::default()).await).unwrap();
 
         let response = app
             .oneshot(
@@ -202,7 +207,7 @@ mod tests {
 
     #[tokio::test]
     async fn openapi_and_scalar_routes_serve_complete_spec() {
-        let app = build_router(AppState::new(Config::default())).unwrap();
+        let app = build_router(test_state(Config::default()).await).unwrap();
 
         let spec_res = app
             .clone()
@@ -237,7 +242,7 @@ mod tests {
     async fn openapi_routes_disabled_when_configured_off() {
         let mut config = Config::default();
         config.openapi.enabled = false;
-        let app = build_router(AppState::new(config)).unwrap();
+        let app = build_router(test_state(config).await).unwrap();
 
         let spec_res = app
             .oneshot(
@@ -254,7 +259,7 @@ mod tests {
     async fn cors_allows_configured_origin() {
         let mut config = Config::default();
         config.server.cors_allowed_origins = vec!["https://player.example.com".to_owned()];
-        let app = build_router(AppState::new(config)).unwrap();
+        let app = build_router(test_state(config).await).unwrap();
 
         let response = app
             .oneshot(
@@ -277,7 +282,7 @@ mod tests {
     async fn cors_allows_wildcard_origin() {
         let mut config = Config::default();
         config.server.cors_allowed_origins = vec!["*".to_owned()];
-        let app = build_router(AppState::new(config)).unwrap();
+        let app = build_router(test_state(config).await).unwrap();
 
         let response = app
             .oneshot(
@@ -296,12 +301,12 @@ mod tests {
         );
     }
 
-    #[test]
-    fn cors_rejects_invalid_origin_header() {
+    #[tokio::test]
+    async fn cors_rejects_invalid_origin_header() {
         let mut config = Config::default();
         config.server.cors_allowed_origins = vec!["https://bad\norigin".to_owned()];
 
-        let err = build_router(AppState::new(config)).unwrap_err();
+        let err = build_router(test_state(config).await).unwrap_err();
         assert!(matches!(err, ServerError::InvalidCorsOrigin { .. }));
     }
 }

@@ -39,12 +39,32 @@ pub enum TelemetryError {
 }
 
 #[derive(Debug, Error)]
+pub enum DatabaseError {
+    #[error("failed to create database directory {path}: {source}")]
+    CreateDir {
+        path: PathBuf,
+
+        #[source]
+        source: std::io::Error,
+    },
+
+    #[error("failed to connect to SQLite: {0}")]
+    Connect(#[source] sqlx::Error),
+
+    #[error("failed to apply database migrations: {0}")]
+    Migrate(#[from] sqlx::migrate::MigrateError),
+}
+
+#[derive(Debug, Error)]
 pub enum ServerError {
     #[error(transparent)]
     Config(#[from] ConfigError),
 
     #[error(transparent)]
     Telemetry(#[from] TelemetryError),
+
+    #[error(transparent)]
+    Database(#[from] DatabaseError),
 
     #[error("invalid CORS origin {origin:?}: {reason}")]
     InvalidCorsOrigin { origin: String, reason: String },
