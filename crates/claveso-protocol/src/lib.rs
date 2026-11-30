@@ -1,0 +1,32 @@
+//! Shared protocol DTOs for Claveso.
+#![deny(missing_docs)]
+
+pub mod error;
+pub mod info;
+
+use serde::{Deserialize, Serialize};
+
+pub use error::{ApiError, ApiErrorResponse, FieldError};
+pub use info::{HealthResponse, HealthStatus, ServerFeatures, ServerInfo, TranscodeProfile};
+
+/// HTTP API version segment.
+pub const API_VERSION: &str = "v1";
+
+/// Connect WebSocket protocol version.
+pub const CONNECT_PROTOCOL_VERSION: u32 = 1;
+
+/// JSON response envelope.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct ApiResponse<T> {
+    /// Response payload.
+    pub data: T,
+}
+
+impl<T> ApiResponse<T> {
+    /// Wraps `data` in an [`ApiResponse`].
+    #[must_use]
+    pub const fn new(data: T) -> Self {
+        Self { data }
+    }
+}

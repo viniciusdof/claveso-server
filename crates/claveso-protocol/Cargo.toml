@@ -1,0 +1,19 @@
+[package]
+name = "claveso-protocol"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[features]
+default = []
+openapi = ["dep:utoipa"]
+
+[dependencies]
+serde.workspace = true
+utoipa = { workspace = true, optional = true }
+
+[dev-dependencies]
+serde_json.workspace = true
+
+[lints]
+workspace = true

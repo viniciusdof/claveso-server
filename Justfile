@@ -13,12 +13,12 @@ fmt:
     cargo fmt --all
     taplo fmt
 
-# Fail if rustfmt or taplo would change a file. Does not write.
+# Check formatting without writing.
 fmt-check:
     cargo fmt --all -- --check
     taplo fmt --check
 
-# Clippy on every target and feature. A warning is an error.
+# Clippy on all targets and features; warnings are errors.
 lint:
     cargo clippy --all-targets --all-features -- -D warnings
 
@@ -30,12 +30,12 @@ spell:
 unused-deps:
     cargo shear
 
-# Unit, integration (via nextest), and doc tests.
+# Run nextest and doctests.
 test:
     cargo nextest run --all-targets --all-features
     cargo test --doc --all-features
 
-# Coverage report via cargo-llvm-cov. Pass a minimum line percentage to enforce it.
+# Coverage via cargo-llvm-cov; `min` enforces line percentage.
 cov min="0":
     cargo llvm-cov nextest --all-features --workspace --fail-under-lines {{min}}
 
@@ -49,29 +49,29 @@ build:
 
 # Run the app.
 run *args:
-    cargo run -p claveso -- {{args}}
+    cargo run -p claveso-server -- {{args}}
 
-# API docs, without dependencies. A warning is an error.
+# Build API docs (no deps); warnings are errors.
 [env("RUSTDOCFLAGS", "-D warnings")]
 doc:
     cargo doc --no-deps --all-features
 
-# RustSec advisories and dependency policy (license, ban, source).
+# RustSec advisories and cargo-deny policy.
 audit:
     cargo audit
     cargo deny check
 
-# Fast pre-commit checks. Does not run tests or the audit.
+# Fast checks (no tests or audit).
 pre-commit: fmt-check lint spell
 
-# Required gate. pre-push runs this recipe and nothing else.
+# Required gate, run by pre-push.
 ci: fmt-check lint spell unused-deps test build doc audit
 
-# Preview the notes of the unreleased commits. Writes nothing.
+# Preview unreleased changelog notes.
 changelog:
     git cliff --unreleased --strip header
 
-# Bump the version (git-cliff picks it unless given), update CHANGELOG.md, commit, and tag. Does not push.
+# Bump version, update CHANGELOG.md, commit, and tag (no push).
 release version="":
     #!/usr/bin/env bash
     set -euo pipefail

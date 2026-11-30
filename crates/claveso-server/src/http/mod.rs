@@ -1,0 +1,307 @@
+pub mod error;
+pub mod health;
+pub mod info;
+
+use axum::http::HeaderValue;
+use axum::routing::get;
+use axum::{Json, Router};
+use claveso_protocol::{ApiError, ApiErrorResponse, FieldError};
+use tower_http::compression::CompressionLayer;
+use tower_http::cors::{AllowOrigin, CorsLayer};
+use tower_http::trace::TraceLayer;
+use utoipa::openapi::security::{HttpAuthScheme, HttpBuilder, SecurityScheme};
+use utoipa::{Modify, OpenApi};
+use utoipa_axum::router::OpenApiRouter;
+use utoipa_axum::routes;
+use utoipa_scalar::{Scalar, Servable as _};
+
+use crate::error::ServerError;
+use crate::state::AppState;
+
+struct SecurityAddon;
+
+impl Modify for SecurityAddon {
+    fn modify(&self, openapi: &mut utoipa::openapi::OpenApi) {
+        let components = openapi.components.get_or_insert_default();
+        components.add_security_scheme(
+            "bearer_auth",
+            SecurityScheme::Http(
+                HttpBuilder::new()
+                    .scheme(HttpAuthScheme::Bearer)
+                    .bearer_format("token")
+                    .description(Some("Revocable per-device Bearer token"))
+                    .build(),
+            ),
+        );
+    }
+}
+
+#[derive(OpenApi)]
+#[openapi(
+    info(
+        title = "Claveso API",
+        version = env!("CARGO_PKG_VERSION"),
+        description = "Self-hosted, headless music streaming and playback orchestration server."
+    ),
+    modifiers(&SecurityAddon),
+    components(schemas(ApiErrorResponse, ApiError, FieldError)),
+    tags(
+        (name = "system", description = "Health probes and server capability discovery")
+    )
+)]
+pub struct ApiDoc;
+
+pub fn build_router(state: AppState) -> Result<Router, ServerError> {
+    let cors = build_cors_layer(&state.config().server.cors_allowed_origins)?;
+    let openapi_enabled = state.config().openapi.enabled;
+
+    let (router, api) = OpenApiRouter::with_openapi(ApiDoc::openapi())
+        .routes(routes!(health::healthz))
+        .routes(routes!(health::readyz))
+        .routes(routes!(info::server_info))
+        .with_state(state)
+        .split_for_parts();
+
+    let router = if openapi_enabled {
+        let openapi_json = api.clone();
+        router.merge(Scalar::with_url("/api/docs", api)).route(
+            "/api/openapi.json",
+            get(move || {
+                let spec = openapi_json.clone();
+                async move { Json(spec) }
+            }),
+        )
+    } else {
+        router
+    };
+
+    Ok(router
+        .fallback(error::not_found_fallback)
+        .layer(CompressionLayer::new())
+        .layer(cors)
+        .layer(TraceLayer::new_for_http()))
+}
+
+fn build_cors_layer(allowed_origins: &[String]) -> Result<CorsLayer, ServerError> {
+    if allowed_origins.is_empty() {
+        return Ok(CorsLayer::new());
+    }
+
+    if allowed_origins.iter().any(|origin| origin == "*") {
+        return Ok(CorsLayer::permissive());
+    }
+
+    let origins = allowed_origins
+        .iter()
+        .map(|origin| {
+            HeaderValue::from_str(origin).map_err(|err| ServerError::InvalidCorsOrigin {
+                origin: origin.clone(),
+                reason: err.to_string(),
+            })
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+
+    Ok(CorsLayer::new()
+        .allow_origin(AllowOrigin::list(origins))
+        .allow_methods(tower_http::cors::Any)
+        .allow_headers(tower_http::cors::Any))
+}
+
+#[cfg(test)]
+mod tests {
+    use axum::body::Body;
+    use axum::http::{Request, StatusCode, header};
+    use claveso_protocol::{
+        API_VERSION, ApiErrorResponse, ApiResponse, CONNECT_PROTOCOL_VERSION, HealthResponse,
+        HealthStatus, ServerInfo,
+    };
+    use http_body_util::BodyExt as _;
+    use tower::ServiceExt as _;
+
+    use super::*;
+    use crate::config::Config;
+
+    async fn json_body<T: serde::de::DeserializeOwned>(response: axum::response::Response) -> T {
+        let bytes = response.into_body().collect().await.unwrap().to_bytes();
+        serde_json::from_slice(&bytes).unwrap()
+    }
+
+    #[tokio::test]
+    async fn healthz_and_readyz_reflect_readiness_state() {
+        let state = AppState::new(Config::default());
+        let app = build_router(state.clone()).unwrap();
+
+        let health_res = app
+            .clone()
+            .oneshot(Request::get("/healthz").body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(health_res.status(), StatusCode::OK);
+        assert_eq!(
+            json_body::<HealthResponse>(health_res).await.status,
+            HealthStatus::Ok
+        );
+
+        let ready_res = app
+            .clone()
+            .oneshot(Request::get("/readyz").body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(ready_res.status(), StatusCode::OK);
+
+        state.set_ready(false);
+
+        let not_ready_res = app
+            .oneshot(Request::get("/readyz").body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(not_ready_res.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(
+            json_body::<HealthResponse>(not_ready_res).await.status,
+            HealthStatus::Unavailable
+        );
+    }
+
+    #[tokio::test]
+    async fn info_endpoint_returns_enveloped_capabilities() {
+        let app = build_router(AppState::new(Config::default())).unwrap();
+
+        let response = app
+            .oneshot(Request::get("/api/v1/info").body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+
+        let envelope: ApiResponse<ServerInfo> = json_body(response).await;
+        assert_eq!(envelope.data.name, "claveso");
+        assert_eq!(envelope.data.api_version, API_VERSION);
+        assert_eq!(
+            envelope.data.connect_protocol_version,
+            CONNECT_PROTOCOL_VERSION
+        );
+        assert!(envelope.data.features.openapi);
+    }
+
+    #[tokio::test]
+    async fn unknown_route_returns_standard_json_not_found() {
+        let app = build_router(AppState::new(Config::default())).unwrap();
+
+        let response = app
+            .oneshot(
+                Request::get("/api/v1/does-not-exist")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::NOT_FOUND);
+
+        let body: ApiErrorResponse = json_body(response).await;
+        assert_eq!(body.error.code, "not_found");
+    }
+
+    #[tokio::test]
+    async fn openapi_and_scalar_routes_serve_complete_spec() {
+        let app = build_router(AppState::new(Config::default())).unwrap();
+
+        let spec_res = app
+            .clone()
+            .oneshot(
+                Request::get("/api/openapi.json")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(spec_res.status(), StatusCode::OK);
+        let spec: serde_json::Value = json_body(spec_res).await;
+
+        assert_eq!(
+            spec["paths"]["/api/v1/info"]["get"]["operationId"],
+            "getServerInfo"
+        );
+        assert!(spec["paths"]["/api/v1/info"]["get"]["summary"].is_string());
+        assert!(spec["paths"]["/healthz"]["get"]["operationId"].is_string());
+        assert!(spec["paths"]["/readyz"]["get"]["operationId"].is_string());
+        assert!(spec["components"]["securitySchemes"]["bearer_auth"].is_object());
+        assert!(spec["components"]["schemas"]["ApiErrorResponse"].is_object());
+
+        let docs_res = app
+            .oneshot(Request::get("/api/docs").body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(docs_res.status(), StatusCode::OK);
+    }
+
+    #[tokio::test]
+    async fn openapi_routes_disabled_when_configured_off() {
+        let mut config = Config::default();
+        config.openapi.enabled = false;
+        let app = build_router(AppState::new(config)).unwrap();
+
+        let spec_res = app
+            .oneshot(
+                Request::get("/api/openapi.json")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(spec_res.status(), StatusCode::NOT_FOUND);
+    }
+
+    #[tokio::test]
+    async fn cors_allows_configured_origin() {
+        let mut config = Config::default();
+        config.server.cors_allowed_origins = vec!["https://player.example.com".to_owned()];
+        let app = build_router(AppState::new(config)).unwrap();
+
+        let response = app
+            .oneshot(
+                Request::get("/api/v1/info")
+                    .header(header::ORIGIN, "https://player.example.com")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(
+            response.headers().get(header::ACCESS_CONTROL_ALLOW_ORIGIN),
+            Some(&HeaderValue::from_static("https://player.example.com"))
+        );
+    }
+
+    #[tokio::test]
+    async fn cors_allows_wildcard_origin() {
+        let mut config = Config::default();
+        config.server.cors_allowed_origins = vec!["*".to_owned()];
+        let app = build_router(AppState::new(config)).unwrap();
+
+        let response = app
+            .oneshot(
+                Request::get("/api/v1/info")
+                    .header(header::ORIGIN, "https://any.example.com")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(
+            response.headers().get(header::ACCESS_CONTROL_ALLOW_ORIGIN),
+            Some(&HeaderValue::from_static("*"))
+        );
+    }
+
+    #[test]
+    fn cors_rejects_invalid_origin_header() {
+        let mut config = Config::default();
+        config.server.cors_allowed_origins = vec!["https://bad\norigin".to_owned()];
+
+        let err = build_router(AppState::new(config)).unwrap_err();
+        assert!(matches!(err, ServerError::InvalidCorsOrigin { .. }));
+    }
+}

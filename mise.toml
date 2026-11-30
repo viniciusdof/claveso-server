@@ -16,3 +16,4 @@ cargo-nextest = "0.9.152"
 git-cliff = "2.14.2"
 typos = "1.52.2"
 taplo = "0.10.0"
+"cargo:sqlx-cli" = { version = "0.9.1", default-features = "false", features = "sqlite" }

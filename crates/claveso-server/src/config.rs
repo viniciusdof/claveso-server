@@ -1,0 +1,290 @@
+//! Layered server configuration (defaults, optional TOML, `CLAVESO_*` env).
+
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::path::{Path, PathBuf};
+
+use serde::Deserialize;
+
+use crate::error::ConfigError;
+
+pub const DEFAULT_CONFIG_FILE: &str = "claveso.toml";
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(default)]
+pub struct Config {
+    pub server: ServerConfig,
+    pub logging: LoggingConfig,
+
+    pub openapi: OpenApiConfig,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(default)]
+pub struct ServerConfig {
+    pub host: IpAddr,
+
+    pub port: u16,
+    /// Allowed CORS origins (`["*"]` for any).
+    pub cors_allowed_origins: Vec<String>,
+}
+
+impl Default for ServerConfig {
+    fn default() -> Self {
+        Self {
+            host: IpAddr::V4(Ipv4Addr::LOCALHOST),
+            port: 3000,
+            cors_allowed_origins: Vec::new(),
+        }
+    }
+}
+
+impl ServerConfig {
+    #[must_use]
+    pub const fn socket_addr(&self) -> SocketAddr {
+        SocketAddr::new(self.host, self.port)
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LogFormat {
+    #[default]
+    Pretty,
+
+    Json,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(default)]
+pub struct LoggingConfig {
+    /// `EnvFilter` directive string.
+    pub filter: String,
+
+    pub format: LogFormat,
+}
+
+impl Default for LoggingConfig {
+    fn default() -> Self {
+        Self {
+            filter: "claveso_server=info,tower_http=info".to_owned(),
+            format: LogFormat::Pretty,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(default)]
+pub struct OpenApiConfig {
+    /// Serve `/api/openapi.json` and `/api/docs`.
+    pub enabled: bool,
+}
+
+impl Default for OpenApiConfig {
+    fn default() -> Self {
+        Self { enabled: true }
+    }
+}
+
+impl Config {
+    /// Defaults, then `CLAVESO_CONFIG` or `claveso.toml`, then `CLAVESO_*` env.
+    pub fn load() -> Result<Self, ConfigError> {
+        let toml_content = read_optional_config_file()?;
+        Self::load_from_parts(toml_content.as_deref(), non_empty_env)
+    }
+
+    pub fn load_from_parts(
+        toml_content: Option<&str>,
+        env: impl Fn(&str) -> Option<String>,
+    ) -> Result<Self, ConfigError> {
+        let mut config = match toml_content {
+            Some(content) => toml::from_str::<Self>(content)?,
+            None => Self::default(),
+        };
+
+        apply_env_overrides(&mut config, env)?;
+        Ok(config)
+    }
+}
+
+fn non_empty_env(key: &str) -> Option<String> {
+    std::env::var(key).ok().filter(|v| !v.trim().is_empty())
+}
+
+fn read_optional_config_file() -> Result<Option<String>, ConfigError> {
+    if let Some(explicit_path) = non_empty_env("CLAVESO_CONFIG") {
+        let path = PathBuf::from(explicit_path);
+        let content = std::fs::read_to_string(&path).map_err(|source| ConfigError::ReadFile {
+            path: path.clone(),
+            source,
+        })?;
+        return Ok(Some(content));
+    }
+
+    let default_path = Path::new(DEFAULT_CONFIG_FILE);
+    if default_path.exists() {
+        let content =
+            std::fs::read_to_string(default_path).map_err(|source| ConfigError::ReadFile {
+                path: default_path.to_path_buf(),
+                source,
+            })?;
+        return Ok(Some(content));
+    }
+
+    Ok(None)
+}
+
+fn apply_env_overrides(
+    config: &mut Config,
+    env: impl Fn(&str) -> Option<String>,
+) -> Result<(), ConfigError> {
+    let env = |key: &str| env(key).filter(|v| !v.trim().is_empty());
+
+    if let Some(value) = env("CLAVESO_HOST") {
+        config.server.host = value
+            .parse::<IpAddr>()
+            .map_err(|err| ConfigError::InvalidEnv {
+                key: "CLAVESO_HOST",
+                value,
+                reason: err.to_string(),
+            })?;
+    }
+
+    if let Some(value) = env("CLAVESO_PORT") {
+        config.server.port = value
+            .parse::<u16>()
+            .map_err(|err| ConfigError::InvalidEnv {
+                key: "CLAVESO_PORT",
+                value,
+                reason: err.to_string(),
+            })?;
+    }
+
+    if let Some(value) = env("CLAVESO_CORS_ALLOWED_ORIGINS") {
+        config.server.cors_allowed_origins = value
+            .split(',')
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToOwned::to_owned)
+            .collect();
+    }
+
+    if let Some(value) = env("CLAVESO_LOG_FILTER").or_else(|| env("RUST_LOG")) {
+        config.logging.filter = value;
+    }
+
+    if let Some(value) = env("CLAVESO_LOG_FORMAT") {
+        config.logging.format = match value.to_ascii_lowercase().as_str() {
+            "pretty" => LogFormat::Pretty,
+            "json" => LogFormat::Json,
+            _ => {
+                return Err(ConfigError::InvalidEnv {
+                    key: "CLAVESO_LOG_FORMAT",
+                    value,
+                    reason: "expected \"pretty\" or \"json\"".to_owned(),
+                });
+            }
+        };
+    }
+
+    if let Some(value) = env("CLAVESO_OPENAPI_ENABLED") {
+        config.openapi.enabled = parse_bool(&value).ok_or_else(|| ConfigError::InvalidEnv {
+            key: "CLAVESO_OPENAPI_ENABLED",
+            value,
+            reason: "expected \"true\", \"false\", \"1\", or \"0\"".to_owned(),
+        })?;
+    }
+
+    Ok(())
+}
+
+fn parse_bool(value: &str) -> Option<bool> {
+    match value.trim().to_ascii_lowercase().as_str() {
+        "true" | "1" => Some(true),
+        "false" | "0" => Some(false),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashMap;
+    use std::net::Ipv4Addr;
+
+    use super::*;
+
+    #[test]
+    fn loads_defaults_when_no_file_or_env() {
+        let config = Config::load_from_parts(None, |_| None).unwrap();
+        assert_eq!(config.server.host, IpAddr::V4(Ipv4Addr::LOCALHOST));
+        assert_eq!(config.server.port, 3000);
+        assert_eq!(config.server.cors_allowed_origins, Vec::<String>::new());
+        assert_eq!(config.logging.format, LogFormat::Pretty);
+        assert!(config.openapi.enabled);
+    }
+
+    #[test]
+    fn layers_toml_and_env_overrides() {
+        let toml = r#"
+[server]
+host = "0.0.0.0"
+port = 8080
+cors_allowed_origins = ["https://app.example.com"]
+
+[logging]
+format = "json"
+
+[openapi]
+enabled = false
+"#;
+        let envs = HashMap::from([
+            ("CLAVESO_PORT", "9090"),
+            (
+                "CLAVESO_CORS_ALLOWED_ORIGINS",
+                "https://a.example.com, https://b.example.com",
+            ),
+            ("CLAVESO_OPENAPI_ENABLED", "true"),
+        ]);
+
+        let config =
+            Config::load_from_parts(Some(toml), |k| envs.get(k).map(|v| (*v).to_owned())).unwrap();
+
+        assert_eq!(config.server.host, IpAddr::V4(Ipv4Addr::UNSPECIFIED));
+        assert_eq!(config.server.port, 9090);
+        assert_eq!(
+            config.server.cors_allowed_origins,
+            vec!["https://a.example.com", "https://b.example.com"]
+        );
+        assert_eq!(config.logging.format, LogFormat::Json);
+        assert!(config.openapi.enabled);
+    }
+
+    #[test]
+    fn ignores_empty_env_overrides() {
+        let envs = HashMap::from([
+            ("CLAVESO_HOST", ""),
+            ("CLAVESO_PORT", "   "),
+            ("CLAVESO_LOG_FILTER", ""),
+            ("CLAVESO_LOG_FORMAT", ""),
+            ("CLAVESO_OPENAPI_ENABLED", " "),
+        ]);
+
+        let config =
+            Config::load_from_parts(None, |k| envs.get(k).map(|v| (*v).to_owned())).unwrap();
+        assert_eq!(config, Config::default());
+    }
+
+    #[test]
+    fn rejects_invalid_port_env() {
+        let err = Config::load_from_parts(None, |k| {
+            (k == "CLAVESO_PORT").then(|| "not-a-port".to_owned())
+        })
+        .unwrap_err();
+        assert!(matches!(
+            err,
+            ConfigError::InvalidEnv {
+                key: "CLAVESO_PORT",
+                ..
+            }
+        ));
+    }
+}

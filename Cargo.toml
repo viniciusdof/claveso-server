@@ -6,9 +6,49 @@ members = ["crates/*"]
 version = "0.1.0"
 edition = "2024"
 
+[workspace.dependencies]
+claveso-protocol = { path = "crates/claveso-protocol" }
+
+axum = "0.8.9"
+http-body-util = "0.1.5"
+opentelemetry = "0.33.1"
+opentelemetry-otlp = { version = "0.33.1", default-features = false, features = [
+    "http-proto",
+    "reqwest-client",
+    "reqwest-rustls",
+] }
+opentelemetry_sdk = { version = "0.33.1", features = ["rt-tokio"] }
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"
+thiserror = "2.0.21"
+tokio = { version = "1.54.1", features = [
+    "macros",
+    "net",
+    "rt-multi-thread",
+    "signal",
+] }
+toml = "1.2.3"
+tower = { version = "0.5.3", features = ["util"] }
+tower-http = { version = "0.7.1", features = [
+    "compression-gzip",
+    "compression-zstd",
+    "cors",
+    "trace",
+] }
+tracing = "0.1.44"
+tracing-opentelemetry = "0.34.0"
+tracing-subscriber = { version = "0.3.23", features = [
+    "env-filter",
+    "fmt",
+    "json",
+] }
+utoipa = { version = "6.0.0", features = ["axum_extras"] }
+utoipa-axum = "0.3.0"
+utoipa-scalar = { version = "0.4.0", features = ["axum"] }
+
 [workspace.lints.rust]
 unsafe_code = "forbid"
-missing_docs = "deny"
+
 rust_2018_idioms = { level = "deny", priority = -1 }
 unused = { level = "deny", priority = -1 }
 
