@@ -4,10 +4,9 @@ use axum::http::{HeaderMap, header::HeaderName};
 use ipnet::IpNet;
 
 const X_FORWARDED_FOR: HeaderName = HeaderName::from_static("x-forwarded-for");
+const X_FORWARDED_PROTO: HeaderName = HeaderName::from_static("x-forwarded-proto");
 
-/// Address of the real client. `X-Forwarded-For` is read only when the TCP
-/// peer is a trusted proxy, walking right to left past trusted hops: entries
-/// further left are client-supplied and could be forged.
+/// `X-Forwarded-For` is read right to left, only via trusted proxies: left entries can be forged.
 #[must_use]
 pub fn client_ip(peer: IpAddr, headers: &HeaderMap, trusted_proxies: &[IpNet]) -> IpAddr {
     let is_trusted = |ip: IpAddr| trusted_proxies.iter().any(|net| net.contains(&ip));
@@ -17,7 +16,6 @@ pub fn client_ip(peer: IpAddr, headers: &HeaderMap, trusted_proxies: &[IpNet]) -
         return client;
     }
 
-    // Repeated headers are one comma-separated list, in order.
     let hops: Vec<&str> = headers
         .get_all(X_FORWARDED_FOR)
         .iter()
@@ -26,7 +24,7 @@ pub fn client_ip(peer: IpAddr, headers: &HeaderMap, trusted_proxies: &[IpNet]) -
         .collect();
 
     for hop in hops.iter().rev() {
-        // An unreadable hop ends the chain; the last trusted hop stands in.
+        // Garbage ends the chain at the last trusted hop.
         let Ok(ip) = hop.trim().parse::<IpAddr>() else {
             break;
         };
@@ -36,6 +34,17 @@ pub fn client_ip(peer: IpAddr, headers: &HeaderMap, trusted_proxies: &[IpNet]) -
         }
     }
     client
+}
+
+#[must_use]
+pub fn forwarded_https(peer: IpAddr, headers: &HeaderMap, trusted_proxies: &[IpNet]) -> bool {
+    let peer = peer.to_canonical();
+    trusted_proxies.iter().any(|net| net.contains(&peer))
+        && headers
+            .get(X_FORWARDED_PROTO)
+            .and_then(|value| value.to_str().ok())
+            .and_then(|value| value.split(',').next())
+            .is_some_and(|proto| proto.trim().eq_ignore_ascii_case("https"))
 }
 
 #[cfg(test)]
@@ -92,6 +101,21 @@ mod tests {
             resolve("10.0.0.1", &["198.51.100.7, garbage"], &trusted),
             ip("10.0.0.1")
         );
+    }
+
+    #[test]
+    fn https_is_only_believed_from_trusted_proxies() {
+        let mut headers = HeaderMap::new();
+        headers.insert(X_FORWARDED_PROTO, HeaderValue::from_static("https"));
+        let trusted: Vec<IpNet> = vec!["10.0.0.0/8".parse().unwrap()];
+
+        assert!(forwarded_https(ip("10.0.0.1"), &headers, &trusted));
+        assert!(!forwarded_https(ip("203.0.113.9"), &headers, &trusted));
+        assert!(!forwarded_https(
+            ip("10.0.0.1"),
+            &HeaderMap::new(),
+            &trusted
+        ));
     }
 
     #[test]

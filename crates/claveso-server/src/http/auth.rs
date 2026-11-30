@@ -23,11 +23,9 @@ use crate::state::AppState;
 
 const MAX_DEVICE_NAME_CHARS: usize = 100;
 
-/// Clients whose quota is full again are forgotten this often, so the map only
-/// holds recent clients. Cleanup scans the whole map, hence not per request.
+/// `retain_recent` scans the whole map, so it runs on a timer, not per request.
 const CLEANUP_INTERVAL_MS: i64 = 60 * 1000;
 
-/// Against password guessing and Argon2 floods; keyed by [`client_ip`].
 #[derive(Clone)]
 pub struct LoginLimiter(Arc<LimiterState>);
 
@@ -45,8 +43,8 @@ impl LoginLimiter {
         }))
     }
 
-    /// On rejection, returns how long until the next attempt is allowed.
-    fn check(&self, ip: IpAddr) -> Result<(), Duration> {
+    /// `Err` is the time to wait.
+    pub(crate) fn check(&self, ip: IpAddr) -> Result<(), Duration> {
         let LimiterState {
             limiter,
             last_cleanup_ms,
@@ -76,8 +74,7 @@ impl std::fmt::Debug for LoginLimiter {
     }
 }
 
-/// An IPv6 host usually owns a whole /64, so one quota covers the /64. Expects
-/// a canonical address (see [`client_ip`]).
+/// One quota per IPv6 /64, the usual per-host allocation.
 fn client_key(ip: IpAddr) -> IpAddr {
     match ip {
         IpAddr::V4(_) => ip,
@@ -99,6 +96,15 @@ impl From<AuthError> for HttpError {
                 "required",
                 "Must not be empty",
             )]),
+            AuthError::PasswordTooShort(_) => {
+                Self::validation(vec![field_error("password", "too_short", &err.to_string())])
+            }
+            AuthError::InvalidSetupCode => {
+                Self::new(StatusCode::FORBIDDEN, "invalid_setup_code", err.to_string())
+            }
+            AuthError::SetupComplete => {
+                Self::new(StatusCode::CONFLICT, "setup_complete", err.to_string())
+            }
             AuthError::UsernameTaken(_) => {
                 Self::new(StatusCode::CONFLICT, "username_taken", err.to_string())
             }
@@ -264,7 +270,7 @@ mod tests {
         let state = AppState::new(Config::default(), Database::open_in_memory().await.unwrap());
         state
             .auth()
-            .create_user("alice", "s3cret!", false)
+            .create_user("alice", "s3cret!!", false)
             .await
             .unwrap();
         (build_router(state.clone()).unwrap(), state)
@@ -372,7 +378,7 @@ mod tests {
             &app,
             login_request(&json!({
                 "username": " Alice ",
-                "password": "s3cret!",
+                "password": "s3cret!!",
                 "device_name": "phone"
             })),
         )

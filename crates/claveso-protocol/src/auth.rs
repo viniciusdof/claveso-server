@@ -10,7 +10,7 @@ pub struct LoginRequest {
     pub username: String,
     /// Account password.
     pub password: String,
-    /// Human-readable name of the device the token is issued to (e.g. `Pixel 9`).
+    /// Device display name, e.g. `Pixel 9`.
     pub device_name: String,
 }
 
@@ -28,10 +28,9 @@ impl std::fmt::Debug for LoginRequest {
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct LoginResponse {
-    /// Bearer token for `Authorization: Bearer <token>`. Shown only once; the
-    /// server stores just its hash.
+    /// Bearer token; returned only once.
     pub token: String,
-    /// Device the token belongs to; revoking the device revokes the token.
+    /// Device the token is bound to.
     pub device_id: String,
     /// Authenticated user.
     pub user: CurrentUser,

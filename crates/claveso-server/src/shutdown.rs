@@ -1,6 +1,5 @@
 use crate::state::AppState;
 
-/// Waits for `SIGINT` or `SIGTERM` and marks `state` as not ready.
 pub async fn shutdown_signal(state: AppState) {
     let ctrl_c = async {
         if let Err(err) = tokio::signal::ctrl_c().await {

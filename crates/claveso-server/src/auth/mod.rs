@@ -1,5 +1,8 @@
+mod admin;
 pub mod password;
 pub mod token;
+
+pub use admin::{AdminSessionLimits, AdminUser};
 
 use std::num::NonZeroUsize;
 use std::sync::Arc;
@@ -8,10 +11,10 @@ use thiserror::Error;
 use tokio::sync::Semaphore;
 use uuid::Uuid;
 
+use crate::config::AuthConfig;
 use crate::db::{Database, now_ms};
 
-/// `last_seen_at` is refreshed at most this often, so authenticated reads do
-/// not turn into a database write per request.
+/// Throttles `last_seen_at` writes.
 const LAST_SEEN_RESOLUTION_MS: i64 = 5 * 60 * 1000;
 
 #[derive(Debug, Error)]
@@ -24,6 +27,15 @@ pub enum AuthError {
 
     #[error("username must not be empty")]
     EmptyUsername,
+
+    #[error("password must be at least {0} characters")]
+    PasswordTooShort(usize),
+
+    #[error("setup is already complete")]
+    SetupComplete,
+
+    #[error("invalid setup code")]
+    InvalidSetupCode,
 
     #[error("username {0:?} is already taken")]
     UsernameTaken(String),
@@ -49,22 +61,39 @@ pub struct AuthUser {
     pub device_id: String,
 }
 
+struct Credentials {
+    id: String,
+    username: String,
+    is_admin: bool,
+}
+
 #[derive(Debug, Clone)]
 pub struct AuthService {
     db: Database,
-    /// Each Argon2 run allocates ~19 MiB; bounding concurrent runs keeps a
-    /// burst of logins from exhausting memory.
+    admin_sessions: AdminSessionLimits,
+    min_password_chars: usize,
+    setup_code: Arc<str>,
+    /// Argon2 takes ~19 MiB per run.
     hashing_permits: Arc<Semaphore>,
 }
 
 impl AuthService {
     #[must_use]
-    pub fn new(db: Database) -> Self {
+    pub fn new(db: Database, config: &AuthConfig) -> Self {
         let permits = std::thread::available_parallelism().map_or(1, NonZeroUsize::get);
         Self {
             db,
+            admin_sessions: config.admin_session_limits(),
+            min_password_chars: usize::try_from(config.min_password_chars.get())
+                .unwrap_or(usize::MAX),
+            setup_code: Uuid::new_v4().simple().to_string().into(),
             hashing_permits: Arc::new(Semaphore::new(permits)),
         }
+    }
+
+    #[must_use]
+    pub fn min_password_chars(&self) -> usize {
+        self.min_password_chars
     }
 
     #[tracing::instrument(skip(self, password))]
@@ -74,17 +103,7 @@ impl AuthService {
         password: &str,
         is_admin: bool,
     ) -> Result<String, AuthError> {
-        // Same normalization as login, so a stored name is always reachable.
-        let username = username.trim();
-        if username.is_empty() {
-            return Err(AuthError::EmptyUsername);
-        }
-        let password = password.to_owned();
-        let password_hash = self
-            .hashing(move || password::hash(&password))
-            .await?
-            .map_err(|err| AuthError::Hashing(err.to_string()))?;
-
+        let (username, password_hash) = self.prepare_user(username, password).await?;
         let id = Uuid::now_v7().to_string();
         let now = now_ms();
         let result = sqlx::query!(
@@ -109,14 +128,32 @@ impl AuthService {
         }
     }
 
-    /// Every successful login creates a new device.
-    #[tracing::instrument(skip(self, password))]
-    pub async fn login(
+    async fn prepare_user<'a>(
+        &self,
+        username: &'a str,
+        password: &str,
+    ) -> Result<(&'a str, String), AuthError> {
+        let username = username.trim();
+        if username.is_empty() {
+            return Err(AuthError::EmptyUsername);
+        }
+        if password.chars().count() < self.min_password_chars {
+            return Err(AuthError::PasswordTooShort(self.min_password_chars));
+        }
+        let password = password.to_owned();
+        let password_hash = self
+            .hashing(move || password::hash(&password))
+            .await?
+            .map_err(|err| AuthError::Hashing(err.to_string()))?;
+        Ok((username, password_hash))
+    }
+
+    /// Unknown users cost the same Argon2 run as wrong passwords.
+    async fn verify_credentials(
         &self,
         username: &str,
         password: &str,
-        device_name: &str,
-    ) -> Result<(String, AuthUser), AuthError> {
+    ) -> Result<Credentials, AuthError> {
         let user = sqlx::query!(
             r#"SELECT id, username, password_hash, is_admin AS "is_admin: bool"
                FROM users WHERE username = ?"#,
@@ -133,10 +170,24 @@ impl AuthService {
         let matches = self
             .hashing(move || password::verify(&password, &stored_hash))
             .await?;
-        let Some(user) = user.filter(|_| matches) else {
-            return Err(AuthError::InvalidCredentials);
-        };
+        match user {
+            Some(user) if matches => Ok(Credentials {
+                id: user.id,
+                username: user.username,
+                is_admin: user.is_admin,
+            }),
+            _ => Err(AuthError::InvalidCredentials),
+        }
+    }
 
+    #[tracing::instrument(skip(self, password))]
+    pub async fn login(
+        &self,
+        username: &str,
+        password: &str,
+        device_name: &str,
+    ) -> Result<(String, AuthUser), AuthError> {
+        let user = self.verify_credentials(username, password).await?;
         let token = token::generate()?;
         let token_hash = token::digest(&token);
         let token_hash = token_hash.as_slice();
@@ -209,7 +260,6 @@ impl AuthService {
         })
     }
 
-    /// Returns whether an active device was revoked.
     #[tracing::instrument(skip(self))]
     pub async fn revoke_device(&self, user_id: &str, device_id: &str) -> Result<bool, AuthError> {
         let now = now_ms();
@@ -233,8 +283,7 @@ impl AuthService {
             .acquire_owned()
             .await
             .map_err(|err| AuthError::Hashing(err.to_string()))?;
-        // The permit moves into the blocking job: if the client disconnects and
-        // this future is dropped, the hash keeps running and keeps its permit.
+        // Held until the hash ends, even if the request is dropped.
         Ok(tokio::task::spawn_blocking(move || {
             let _permit = permit;
             work()
@@ -248,15 +297,18 @@ mod tests {
     use super::*;
 
     async fn service() -> AuthService {
-        AuthService::new(Database::open_in_memory().await.unwrap())
+        AuthService::new(
+            Database::open_in_memory().await.unwrap(),
+            &AuthConfig::default(),
+        )
     }
 
     #[tokio::test]
     async fn login_issues_a_token_that_authenticates() {
         let auth = service().await;
-        let user_id = auth.create_user("Alice", "s3cret!", true).await.unwrap();
+        let user_id = auth.create_user("Alice", "s3cret!!", true).await.unwrap();
 
-        let (token, user) = auth.login("alice", "s3cret!", "phone").await.unwrap();
+        let (token, user) = auth.login("alice", "s3cret!!", "phone").await.unwrap();
         assert_eq!(user.user_id, user_id);
         assert_eq!(user.username, "Alice");
         assert!(user.is_admin);
@@ -267,9 +319,9 @@ mod tests {
     #[tokio::test]
     async fn rejects_wrong_password_and_unknown_user_alike() {
         let auth = service().await;
-        auth.create_user("alice", "s3cret!", false).await.unwrap();
+        auth.create_user("alice", "s3cret!!", false).await.unwrap();
 
-        for (username, password) in [("alice", "wrong"), ("bob", "s3cret!")] {
+        for (username, password) in [("alice", "wrong"), ("bob", "s3cret!!")] {
             let err = auth.login(username, password, "phone").await.unwrap_err();
             assert!(matches!(err, AuthError::InvalidCredentials), "{err}");
         }
@@ -278,28 +330,51 @@ mod tests {
     #[tokio::test]
     async fn duplicate_usernames_are_reported() {
         let auth = service().await;
-        auth.create_user("alice", "a", false).await.unwrap();
+        auth.create_user("alice", "password-a", false)
+            .await
+            .unwrap();
 
-        let err = auth.create_user("ALICE", "b", false).await.unwrap_err();
+        let err = auth
+            .create_user("ALICE", "password-b", false)
+            .await
+            .unwrap_err();
         assert!(matches!(err, AuthError::UsernameTaken(_)), "{err}");
     }
 
     #[tokio::test]
     async fn usernames_are_trimmed_and_must_not_be_empty() {
         let auth = service().await;
-        auth.create_user(" bob ", "pw", false).await.unwrap();
-        let (_, user) = auth.login("bob", "pw", "phone").await.unwrap();
+        auth.create_user(" bob ", "password", false).await.unwrap();
+        let (_, user) = auth.login("bob", "password", "phone").await.unwrap();
         assert_eq!(user.username, "bob");
 
-        let err = auth.create_user("   ", "pw", false).await.unwrap_err();
+        let err = auth
+            .create_user("   ", "password", false)
+            .await
+            .unwrap_err();
         assert!(matches!(err, AuthError::EmptyUsername), "{err}");
+    }
+
+    #[tokio::test]
+    async fn passwords_have_a_minimum_length() {
+        let auth = service().await;
+        let err = auth.create_user("bob", "1234567", false).await.unwrap_err();
+        assert!(matches!(err, AuthError::PasswordTooShort(8)), "{err}");
+        auth.create_user("bob", "12345678", false).await.unwrap();
+
+        let config = AuthConfig {
+            min_password_chars: std::num::NonZeroU32::MIN,
+            ..AuthConfig::default()
+        };
+        let lax = AuthService::new(Database::open_in_memory().await.unwrap(), &config);
+        lax.create_user("carol", "x", false).await.unwrap();
     }
 
     #[tokio::test]
     async fn stores_only_the_token_digest() {
         let auth = service().await;
-        auth.create_user("alice", "s3cret!", false).await.unwrap();
-        let (token, _) = auth.login("alice", "s3cret!", "phone").await.unwrap();
+        auth.create_user("alice", "s3cret!!", false).await.unwrap();
+        let (token, _) = auth.login("alice", "s3cret!!", "phone").await.unwrap();
 
         let stored: Vec<u8> = sqlx::query_scalar("SELECT token_hash FROM devices")
             .fetch_one(auth.db.pool())
@@ -311,9 +386,9 @@ mod tests {
     #[tokio::test]
     async fn revoking_a_device_invalidates_only_its_token() {
         let auth = service().await;
-        auth.create_user("alice", "s3cret!", false).await.unwrap();
-        let (phone, phone_user) = auth.login("alice", "s3cret!", "phone").await.unwrap();
-        let (laptop, _) = auth.login("alice", "s3cret!", "laptop").await.unwrap();
+        auth.create_user("alice", "s3cret!!", false).await.unwrap();
+        let (phone, phone_user) = auth.login("alice", "s3cret!!", "phone").await.unwrap();
+        let (laptop, _) = auth.login("alice", "s3cret!!", "laptop").await.unwrap();
 
         assert!(
             auth.revoke_device(&phone_user.user_id, &phone_user.device_id)
@@ -337,9 +412,12 @@ mod tests {
     #[tokio::test]
     async fn users_cannot_revoke_other_users_devices() {
         let auth = service().await;
-        let alice_id = auth.create_user("alice", "a", false).await.unwrap();
-        auth.create_user("bob", "b", false).await.unwrap();
-        let (bob_token, bob) = auth.login("bob", "b", "phone").await.unwrap();
+        let alice_id = auth
+            .create_user("alice", "password-a", false)
+            .await
+            .unwrap();
+        auth.create_user("bob", "password-b", false).await.unwrap();
+        let (bob_token, bob) = auth.login("bob", "password-b", "phone").await.unwrap();
 
         assert!(!auth.revoke_device(&alice_id, &bob.device_id).await.unwrap());
         assert!(auth.authenticate(&bob_token).await.is_ok());

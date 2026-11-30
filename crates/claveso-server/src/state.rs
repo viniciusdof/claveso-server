@@ -20,13 +20,12 @@ pub struct AppState {
 }
 
 impl AppState {
-    /// Starts as ready.
     #[must_use]
     pub fn new(config: Config, db: Database) -> Self {
         Self {
             login_limiter: LoginLimiter::new(config.auth.login_attempts_per_minute),
+            auth: AuthService::new(db.clone(), &config.auth),
             config: Arc::new(config),
-            auth: AuthService::new(db.clone()),
             db,
             ready: Arc::new(AtomicBool::new(true)),
         }

@@ -5,7 +5,6 @@ use tracing_subscriber::util::SubscriberInitExt;
 use crate::config::{LogFormat, LoggingConfig};
 use crate::error::TelemetryError;
 
-/// Flushes telemetry exporters on shutdown.
 #[derive(Debug, Default)]
 pub struct TelemetryGuard {
     #[cfg(feature = "otel")]
@@ -37,7 +36,7 @@ impl Drop for TelemetryGuard {
     }
 }
 
-/// Initializes `tracing`, plus OTLP/HTTP if `OTEL_EXPORTER_OTLP_ENDPOINT` is set.
+/// OTLP export only when `OTEL_EXPORTER_OTLP_ENDPOINT` is set.
 pub fn init(config: &LoggingConfig) -> Result<TelemetryGuard, TelemetryError> {
     let env_filter = EnvFilter::try_new(&config.filter)
         .map_err(|err| TelemetryError::InvalidFilter(err.to_string()))?;

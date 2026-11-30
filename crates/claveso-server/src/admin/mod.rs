@@ -1,0 +1,565 @@
+use std::net::SocketAddr;
+use std::time::Duration;
+
+use askama::Template;
+use axum::extract::{ConnectInfo, FromRequestParts, Request, State};
+use axum::http::request::Parts;
+use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
+use axum::middleware::{self, Next};
+use axum::response::{Html, IntoResponse, Redirect, Response};
+use axum::routing::{get, post};
+use axum::{Form, Router};
+use serde::Deserialize;
+
+use crate::auth::{AdminUser, AuthError};
+use crate::http::client_ip::{client_ip, forwarded_https};
+use crate::http::error::HttpError;
+use crate::state::AppState;
+
+const SESSION_COOKIE: &str = "claveso_admin";
+
+pub fn router(state: AppState) -> Router {
+    Router::new()
+        .route("/admin", get(dashboard))
+        .route("/admin/setup", get(setup_page).post(setup_submit))
+        .route("/admin/login", get(login_page).post(login_submit))
+        .route("/admin/logout", post(logout))
+        .layer(middleware::from_fn(reject_cross_site))
+        .with_state(state)
+}
+
+#[derive(Template)]
+#[template(path = "admin/setup.html")]
+struct SetupPage {
+    username: String,
+    error: Option<String>,
+    min_password_chars: usize,
+}
+
+#[derive(Template)]
+#[template(path = "admin/login.html")]
+struct LoginPage {
+    username: String,
+    error: Option<String>,
+}
+
+#[derive(Template)]
+#[template(path = "admin/dashboard.html")]
+struct DashboardPage {
+    username: String,
+}
+
+#[derive(Deserialize)]
+struct SetupForm {
+    #[serde(default)]
+    setup_code: String,
+    #[serde(default)]
+    username: String,
+    #[serde(default)]
+    password: String,
+    #[serde(default)]
+    password_confirm: String,
+}
+
+#[derive(Deserialize)]
+struct LoginForm {
+    #[serde(default)]
+    username: String,
+    #[serde(default)]
+    password: String,
+}
+
+struct AdminSession {
+    user: AdminUser,
+    token: String,
+}
+
+impl FromRequestParts<AppState> for AdminSession {
+    type Rejection = Response;
+
+    async fn from_request_parts(parts: &mut Parts, state: &AppState) -> Result<Self, Response> {
+        let to_login = || Redirect::to("/admin/login").into_response();
+        let token = session_token(&parts.headers).ok_or_else(to_login)?;
+        match state.auth().authenticate_admin_session(&token).await {
+            Ok(user) => Ok(Self { user, token }),
+            Err(AuthError::InvalidToken) => Err(to_login()),
+            Err(err) => Err(HttpError::from(err).into_response()),
+        }
+    }
+}
+
+/// CSRF: `Sec-Fetch-Site`, else `Origin`. Neither means it is not a browser.
+fn is_same_origin(method: &Method, headers: &HeaderMap) -> bool {
+    if method.is_safe() {
+        return true;
+    }
+    let value = |name| headers.get(name).and_then(|v| v.to_str().ok());
+    if let Some(site) = value(header::HeaderName::from_static("sec-fetch-site")) {
+        return matches!(site, "same-origin" | "none");
+    }
+    match value(header::ORIGIN) {
+        None => true,
+        Some(origin) => origin.split_once("://").map(|(_, host)| host) == value(header::HOST),
+    }
+}
+
+async fn reject_cross_site(request: Request, next: Next) -> Response {
+    if is_same_origin(request.method(), request.headers()) {
+        next.run(request).await
+    } else {
+        HttpError::new(
+            StatusCode::FORBIDDEN,
+            "cross_site_request",
+            "Cross-site request rejected",
+        )
+        .into_response()
+    }
+}
+
+async fn dashboard(session: AdminSession) -> Response {
+    render(
+        StatusCode::OK,
+        &DashboardPage {
+            username: session.user.username,
+        },
+    )
+}
+
+async fn setup_page(State(state): State<AppState>) -> Response {
+    match state.auth().has_users().await {
+        Ok(true) => Redirect::to("/admin/login").into_response(),
+        Ok(false) => render(StatusCode::OK, &setup_form(&state, String::new(), None)),
+        Err(err) => HttpError::from(err).into_response(),
+    }
+}
+
+async fn setup_submit(
+    State(state): State<AppState>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    Form(form): Form<SetupForm>,
+) -> Response {
+    if form.password != form.password_confirm {
+        let page = setup_form(
+            &state,
+            form.username,
+            Some("Passwords do not match".to_owned()),
+        );
+        return render(StatusCode::UNPROCESSABLE_ENTITY, &page);
+    }
+    let admin = match state
+        .auth()
+        .create_first_admin(&form.setup_code, &form.username, &form.password)
+        .await
+    {
+        Ok(admin) => admin,
+        Err(AuthError::SetupComplete) => return Redirect::to("/admin/login").into_response(),
+        Err(
+            err @ (AuthError::InvalidSetupCode
+            | AuthError::EmptyUsername
+            | AuthError::PasswordTooShort(_)),
+        ) => {
+            let page = setup_form(&state, form.username, Some(capitalize(&err.to_string())));
+            return render(StatusCode::UNPROCESSABLE_ENTITY, &page);
+        }
+        Err(err) => return HttpError::from(err).into_response(),
+    };
+    match state.auth().start_admin_session(&admin).await {
+        Ok(token) => signed_in(&state, peer, &headers, &token),
+        Err(err) => HttpError::from(err).into_response(),
+    }
+}
+
+async fn login_page(State(state): State<AppState>) -> Response {
+    match state.auth().has_users().await {
+        Ok(false) => Redirect::to("/admin/setup").into_response(),
+        Ok(true) => render(
+            StatusCode::OK,
+            &LoginPage {
+                username: String::new(),
+                error: None,
+            },
+        ),
+        Err(err) => HttpError::from(err).into_response(),
+    }
+}
+
+async fn login_submit(
+    State(state): State<AppState>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    Form(form): Form<LoginForm>,
+) -> Response {
+    let failed = |status, error: String| {
+        render(
+            status,
+            &LoginPage {
+                username: form.username.clone(),
+                error: Some(error),
+            },
+        )
+    };
+
+    let client = client_ip(peer.ip(), &headers, &state.config().server.trusted_proxies);
+    if let Err(wait) = state.login_limiter().check(client) {
+        let secs = wait.as_secs() + u64::from(wait.subsec_nanos() > 0);
+        return failed(
+            StatusCode::TOO_MANY_REQUESTS,
+            format!("Too many attempts; try again in {secs} s"),
+        );
+    }
+
+    match state
+        .auth()
+        .admin_login(form.username.trim(), &form.password)
+        .await
+    {
+        Ok((token, _)) => signed_in(&state, peer, &headers, &token),
+        Err(AuthError::InvalidCredentials) => failed(
+            StatusCode::UNAUTHORIZED,
+            "Invalid username or password".to_owned(),
+        ),
+        Err(err) => HttpError::from(err).into_response(),
+    }
+}
+
+async fn logout(State(state): State<AppState>, session: AdminSession) -> Response {
+    if let Err(err) = state.auth().end_admin_session(&session.token).await {
+        return HttpError::from(err).into_response();
+    }
+    let clear = format!("{SESSION_COOKIE}=; Path=/admin; HttpOnly; SameSite=Strict; Max-Age=0");
+    match HeaderValue::try_from(clear) {
+        Ok(cookie) => {
+            ([(header::SET_COOKIE, cookie)], Redirect::to("/admin/login")).into_response()
+        }
+        Err(err) => HttpError::internal(&err).into_response(),
+    }
+}
+
+fn signed_in(state: &AppState, peer: SocketAddr, headers: &HeaderMap, token: &str) -> Response {
+    let secure = forwarded_https(peer.ip(), headers, &state.config().server.trusted_proxies);
+    // Idle expiry is enforced server-side.
+    match session_cookie(
+        token,
+        state.config().auth.admin_session_limits().max,
+        secure,
+    ) {
+        Ok(cookie) => ([(header::SET_COOKIE, cookie)], Redirect::to("/admin")).into_response(),
+        Err(err) => HttpError::internal(&err).into_response(),
+    }
+}
+
+fn session_cookie(
+    token: &str,
+    max_age: Duration,
+    secure: bool,
+) -> Result<HeaderValue, header::InvalidHeaderValue> {
+    let secure = if secure { "; Secure" } else { "" };
+    HeaderValue::try_from(format!(
+        "{SESSION_COOKIE}={token}; Path=/admin; HttpOnly; SameSite=Strict; Max-Age={}{secure}",
+        max_age.as_secs()
+    ))
+}
+
+fn session_token(headers: &HeaderMap) -> Option<String> {
+    headers
+        .get_all(header::COOKIE)
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .flat_map(|value| value.split(';'))
+        .filter_map(|pair| pair.trim().split_once('='))
+        .find(|(name, _)| *name == SESSION_COOKIE)
+        .map(|(_, value)| value.to_owned())
+}
+
+fn setup_form(state: &AppState, username: String, error: Option<String>) -> SetupPage {
+    SetupPage {
+        username,
+        error,
+        min_password_chars: state.auth().min_password_chars(),
+    }
+}
+
+fn capitalize(message: &str) -> String {
+    let mut chars = message.chars();
+    chars.next().map_or_else(String::new, |first| {
+        first.to_uppercase().chain(chars).collect()
+    })
+}
+
+fn render(status: StatusCode, page: &impl Template) -> Response {
+    match page.render() {
+        Ok(html) => (status, [(header::CACHE_CONTROL, "no-store")], Html(html)).into_response(),
+        Err(err) => HttpError::internal(&err).into_response(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use axum::body::Body;
+    use http_body_util::BodyExt as _;
+    use tower::ServiceExt as _;
+
+    use super::*;
+    use crate::config::Config;
+    use crate::db::Database;
+
+    /// The router and a setup form prefix carrying its setup code.
+    async fn app() -> (Router, String) {
+        let state = AppState::new(Config::default(), Database::open_in_memory().await.unwrap());
+        let code = format!("setup_code={}&", state.auth().setup_code());
+        (crate::http::build_router(state).unwrap(), code)
+    }
+
+    fn get_with(uri: &str, cookie: Option<&str>) -> axum::http::Request<Body> {
+        let mut request = axum::http::Request::get(uri);
+        if let Some(cookie) = cookie {
+            request = request.header(header::COOKIE, cookie);
+        }
+        request.body(Body::empty()).unwrap()
+    }
+
+    fn post_form(uri: &str, body: &str, cookie: Option<&str>) -> axum::http::Request<Body> {
+        let mut request = axum::http::Request::post(uri)
+            .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+            .header("sec-fetch-site", "same-origin")
+            .extension(ConnectInfo(SocketAddr::from(([192, 0, 2, 1], 5000))));
+        if let Some(cookie) = cookie {
+            request = request.header(header::COOKIE, cookie);
+        }
+        request.body(Body::from(body.to_owned())).unwrap()
+    }
+
+    async fn send(
+        app: &Router,
+        request: axum::http::Request<Body>,
+    ) -> (StatusCode, HeaderMap, String) {
+        let response = app.clone().oneshot(request).await.unwrap();
+        let (parts, body) = response.into_parts();
+        let bytes = body.collect().await.unwrap().to_bytes();
+        (
+            parts.status,
+            parts.headers,
+            String::from_utf8(bytes.to_vec()).unwrap(),
+        )
+    }
+
+    fn location(headers: &HeaderMap) -> &str {
+        headers[header::LOCATION].to_str().unwrap()
+    }
+
+    fn cookie(headers: &HeaderMap) -> String {
+        let set_cookie = headers[header::SET_COOKIE].to_str().unwrap();
+        set_cookie.split(';').next().unwrap().to_owned()
+    }
+
+    #[tokio::test]
+    async fn first_run_setup_signs_the_admin_in_and_closes_setup() {
+        let (app, code) = app().await;
+
+        let (status, headers, _) = send(&app, get_with("/admin", None)).await;
+        assert_eq!(status, StatusCode::SEE_OTHER);
+        assert_eq!(location(&headers), "/admin/login");
+        let (_, headers, _) = send(&app, get_with("/admin/login", None)).await;
+        assert_eq!(location(&headers), "/admin/setup");
+
+        let (status, headers, _) = send(
+            &app,
+            post_form(
+                "/admin/setup",
+                &format!("{code}username=root&password=password1&password_confirm=password1"),
+                None,
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::SEE_OTHER);
+        assert_eq!(location(&headers), "/admin");
+        let set_cookie = headers[header::SET_COOKIE].to_str().unwrap();
+        assert!(set_cookie.contains("HttpOnly") && set_cookie.contains("SameSite=Strict"));
+        assert!(!set_cookie.contains("Secure"), "plain HTTP without a proxy");
+        let session = cookie(&headers);
+
+        let (status, headers, body) = send(&app, get_with("/admin", Some(&session))).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(headers[header::CACHE_CONTROL], "no-store");
+        assert!(body.contains("<strong>root</strong>"));
+
+        let (_, headers, _) = send(&app, get_with("/admin/setup", None)).await;
+        assert_eq!(location(&headers), "/admin/login");
+        let (_, headers, _) = send(
+            &app,
+            post_form(
+                "/admin/setup",
+                &format!("{code}username=evil&password=password1&password_confirm=password1"),
+                None,
+            ),
+        )
+        .await;
+        assert_eq!(location(&headers), "/admin/login");
+    }
+
+    #[tokio::test]
+    async fn setup_shows_validation_errors() {
+        let (app, code) = app().await;
+        for (body, message) in [
+            (
+                "username=root&password=password1&password_confirm=other",
+                "Passwords do not match",
+            ),
+            (
+                "username=root&password=short&password_confirm=short",
+                "at least 8 characters",
+            ),
+            (
+                "username=+&password=password1&password_confirm=password1",
+                "Username must not be empty",
+            ),
+        ] {
+            let body = format!("{code}{body}");
+            let (status, _, html) = send(&app, post_form("/admin/setup", &body, None)).await;
+            assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+            assert!(html.contains(message), "{body}: {html}");
+        }
+
+        let body = "setup_code=wrong&username=root&password=password1&password_confirm=password1";
+        let (status, _, html) = send(&app, post_form("/admin/setup", body, None)).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+        assert!(html.contains("Invalid setup code"), "{html}");
+    }
+
+    #[tokio::test]
+    async fn login_and_logout() {
+        let (app, code) = app().await;
+        send(
+            &app,
+            post_form(
+                "/admin/setup",
+                &format!("{code}username=root&password=password1&password_confirm=password1"),
+                None,
+            ),
+        )
+        .await;
+
+        let (status, _, html) = send(
+            &app,
+            post_form("/admin/login", "username=root&password=wrong", None),
+        )
+        .await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+        assert!(html.contains("Invalid username or password"));
+        assert!(html.contains(r#"value="root""#), "keeps the username");
+
+        let (status, headers, _) = send(
+            &app,
+            post_form("/admin/login", "username=root&password=password1", None),
+        )
+        .await;
+        assert_eq!(status, StatusCode::SEE_OTHER);
+        let session = cookie(&headers);
+
+        let (_, headers, _) = send(&app, post_form("/admin/logout", "", Some(&session))).await;
+        assert_eq!(location(&headers), "/admin/login");
+        assert!(
+            headers[header::SET_COOKIE]
+                .to_str()
+                .unwrap()
+                .contains("Max-Age=0")
+        );
+        let (status, _, _) = send(&app, get_with("/admin", Some(&session))).await;
+        assert_eq!(status, StatusCode::SEE_OTHER, "session ended");
+    }
+
+    #[tokio::test]
+    async fn usernames_are_html_escaped() {
+        let (app, code) = app().await;
+        let (_, html_headers, html) = send(
+            &app,
+            post_form(
+                "/admin/setup",
+                &format!("{code}username=%3Cscript%3E&password=short&password_confirm=short"),
+                None,
+            ),
+        )
+        .await;
+        assert!(!html.contains("<script>"), "{html}");
+        assert!(
+            html_headers[header::CONTENT_TYPE]
+                .to_str()
+                .unwrap()
+                .starts_with("text/html")
+        );
+    }
+
+    #[tokio::test]
+    async fn cross_site_posts_are_rejected() {
+        let (app, _) = app().await;
+        let mut request = post_form("/admin/login", "username=a&password=b", None);
+        request
+            .headers_mut()
+            .insert("sec-fetch-site", HeaderValue::from_static("cross-site"));
+        let (status, _, _) = send(&app, request).await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+    }
+
+    #[test]
+    fn same_origin_check() {
+        let headers = |pairs: &[(&'static str, &'static str)]| {
+            let mut map = HeaderMap::new();
+            for (name, value) in pairs {
+                map.insert(*name, HeaderValue::from_static(value));
+            }
+            map
+        };
+        let post = Method::POST;
+
+        assert!(is_same_origin(
+            &Method::GET,
+            &headers(&[("sec-fetch-site", "cross-site")])
+        ));
+        assert!(is_same_origin(
+            &post,
+            &headers(&[("sec-fetch-site", "same-origin")])
+        ));
+        assert!(is_same_origin(
+            &post,
+            &headers(&[("sec-fetch-site", "none")])
+        ));
+        assert!(!is_same_origin(
+            &post,
+            &headers(&[("sec-fetch-site", "same-site")])
+        ));
+        assert!(!is_same_origin(
+            &post,
+            &headers(&[("sec-fetch-site", "cross-site")])
+        ));
+
+        let host = ("host", "music.example:8080");
+        assert!(is_same_origin(
+            &post,
+            &headers(&[host, ("origin", "https://music.example:8080")])
+        ));
+        assert!(!is_same_origin(
+            &post,
+            &headers(&[host, ("origin", "https://evil.example")])
+        ));
+        assert!(!is_same_origin(
+            &post,
+            &headers(&[host, ("origin", "null")])
+        ));
+        assert!(
+            is_same_origin(&post, &headers(&[host])),
+            "non-browser client"
+        );
+    }
+
+    #[test]
+    fn session_token_is_read_among_other_cookies() {
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            header::COOKIE,
+            HeaderValue::from_static("theme=dark; claveso_admin=abc; other=1"),
+        );
+        assert_eq!(session_token(&headers).as_deref(), Some("abc"));
+        assert_eq!(session_token(&HeaderMap::new()), None);
+    }
+}

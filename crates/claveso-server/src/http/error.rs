@@ -54,7 +54,6 @@ impl HttpError {
         }
     }
 
-    /// Details stay in the server log; clients only learn that something failed.
     #[must_use]
     pub fn internal(err: &dyn std::error::Error) -> Self {
         tracing::error!(error = %err, "request failed");
@@ -80,7 +79,7 @@ impl IntoResponse for HttpError {
             headers.insert(header::WWW_AUTHENTICATE, HeaderValue::from_static("Bearer"));
         }
         if let Some(retry_after) = self.retry_after {
-            // Round up so clients never retry a moment too early.
+            // Round up.
             let secs = retry_after.as_secs() + u64::from(retry_after.subsec_nanos() > 0);
             headers.insert(header::RETRY_AFTER, HeaderValue::from(secs));
         }

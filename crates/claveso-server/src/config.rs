@@ -1,11 +1,12 @@
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::num::NonZeroU32;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use ipnet::IpNet;
-use std::path::{Path, PathBuf};
-
 use serde::Deserialize;
 
+use crate::auth::AdminSessionLimits;
 use crate::error::ConfigError;
 
 pub const DEFAULT_CONFIG_FILE: &str = "claveso.toml";
@@ -28,15 +29,30 @@ pub struct Config {
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(default)]
 pub struct AuthConfig {
-    /// Login attempts allowed per client address (IPv6: per /64): a burst of
-    /// this size, refilled evenly over a minute.
+    /// Burst per client address (IPv6: per /64), refilled over a minute.
     pub login_attempts_per_minute: NonZeroU32,
+    pub admin_session_idle_minutes: NonZeroU32,
+    pub admin_session_max_hours: NonZeroU32,
+    pub min_password_chars: NonZeroU32,
 }
 
 impl Default for AuthConfig {
     fn default() -> Self {
         Self {
             login_attempts_per_minute: NonZeroU32::new(5).unwrap_or(NonZeroU32::MIN),
+            admin_session_idle_minutes: NonZeroU32::new(30).unwrap_or(NonZeroU32::MIN),
+            admin_session_max_hours: NonZeroU32::new(12).unwrap_or(NonZeroU32::MIN),
+            min_password_chars: NonZeroU32::new(8).unwrap_or(NonZeroU32::MIN),
+        }
+    }
+}
+
+impl AuthConfig {
+    #[must_use]
+    pub fn admin_session_limits(&self) -> AdminSessionLimits {
+        AdminSessionLimits {
+            idle: Duration::from_mins(u64::from(self.admin_session_idle_minutes.get())),
+            max: Duration::from_hours(u64::from(self.admin_session_max_hours.get())),
         }
     }
 }
@@ -49,8 +65,7 @@ pub struct ServerConfig {
     pub port: u16,
     /// Allowed CORS origins (`["*"]` for any).
     pub cors_allowed_origins: Vec<String>,
-    /// Reverse proxies (addresses or CIDR ranges) whose `X-Forwarded-For` is
-    /// trusted to name the real client. Empty: the TCP peer is the client.
+    /// Proxies (IPs or CIDRs) whose `X-Forwarded-For` is trusted.
     #[serde(deserialize_with = "deserialize_proxies")]
     pub trusted_proxies: Vec<IpNet>,
 }
@@ -261,22 +276,38 @@ fn apply_env_overrides(
         })?;
     }
 
-    if let Some(value) = env("CLAVESO_LOGIN_ATTEMPTS_PER_MINUTE") {
-        config.auth.login_attempts_per_minute =
-            value
+    let auth = &mut config.auth;
+    for (key, target) in [
+        (
+            "CLAVESO_LOGIN_ATTEMPTS_PER_MINUTE",
+            &mut auth.login_attempts_per_minute,
+        ),
+        (
+            "CLAVESO_ADMIN_SESSION_IDLE_MINUTES",
+            &mut auth.admin_session_idle_minutes,
+        ),
+        (
+            "CLAVESO_ADMIN_SESSION_MAX_HOURS",
+            &mut auth.admin_session_max_hours,
+        ),
+        ("CLAVESO_MIN_PASSWORD_CHARS", &mut auth.min_password_chars),
+    ] {
+        if let Some(value) = env(key) {
+            *target = value
                 .trim()
-                .parse::<NonZeroU32>()
-                .map_err(|err| ConfigError::InvalidEnv {
-                    key: "CLAVESO_LOGIN_ATTEMPTS_PER_MINUTE",
+                .parse()
+                .map_err(|err: std::num::ParseIntError| ConfigError::InvalidEnv {
+                    key,
                     value,
                     reason: err.to_string(),
                 })?;
+        }
     }
 
     Ok(())
 }
 
-/// Accepts a CIDR range or a bare address (a single host).
+/// CIDR or bare address.
 fn parse_proxy(value: &str) -> Result<IpNet, String> {
     value
         .parse::<IpNet>()
@@ -419,6 +450,52 @@ data_dir = "/srv/claveso"
                 ..
             }
         ));
+    }
+
+    #[test]
+    fn admin_session_limits_layer_and_convert() {
+        assert_eq!(
+            Config::default().auth.admin_session_limits(),
+            AdminSessionLimits {
+                idle: Duration::from_mins(30),
+                max: Duration::from_hours(12),
+            }
+        );
+
+        let toml = "[auth]\nadmin_session_idle_minutes = 10\nadmin_session_max_hours = 2\n";
+        let config = Config::load_from_parts(Some(toml), |k| {
+            (k == "CLAVESO_ADMIN_SESSION_MAX_HOURS").then(|| "4".to_owned())
+        })
+        .unwrap();
+        assert_eq!(
+            config.auth.admin_session_limits(),
+            AdminSessionLimits {
+                idle: Duration::from_mins(10),
+                max: Duration::from_hours(4),
+            }
+        );
+
+        for key in [
+            "CLAVESO_ADMIN_SESSION_IDLE_MINUTES",
+            "CLAVESO_ADMIN_SESSION_MAX_HOURS",
+            "CLAVESO_MIN_PASSWORD_CHARS",
+        ] {
+            let err = Config::load_from_parts(None, |k| (k == key).then(|| "0".to_owned()));
+            assert!(
+                matches!(err, Err(ConfigError::InvalidEnv { key: k, .. }) if k == key),
+                "{key}"
+            );
+        }
+    }
+
+    #[test]
+    fn min_password_chars_defaults_to_8_and_allows_1() {
+        assert_eq!(Config::default().auth.min_password_chars.get(), 8);
+        let config = Config::load_from_parts(None, |k| {
+            (k == "CLAVESO_MIN_PASSWORD_CHARS").then(|| "1".to_owned())
+        })
+        .unwrap();
+        assert_eq!(config.auth.min_password_chars.get(), 1);
     }
 
     #[test]

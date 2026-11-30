@@ -15,7 +15,6 @@ pub struct Database {
 }
 
 impl Database {
-    /// Opens (creating if missing) the database file and applies pending migrations.
     #[tracing::instrument(skip_all, fields(path = %path.display()))]
     pub async fn open(path: &Path) -> Result<Self, DatabaseError> {
         if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
@@ -54,8 +53,7 @@ impl Database {
             .map_err(DatabaseError::Connect)?
             .foreign_keys(true);
 
-        // Every `:memory:` connection is its own database, so pin the pool to a
-        // single connection that is never recycled.
+        // Each `:memory:` connection is a separate database.
         let pool = SqlitePoolOptions::new()
             .max_connections(1)
             .min_connections(1)
@@ -78,7 +76,6 @@ impl Database {
         &self.pool
     }
 
-    /// Checkpoints the WAL into the main file, then closes all connections.
     pub async fn close(&self) {
         if let Err(err) = sqlx::query("PRAGMA wal_checkpoint(TRUNCATE)")
             .execute(&self.pool)
@@ -99,7 +96,7 @@ pub fn now_ms() -> i64 {
         })
 }
 
-/// The database holds password hashes, so other local accounts must not read it.
+/// Holds password hashes.
 #[cfg(unix)]
 fn create_private_dir(path: &Path) -> std::io::Result<()> {
     use std::os::unix::fs::DirBuilderExt as _;

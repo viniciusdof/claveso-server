@@ -1,4 +1,4 @@
-// `sqlx::migrate!` embeds the migrations at compile time but cannot track new files itself.
+// `sqlx::migrate!` does not notice new migration files.
 fn main() {
     println!("cargo:rerun-if-changed=migrations");
 }

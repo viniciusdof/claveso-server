@@ -1,10 +1,8 @@
-//! Both functions are CPU- and memory-heavy; call them off the async runtime.
+//! CPU- and memory-heavy: call off the async runtime.
 
 use argon2::{Argon2, PasswordHash, PasswordHasher as _, PasswordVerifier as _};
 
-/// Verified against when the username does not exist, so a login for an unknown
-/// user costs the same as one with a wrong password and cannot be told apart by
-/// timing. Must use the same parameters as `Argon2::default()`.
+/// Checked for unknown users to equalize timing; same params as `Argon2::default()`.
 pub const DUMMY_HASH: &str = "$argon2id$v=19$m=19456,t=2,p=1$tOt4nIWAwQYcOqvXFN7Pww$Lp/rm7meg1tTnElcpUPniO6ZHeeGDvezlkOlObMUxJk";
 
 pub fn hash(password: &str) -> Result<String, argon2::password_hash::Error> {
@@ -13,7 +11,6 @@ pub fn hash(password: &str) -> Result<String, argon2::password_hash::Error> {
         .to_string())
 }
 
-/// A malformed stored hash counts as a mismatch.
 #[must_use]
 pub fn verify(password: &str, stored_hash: &str) -> bool {
     PasswordHash::new(stored_hash).is_ok_and(|parsed| {

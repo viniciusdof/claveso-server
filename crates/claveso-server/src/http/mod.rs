@@ -57,6 +57,7 @@ pub struct ApiDoc;
 pub fn build_router(state: AppState) -> Result<Router, ServerError> {
     let cors = build_cors_layer(&state.config().server.cors_allowed_origins)?;
     let openapi_enabled = state.config().openapi.enabled;
+    let admin = crate::admin::router(state.clone());
 
     let (router, api) = OpenApiRouter::with_openapi(ApiDoc::openapi())
         .routes(routes!(health::healthz))
@@ -68,6 +69,7 @@ pub fn build_router(state: AppState) -> Result<Router, ServerError> {
         .with_state(state)
         .split_for_parts();
 
+    let router = router.merge(admin);
     let router = if openapi_enabled {
         let openapi_json = api.clone();
         router.merge(Scalar::with_url("/api/docs", api)).route(

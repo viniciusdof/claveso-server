@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO users (id, username, password_hash, is_admin, created_at, updated_at)\n             SELECT ?, ?, ?, 1, ?, ?\n             WHERE NOT EXISTS (SELECT 1 FROM users)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 5
+    },
+    "nullable": []
+  },
+  "hash": "19ce38749d1af1cc6ed135929b16dfe144ed871ac82b75371e4be0bd587b58bf"
+}

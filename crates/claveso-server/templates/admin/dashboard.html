@@ -1,0 +1,9 @@
+{% extends "admin/base.html" %}
+{% block title %}Dashboard{% endblock %}
+{% block content %}
+<h1>Claveso admin</h1>
+<p>Signed in as <strong>{{ username }}</strong>.</p>
+<form method="post" action="/admin/logout">
+  <button type="submit">Sign out</button>
+</form>
+{% endblock %}
