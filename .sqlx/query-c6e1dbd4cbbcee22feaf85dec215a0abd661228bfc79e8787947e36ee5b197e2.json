@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE users SET is_admin = ?2, updated_at = ?3\n             WHERE id = ?1\n               AND (?2 OR is_admin = 0 OR (SELECT COUNT(*) FROM users WHERE is_admin = 1) > 1)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": []
+  },
+  "hash": "c6e1dbd4cbbcee22feaf85dec215a0abd661228bfc79e8787947e36ee5b197e2"
+}

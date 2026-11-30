@@ -1,8 +1,10 @@
 mod admin;
 pub mod password;
 pub mod token;
+mod users;
 
 pub use admin::{AdminSessionLimits, AdminUser};
+pub use users::UserSummary;
 
 use std::num::NonZeroUsize;
 use std::sync::Arc;
@@ -36,6 +38,15 @@ pub enum AuthError {
 
     #[error("invalid setup code")]
     InvalidSetupCode,
+
+    #[error("you cannot delete or demote yourself")]
+    CannotChangeSelf,
+
+    #[error("the last admin cannot be deleted or demoted")]
+    LastAdmin,
+
+    #[error("user not found")]
+    UserNotFound,
 
     #[error("username {0:?} is already taken")]
     UsernameTaken(String),

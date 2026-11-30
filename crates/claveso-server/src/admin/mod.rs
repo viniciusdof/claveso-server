@@ -1,3 +1,5 @@
+mod users;
+
 use std::net::SocketAddr;
 use std::time::Duration;
 
@@ -24,6 +26,9 @@ pub fn router(state: AppState) -> Router {
         .route("/admin/setup", get(setup_page).post(setup_submit))
         .route("/admin/login", get(login_page).post(login_submit))
         .route("/admin/logout", post(logout))
+        .route("/admin/users", get(users::list).post(users::create))
+        .route("/admin/users/{id}/delete", post(users::delete))
+        .route("/admin/users/{id}/role", post(users::set_role))
         .layer(middleware::from_fn(reject_cross_site))
         .with_state(state)
 }
@@ -487,6 +492,98 @@ mod tests {
                 .to_str()
                 .unwrap()
                 .starts_with("text/html")
+        );
+    }
+
+    async fn signed_in_root(app: &Router, code: &str) -> String {
+        let body = format!("{code}username=root&password=password1&password_confirm=password1");
+        let (_, headers, _) = send(app, post_form("/admin/setup", &body, None)).await;
+        cookie(&headers)
+    }
+
+    /// Id of `username` from the action URLs in its table row.
+    fn user_id(html: &str, username: &str) -> String {
+        let row = &html[html.find(&format!("<td>{username}</td>")).unwrap()..];
+        let action = &row[row.find("/admin/users/").unwrap() + "/admin/users/".len()..];
+        action[..action.find('/').unwrap()].to_owned()
+    }
+
+    #[tokio::test]
+    async fn user_pages_require_a_session() {
+        let (app, _) = app().await;
+        let (status, headers, _) = send(&app, get_with("/admin/users", None)).await;
+        assert_eq!(status, StatusCode::SEE_OTHER);
+        assert_eq!(location(&headers), "/admin/login");
+        let (_, headers, _) = send(
+            &app,
+            post_form("/admin/users", "username=x&password=password1", None),
+        )
+        .await;
+        assert_eq!(location(&headers), "/admin/login");
+    }
+
+    #[tokio::test]
+    async fn admins_manage_users() {
+        let (app, code) = app().await;
+        let session = signed_in_root(&app, &code).await;
+        let me = Some(session.as_str());
+
+        let (status, headers, _) = send(
+            &app,
+            post_form("/admin/users", "username=bob&password=password1", me),
+        )
+        .await;
+        assert_eq!(status, StatusCode::SEE_OTHER);
+        assert_eq!(location(&headers), "/admin/users");
+
+        let (status, _, html) = send(
+            &app,
+            post_form("/admin/users", "username=BOB&password=password1", me),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CONFLICT);
+        assert!(
+            html.contains("already taken") && html.contains(r#"value="BOB""#),
+            "{html}"
+        );
+
+        let (_, _, html) = send(&app, get_with("/admin/users", me)).await;
+        assert!(html.contains("root (you)"));
+        let bob = user_id(&html, "bob");
+
+        let role = format!("/admin/users/{bob}/role");
+        send(&app, post_form(&role, "is_admin=true", me)).await;
+        let (_, _, html) = send(&app, get_with("/admin/users", me)).await;
+        assert!(html.contains("Remove admin"), "bob is now an admin");
+        send(&app, post_form(&role, "is_admin=false", me)).await;
+
+        let (status, _, _) = send(
+            &app,
+            post_form(&format!("/admin/users/{bob}/delete"), "", me),
+        )
+        .await;
+        assert_eq!(status, StatusCode::SEE_OTHER);
+        let (_, _, html) = send(&app, get_with("/admin/users", me)).await;
+        assert!(!html.contains("<td>bob</td>"));
+
+        let (status, _, html) = send(
+            &app,
+            post_form(&format!("/admin/users/{bob}/delete"), "", me),
+        )
+        .await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        assert!(html.contains("User not found"));
+    }
+
+    #[tokio::test]
+    async fn own_row_has_no_actions() {
+        let (app, code) = app().await;
+        let session = signed_in_root(&app, &code).await;
+        let (_, _, html) = send(&app, get_with("/admin/users", Some(&session))).await;
+        assert!(html.contains("root (you)"));
+        assert!(
+            !html.contains("/delete") && !html.contains("/role"),
+            "{html}"
         );
     }
 

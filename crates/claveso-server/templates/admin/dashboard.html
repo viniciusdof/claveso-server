@@ -3,6 +3,9 @@
 {% block content %}
 <h1>Claveso admin</h1>
 <p>Signed in as <strong>{{ username }}</strong>.</p>
+<ul>
+  <li><a href="/admin/users">Users</a></li>
+</ul>
 <form method="post" action="/admin/logout">
   <button type="submit">Sign out</button>
 </form>

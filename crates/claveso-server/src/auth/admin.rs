@@ -38,7 +38,6 @@ impl AuthService {
         &self.setup_code
     }
 
-    /// Check and insert are one statement, so concurrent setups cannot both win.
     #[tracing::instrument(skip(self, setup_code, password))]
     pub async fn create_first_admin(
         &self,

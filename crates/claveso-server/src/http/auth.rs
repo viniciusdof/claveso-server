@@ -105,6 +105,10 @@ impl From<AuthError> for HttpError {
             AuthError::SetupComplete => {
                 Self::new(StatusCode::CONFLICT, "setup_complete", err.to_string())
             }
+            AuthError::CannotChangeSelf | AuthError::LastAdmin => {
+                Self::new(StatusCode::CONFLICT, "conflict", err.to_string())
+            }
+            AuthError::UserNotFound => Self::not_found(err.to_string()),
             AuthError::UsernameTaken(_) => {
                 Self::new(StatusCode::CONFLICT, "username_taken", err.to_string())
             }

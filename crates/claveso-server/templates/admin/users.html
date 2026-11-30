@@ -1,0 +1,42 @@
+{% extends "admin/base.html" %}
+{% block title %}Users{% endblock %}
+{% block content %}
+<p><a href="/admin">← Dashboard</a></p>
+<h1>Users</h1>
+{% if let Some(error) = error %}<p class="error" role="alert">{{ error }}</p>{% endif %}
+<table>
+  <thead><tr><th>Username</th><th>Role</th><th>Devices</th><th></th></tr></thead>
+  <tbody>
+  {% for user in users %}
+    <tr>
+      <td>{{ user.username }}{% if user.id == me %} (you){% endif %}</td>
+      <td>{% if user.is_admin %}Admin{% else %}User{% endif %}</td>
+      <td>{{ user.active_devices }}</td>
+      <td>
+      {% if user.id != me %}
+        <form method="post" action="/admin/users/{{ user.id }}/role" class="inline">
+          <input type="hidden" name="is_admin" value="{{ !user.is_admin }}">
+          <button type="submit">{% if user.is_admin %}Remove admin{% else %}Make admin{% endif %}</button>
+        </form>
+        <form method="post" action="/admin/users/{{ user.id }}/delete" class="inline" onsubmit="return confirm('Delete this user and all their devices and history?')">
+          <button type="submit">Delete</button>
+        </form>
+      {% endif %}
+      </td>
+    </tr>
+  {% endfor %}
+  </tbody>
+</table>
+
+<h2>New user</h2>
+<form method="post" action="/admin/users">
+  <label>Username
+    <input name="username" value="{{ new_username }}" autocomplete="off" required>
+  </label>
+  <label>Password (at least {{ min_password_chars }} characters)
+    <input name="password" type="password" autocomplete="new-password" minlength="{{ min_password_chars }}" required>
+  </label>
+  <label class="check"><input name="is_admin" type="checkbox"> Admin</label>
+  <button type="submit">Create user</button>
+</form>
+{% endblock %}
