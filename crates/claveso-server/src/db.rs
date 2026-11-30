@@ -143,6 +143,7 @@ fn create_private_db_files(path: &Path) -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testing::TempDir;
 
     const NOW: i64 = 1_764_460_800_000;
 
@@ -184,8 +185,8 @@ mod tests {
 
     #[tokio::test]
     async fn file_database_uses_wal_and_creates_parent_dirs() {
-        let dir = std::env::temp_dir().join(format!("claveso-db-test-{}", std::process::id()));
-        let path = dir.join("nested").join("claveso.db");
+        let dir = TempDir::new();
+        let path = dir.join("nested/claveso.db");
 
         let db = Database::open(&path).await.unwrap();
         let mode: String = sqlx::query_scalar("PRAGMA journal_mode")
@@ -212,7 +213,6 @@ mod tests {
 
         // Reopening an already-migrated file is a no-op.
         Database::open(&path).await.unwrap().close().await;
-        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[cfg(unix)]
@@ -220,9 +220,8 @@ mod tests {
     async fn database_files_are_private_even_in_an_existing_open_dir() {
         use std::os::unix::fs::PermissionsExt as _;
 
-        let dir = std::env::temp_dir().join(format!("claveso-db-perm-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let dir = TempDir::new();
+        std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o755)).unwrap();
         let path = dir.join("claveso.db");
         let stale_wal = dir.join("claveso.db-wal");
         for file in [&path, &stale_wal] {
@@ -236,7 +235,6 @@ mod tests {
             assert_eq!(mode(&dir.join(file)), 0o600, "{file}");
         }
         db.close().await;
-        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[tokio::test]

@@ -20,6 +20,7 @@ getrandom = "0.4.3"
 governor = { version = "0.10.4", default-features = false, features = ["std"] }
 http-body-util = "0.1.5"
 ipnet = "2.12.3"
+lofty = "0.25.5"
 opentelemetry = "0.33.1"
 opentelemetry-otlp = { version = "0.33.1", default-features = false, features = [
     "http-proto",
@@ -47,6 +48,7 @@ tokio = { version = "1.54.1", features = [
     "sync",
 ] }
 toml = "1.2.3"
+tokio-util = { version = "0.7.20", features = ["rt"] }
 tower = { version = "0.5.3", features = ["util"] }
 tower-http = { version = "0.7.1", features = [
     "compression-gzip",

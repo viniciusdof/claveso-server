@@ -5,6 +5,9 @@
 <h1>{{ library.name }}</h1>
 <p><code>{{ library.root_path }}</code></p>
 
+<h2>Scan</h2>
+{% include "admin/scan_status.html" %}
+
 <h2>Access</h2>
 <form method="post" action="/admin/libraries/{{ library.id }}/access">
   {% for (user, has_access) in users %}

@@ -12,6 +12,7 @@ claveso-protocol = { workspace = true, features = ["openapi"] }
 getrandom.workspace = true
 governor.workspace = true
 ipnet.workspace = true
+lofty.workspace = true
 opentelemetry.workspace = true
 opentelemetry-otlp.workspace = true
 opentelemetry_sdk.workspace = true
@@ -21,6 +22,7 @@ sqlx.workspace = true
 sqlx-otel.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
+tokio-util.workspace = true
 toml.workspace = true
 tower-http.workspace = true
 tracing.workspace = true

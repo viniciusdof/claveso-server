@@ -3,12 +3,13 @@ use std::collections::HashMap;
 use askama::Template;
 use axum::Form;
 use axum::extract::{Path, Query, State};
-use axum::http::StatusCode;
+use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Redirect, Response};
 use serde::Deserialize;
 
 use super::{AdminSession, capitalize, render};
 use crate::auth::UserSummary;
+use crate::catalog::{LibraryStats, ScanReport, ScanStatus};
 use crate::http::error::HttpError;
 use crate::library::{self, DirListing, Library, LibraryError, LibrarySummary};
 use crate::state::AppState;
@@ -81,6 +82,105 @@ pub(super) struct BrowseQuery {
 struct LibraryPage {
     library: Library,
     users: Vec<(UserSummary, bool)>,
+    scan: ScanView,
+}
+
+#[derive(Template)]
+#[template(path = "admin/scan_status.html")]
+struct ScanStatusPartial {
+    scan: ScanView,
+}
+
+struct ScanView {
+    library_id: String,
+    running: bool,
+    failed: bool,
+    stats: String,
+    summary: String,
+}
+
+impl ScanView {
+    fn new(library_id: &str, counts: LibraryStats, latest: Option<ScanStatus>) -> Self {
+        let missing = if counts.missing > 0 {
+            format!(" · {} missing files", counts.missing)
+        } else {
+            String::new()
+        };
+        let stats = format!(
+            "{} tracks · {} albums{missing}",
+            counts.tracks, counts.albums
+        );
+        let (running, failed, summary) = match latest {
+            None => (false, false, "Not scanned yet.".to_owned()),
+            Some(ScanStatus::Running { report, .. }) if report.found == 0 => {
+                (true, false, "Scanning: looking for files…".to_owned())
+            }
+            Some(ScanStatus::Running { report, .. }) => (
+                true,
+                false,
+                format!(
+                    "Scanning: {} files found, {} left to read…",
+                    report.found, report.pending
+                ),
+            ),
+            Some(ScanStatus::Finished {
+                report,
+                duration_ms,
+                ..
+            }) => (false, false, finished_summary(&report, duration_ms)),
+            Some(ScanStatus::Failed { error, .. }) => {
+                (false, true, format!("Last scan failed: {error}."))
+            }
+        };
+        Self {
+            library_id: library_id.to_owned(),
+            running,
+            failed,
+            stats,
+            summary,
+        }
+    }
+}
+
+/// Lists only what changed, e.g. "Last scan: 10 added, 1 missing, in 24 ms."
+fn finished_summary(report: &ScanReport, duration_ms: i64) -> String {
+    let changes: Vec<String> = [
+        (report.added, "added"),
+        (report.updated, "updated"),
+        (report.moved, "moved"),
+        (report.restored, "restored"),
+        (report.missing, "missing"),
+        (report.failed, "unreadable"),
+        (report.unreadable_dirs, "folders skipped"),
+    ]
+    .into_iter()
+    .filter(|(count, _)| *count > 0)
+    .map(|(count, label)| format!("{count} {label}"))
+    .collect();
+    let changes = if changes.is_empty() {
+        "nothing changed".to_owned()
+    } else {
+        changes.join(", ")
+    };
+    let took = if duration_ms < 1000 {
+        format!("{duration_ms} ms")
+    } else {
+        format!("{}.{} s", duration_ms / 1000, duration_ms % 1000 / 100)
+    };
+    format!("Last scan: {changes}, in {took}.")
+}
+
+async fn scan_view(state: &AppState, library_id: &str) -> Result<ScanView, HttpError> {
+    let counts = state
+        .catalog()
+        .library_stats(library_id)
+        .await
+        .map_err(|err| HttpError::internal(&err))?;
+    Ok(ScanView::new(
+        library_id,
+        counts,
+        state.scanner().status(library_id),
+    ))
 }
 
 #[derive(Deserialize)]
@@ -119,7 +219,10 @@ pub(super) async fn create(
     Form(form): Form<CreateLibraryForm>,
 ) -> Response {
     match state.libraries().create(&form.name, &form.path).await {
-        Ok(id) => Redirect::to(&format!("/admin/libraries/{id}")).into_response(),
+        Ok(id) => {
+            let _started = state.scanner().start(&id);
+            Redirect::to(&format!("/admin/libraries/{id}")).into_response()
+        }
         Err(err @ LibraryError::Database(_)) => HttpError::from(err).into_response(),
         Err(err) => {
             let status = match err {
@@ -141,7 +244,7 @@ pub(super) async fn show(
         Ok(library) => library,
         Err(err) => return HttpError::from(err).into_response(),
     };
-    let (users, granted) = match tokio::try_join!(
+    let (users, granted, scan) = match tokio::try_join!(
         async { state.auth().list_users().await.map_err(HttpError::from) },
         async {
             state
@@ -150,6 +253,7 @@ pub(super) async fn show(
                 .await
                 .map_err(HttpError::from)
         },
+        scan_view(&state, &id),
     ) {
         Ok(found) => found,
         Err(err) => return err.into_response(),
@@ -161,7 +265,45 @@ pub(super) async fn show(
             (user, has_access)
         })
         .collect();
-    render(StatusCode::OK, &LibraryPage { library, users })
+    render(
+        StatusCode::OK,
+        &LibraryPage {
+            library,
+            users,
+            scan,
+        },
+    )
+}
+
+pub(super) async fn scan_status(
+    State(state): State<AppState>,
+    _: AdminSession,
+    Path(id): Path<String>,
+) -> Response {
+    match scan_view(&state, &id).await {
+        Ok(scan) => render(StatusCode::OK, &ScanStatusPartial { scan }),
+        Err(err) => err.into_response(),
+    }
+}
+
+/// HTMX gets the status fragment back; a plain form post gets the page.
+pub(super) async fn start_scan(
+    State(state): State<AppState>,
+    _: AdminSession,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+) -> Response {
+    if let Err(err) = state.libraries().get(&id).await {
+        return HttpError::from(err).into_response();
+    }
+    let _started = state.scanner().start(&id);
+    if !headers.contains_key("hx-request") {
+        return Redirect::to(&format!("/admin/libraries/{id}")).into_response();
+    }
+    match scan_view(&state, &id).await {
+        Ok(scan) => render(StatusCode::OK, &ScanStatusPartial { scan }),
+        Err(err) => err.into_response(),
+    }
 }
 
 pub(super) async fn set_access(
@@ -212,5 +354,32 @@ async fn list_page(
             },
         ),
         Err(err) => HttpError::from(err).into_response(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn scan_summary_lists_only_changes() {
+        let report = ScanReport {
+            added: 10,
+            missing: 1,
+            unchanged: 200,
+            ..ScanReport::default()
+        };
+        assert_eq!(
+            finished_summary(&report, 24),
+            "Last scan: 10 added, 1 missing, in 24 ms."
+        );
+        let quiet = ScanReport {
+            unchanged: 200,
+            ..ScanReport::default()
+        };
+        assert_eq!(
+            finished_summary(&quiet, 2_350),
+            "Last scan: nothing changed, in 2.3 s."
+        );
     }
 }

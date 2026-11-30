@@ -63,6 +63,7 @@ mod tests {
     use crate::db::Database;
     use crate::http::build_router;
     use crate::state::AppState;
+    use crate::testing::TempDir;
 
     #[tokio::test]
     async fn lists_only_granted_libraries_without_paths() {
@@ -72,20 +73,14 @@ mod tests {
             .create_user("alice", "password", true)
             .await
             .unwrap();
-        let dir = std::env::temp_dir();
-        let dir = std::fs::canonicalize(dir).unwrap();
-        let music = dir.join(format!("claveso-api-{}", uuid::Uuid::new_v4()));
-        let books = dir.join(format!("claveso-api-{}", uuid::Uuid::new_v4()));
-        for path in [&music, &books] {
-            std::fs::create_dir_all(path).unwrap();
-        }
+        let dir = TempDir::new();
         let libraries = state.libraries();
         let music_id = libraries
-            .create("Music", music.to_str().unwrap())
+            .create("Music", &dir.child("music"))
             .await
             .unwrap();
         libraries
-            .create("Books", books.to_str().unwrap())
+            .create("Books", &dir.child("books"))
             .await
             .unwrap();
         libraries.set_access(&music_id, &[alice]).await.unwrap();
@@ -115,8 +110,5 @@ mod tests {
         );
         assert_eq!(body["data"][0]["name"], "Music");
         assert!(body["data"][0].get("root_path").is_none());
-        for path in [music, books] {
-            std::fs::remove_dir_all(path).unwrap();
-        }
     }
 }

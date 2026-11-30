@@ -21,6 +21,8 @@ use crate::metrics::{LoginChannel, LoginOutcome};
 use crate::state::AppState;
 
 const SESSION_COOKIE: &str = "claveso_admin";
+/// Versioned path, so browsers may cache it forever.
+const HTMX_PATH: &str = "/admin/static/htmx-2.0.11.min.js";
 
 pub fn router(state: AppState) -> Router {
     Router::new()
@@ -38,6 +40,11 @@ pub fn router(state: AppState) -> Router {
         .route("/admin/libraries/{id}", get(libraries::show))
         .route("/admin/libraries/{id}/access", post(libraries::set_access))
         .route("/admin/libraries/{id}/delete", post(libraries::delete))
+        .route(
+            "/admin/libraries/{id}/scan",
+            get(libraries::scan_status).post(libraries::start_scan),
+        )
+        .route(HTMX_PATH, get(htmx))
         .layer(middleware::from_fn(reject_cross_site))
         .with_state(state)
 }
@@ -128,6 +135,16 @@ async fn reject_cross_site(request: Request, next: Next) -> Response {
         )
         .into_response()
     }
+}
+
+async fn htmx() -> impl IntoResponse {
+    (
+        [
+            (header::CONTENT_TYPE, "text/javascript; charset=utf-8"),
+            (header::CACHE_CONTROL, "public, max-age=31536000, immutable"),
+        ],
+        include_bytes!("../../static/htmx-2.0.11.min.js"),
+    )
 }
 
 async fn dashboard(session: AdminSession) -> Response {
@@ -323,6 +340,7 @@ mod tests {
     use super::*;
     use crate::config::Config;
     use crate::db::Database;
+    use crate::testing::{TempDir, fixture};
 
     /// The router and a setup form prefix carrying its setup code.
     async fn app() -> (Router, String) {
@@ -607,11 +625,8 @@ mod tests {
         let (app, code) = app().await;
         let session = signed_in_root(&app, &code).await;
         let me = Some(session.as_str());
-        let dir = std::fs::canonicalize(std::env::temp_dir())
-            .unwrap()
-            .join(format!("claveso-admin-{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.to_str().unwrap();
+        let dir = TempDir::new();
+        let path = dir.path();
 
         let (status, _, html) = send(
             &app,
@@ -648,7 +663,6 @@ mod tests {
         assert_eq!(location(&headers), "/admin/libraries");
         let (status, _, _) = send(&app, get_with(&page, me)).await;
         assert_eq!(status, StatusCode::NOT_FOUND);
-        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[tokio::test]
@@ -656,11 +670,9 @@ mod tests {
         let (app, code) = app().await;
         let session = signed_in_root(&app, &code).await;
         let me = Some(session.as_str());
-        let dir = std::fs::canonicalize(std::env::temp_dir())
-            .unwrap()
-            .join(format!("claveso-browse-{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir_all(dir.join("My Music")).unwrap();
-        let path = dir.to_str().unwrap();
+        let dir = TempDir::new();
+        dir.child("My Music");
+        let path = dir.path();
         let encoded = path.replace(' ', "%20");
 
         // "Browse…" submits the form by GET: empty `browse` opens the typed path.
@@ -692,7 +704,66 @@ mod tests {
 
         let (_, _, html) = send(&app, get_with("/admin/libraries?browse=/no/such/dir", me)).await;
         assert!(html.contains("Cannot read /no/such/dir") && !html.contains("Select this folder"));
-        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn new_libraries_are_scanned_and_scans_can_be_restarted() {
+        let (app, code) = app().await;
+        let session = signed_in_root(&app, &code).await;
+        let me = Some(session.as_str());
+        let dir = TempDir::new();
+        std::fs::copy(fixture("silence.flac"), dir.join("a.flac")).unwrap();
+
+        let body = format!("name=Music&path={}", dir.path());
+        let (_, headers, _) = send(&app, post_form("/admin/libraries", &body, me)).await;
+        let page = location(&headers).to_owned();
+        let status_uri = format!("{page}/scan");
+
+        let mut html = String::new();
+        for _ in 0..100_000 {
+            html = send(&app, get_with(&status_uri, me)).await.2;
+            if html.contains("Last scan") {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+        assert!(
+            html.contains("1 tracks") && html.contains("1 added"),
+            "{html}"
+        );
+        assert!(
+            !html.contains("hx-trigger"),
+            "polling stops when idle: {html}"
+        );
+
+        let mut request = post_form(&status_uri, "", me);
+        request
+            .headers_mut()
+            .insert("hx-request", HeaderValue::from_static("true"));
+        let (status, _, html) = send(&app, request).await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(
+            html.starts_with(r#"<div id="scan-status""#),
+            "fragment: {html}"
+        );
+
+        let (status, headers, _) = send(&app, post_form(&status_uri, "", me)).await;
+        assert_eq!(status, StatusCode::SEE_OTHER);
+        assert_eq!(location(&headers), page);
+    }
+
+    #[tokio::test]
+    async fn htmx_is_served_with_long_caching() {
+        let (app, _) = app().await;
+        let (status, headers, body) = send(&app, get_with(HTMX_PATH, None)).await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(
+            headers[header::CACHE_CONTROL]
+                .to_str()
+                .unwrap()
+                .contains("immutable")
+        );
+        assert!(body.starts_with("var htmx"));
     }
 
     #[tokio::test]

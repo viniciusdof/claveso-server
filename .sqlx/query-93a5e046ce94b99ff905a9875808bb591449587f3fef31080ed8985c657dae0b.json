@@ -1,0 +1,81 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT id, relative_path, file_size_bytes, file_modified_at, pid,\n                  missing_at IS NOT NULL AS \"missing!: bool\"\n           FROM tracks WHERE library_id = ?",
+  "describe": {
+    "columns": [
+      {
+        "name": "id",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "tracks",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "name": "relative_path",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "tracks",
+            "name": "relative_path"
+          }
+        }
+      },
+      {
+        "name": "file_size_bytes",
+        "ordinal": 2,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "tracks",
+            "name": "file_size_bytes"
+          }
+        }
+      },
+      {
+        "name": "file_modified_at",
+        "ordinal": 3,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "tracks",
+            "name": "file_modified_at"
+          }
+        }
+      },
+      {
+        "name": "pid",
+        "ordinal": 4,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "tracks",
+            "name": "pid"
+          }
+        }
+      },
+      {
+        "name": "missing!: bool",
+        "ordinal": 5,
+        "type_info": "Integer",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "93a5e046ce94b99ff905a9875808bb591449587f3fef31080ed8985c657dae0b"
+}

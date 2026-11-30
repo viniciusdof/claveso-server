@@ -6,6 +6,7 @@ use claveso_protocol::{
 };
 
 use crate::auth::AuthService;
+use crate::catalog::{CatalogService, Scanner};
 use crate::config::Config;
 use crate::db::Database;
 use crate::http::auth::LoginLimiter;
@@ -18,6 +19,8 @@ pub struct AppState {
     db: Database,
     auth: AuthService,
     libraries: LibraryService,
+    catalog: CatalogService,
+    scanner: Scanner,
     login_limiter: LoginLimiter,
     metrics: Metrics,
     ready: Arc<AtomicBool>,
@@ -26,13 +29,17 @@ pub struct AppState {
 impl AppState {
     #[must_use]
     pub fn new(config: Config, db: Database) -> Self {
+        let libraries = LibraryService::new(db.clone());
+        let metrics = Metrics::new();
         Self {
             login_limiter: LoginLimiter::new(config.auth.login_attempts_per_minute),
             auth: AuthService::new(db.clone(), &config.auth),
-            libraries: LibraryService::new(db.clone()),
+            scanner: Scanner::new(db.clone(), libraries.clone(), metrics.clone()),
+            catalog: CatalogService::new(db.clone()),
+            libraries,
             config: Arc::new(config),
             db,
-            metrics: Metrics::new(),
+            metrics,
             ready: Arc::new(AtomicBool::new(true)),
         }
     }
@@ -55,6 +62,16 @@ impl AppState {
     #[must_use]
     pub fn libraries(&self) -> &LibraryService {
         &self.libraries
+    }
+
+    #[must_use]
+    pub fn catalog(&self) -> &CatalogService {
+        &self.catalog
+    }
+
+    #[must_use]
+    pub fn scanner(&self) -> &Scanner {
+        &self.scanner
     }
 
     #[must_use]

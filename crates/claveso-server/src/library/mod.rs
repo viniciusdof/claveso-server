@@ -328,33 +328,7 @@ fn overlapping<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// A fresh directory under the system temp dir, removed on drop.
-    struct TempDir(PathBuf);
-
-    impl TempDir {
-        fn new() -> Self {
-            let dir = std::env::temp_dir().join(format!("claveso-lib-{}", Uuid::new_v4()));
-            std::fs::create_dir_all(&dir).unwrap();
-            Self(std::fs::canonicalize(dir).unwrap())
-        }
-
-        fn child(&self, name: &str) -> String {
-            let path = self.0.join(name);
-            std::fs::create_dir_all(&path).unwrap();
-            path.to_str().unwrap().to_owned()
-        }
-
-        fn path(&self) -> &str {
-            self.0.to_str().unwrap()
-        }
-    }
-
-    impl Drop for TempDir {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
-        }
-    }
+    use crate::testing::TempDir;
 
     async fn service() -> LibraryService {
         LibraryService::new(Database::open_in_memory().await.unwrap())
@@ -452,9 +426,9 @@ mod tests {
         for name in ["beta", "Alpha", ".hidden", "gamma/inner"] {
             dir.child(name);
         }
-        std::fs::write(dir.0.join("song.flac"), b"").unwrap();
+        std::fs::write(dir.join("song.flac"), b"").unwrap();
         #[cfg(unix)]
-        std::os::unix::fs::symlink(dir.0.join("beta"), dir.0.join("linked")).unwrap();
+        std::os::unix::fs::symlink(dir.join("beta"), dir.join("linked")).unwrap();
 
         let listing = list_subdirs(&format!("{}/beta/..", dir.path()))
             .await
@@ -462,7 +436,7 @@ mod tests {
         assert_eq!(listing.path, dir.path(), "canonical");
         assert_eq!(
             listing.parent.as_deref(),
-            dir.0.parent().and_then(Path::to_str)
+            Path::new(dir.path()).parent().and_then(Path::to_str)
         );
         #[cfg(unix)]
         assert_eq!(listing.subdirs, ["Alpha", "beta", "gamma", "linked"]);

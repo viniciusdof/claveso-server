@@ -3,6 +3,7 @@ use std::time::Duration;
 use axum::http::{Method, StatusCode};
 
 use crate::auth::AuthError;
+use crate::catalog::ScanReport;
 
 #[derive(Debug, Clone, Copy)]
 pub enum LoginChannel {
@@ -29,11 +30,20 @@ impl LoginOutcome {
     }
 }
 
+#[derive(Debug, Clone, Copy)]
+pub enum ScanOutcome {
+    Completed,
+    Failed,
+    Cancelled,
+}
+
 /// Instruments come from the global meter provider, a no-op until telemetry is initialized.
 #[derive(Clone)]
 pub struct Metrics {
     http_duration: opentelemetry::metrics::Histogram<f64>,
     logins: opentelemetry::metrics::Counter<u64>,
+    scan_duration: opentelemetry::metrics::Histogram<f64>,
+    scan_files: opentelemetry::metrics::Counter<u64>,
 }
 
 impl std::fmt::Debug for Metrics {
@@ -65,6 +75,16 @@ impl Metrics {
                 .u64_counter("claveso.auth.logins")
                 .with_description("Login attempts by channel and outcome")
                 .build(),
+            scan_duration: meter
+                .f64_histogram("claveso.scan.duration")
+                .with_unit("s")
+                .with_description("Duration of library scans")
+                .with_boundaries(vec![0.1, 0.5, 1.0, 5.0, 15.0, 60.0, 300.0, 900.0, 3600.0])
+                .build(),
+            scan_files: meter
+                .u64_counter("claveso.scan.files")
+                .with_description("Files seen by library scans, by outcome")
+                .build(),
         }
     }
 
@@ -86,6 +106,39 @@ impl Metrics {
         }
         self.http_duration
             .record(elapsed.as_secs_f64(), &attributes);
+    }
+
+    pub fn scan(&self, outcome: ScanOutcome, elapsed: Duration, report: Option<&ScanReport>) {
+        use opentelemetry::KeyValue;
+
+        let outcome = match outcome {
+            ScanOutcome::Completed => "completed",
+            ScanOutcome::Failed => "failed",
+            ScanOutcome::Cancelled => "cancelled",
+        };
+        self.scan_duration.record(
+            elapsed.as_secs_f64(),
+            &[KeyValue::new("claveso.scan.result", outcome)],
+        );
+        let Some(report) = report else {
+            return;
+        };
+        for (outcome, files) in [
+            ("unchanged", report.unchanged),
+            ("added", report.added),
+            ("updated", report.updated),
+            ("moved", report.moved),
+            ("restored", report.restored),
+            ("missing", report.missing),
+            ("failed", report.failed),
+        ] {
+            if files > 0 {
+                self.scan_files.add(
+                    files,
+                    &[KeyValue::new("claveso.scan.file_outcome", outcome)],
+                );
+            }
+        }
     }
 
     pub fn login(&self, channel: LoginChannel, outcome: LoginOutcome) {

@@ -1,0 +1,35 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT\n                 (SELECT COUNT(*) FROM tracks WHERE library_id = ?1 AND missing_at IS NULL)\n                   AS \"tracks!: i64\",\n                 (SELECT COUNT(*) FROM albums WHERE library_id = ?1 AND missing_at IS NULL)\n                   AS \"albums!: i64\",\n                 (SELECT COUNT(*) FROM tracks WHERE library_id = ?1 AND missing_at IS NOT NULL)\n                   AS \"missing!: i64\"",
+  "describe": {
+    "columns": [
+      {
+        "name": "tracks!: i64",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": "Expression"
+      },
+      {
+        "name": "albums!: i64",
+        "ordinal": 1,
+        "type_info": "Integer",
+        "origin": "Expression"
+      },
+      {
+        "name": "missing!: i64",
+        "ordinal": 2,
+        "type_info": "Integer",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "0b3a6aa76e57cfdb0e860f1880aec88e4f6e058df14a7d1256c8dce037f874e3"
+}

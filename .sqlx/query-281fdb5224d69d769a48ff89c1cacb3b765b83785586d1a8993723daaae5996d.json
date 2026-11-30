@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE albums SET missing_at = NULL\n         WHERE library_id = ? AND missing_at IS NOT NULL\n           AND EXISTS (SELECT 1 FROM tracks t\n                       WHERE t.album_id = albums.id AND t.missing_at IS NULL)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": []
+  },
+  "hash": "281fdb5224d69d769a48ff89c1cacb3b765b83785586d1a8993723daaae5996d"
+}

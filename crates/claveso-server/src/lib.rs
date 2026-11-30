@@ -5,6 +5,7 @@
 
 pub mod admin;
 pub mod auth;
+pub mod catalog;
 pub mod config;
 pub mod db;
 pub mod error;
@@ -14,6 +15,8 @@ pub mod metrics;
 pub mod shutdown;
 pub mod state;
 pub mod telemetry;
+#[cfg(test)]
+mod testing;
 
 use tokio::net::TcpListener;
 
@@ -25,7 +28,9 @@ use crate::state::AppState;
 pub async fn run(config: Config) -> Result<(), ServerError> {
     let addr = config.server.socket_addr();
     let db = Database::open(&config.storage.database_path()).await?;
-    let result = serve(addr, AppState::new(config, db.clone())).await;
+    let state = AppState::new(config, db.clone());
+    let result = serve(addr, state.clone()).await;
+    state.scanner().shutdown().await;
     db.close().await;
     result?;
 
