@@ -48,6 +48,14 @@ pub enum DatabaseError {
         source: std::io::Error,
     },
 
+    #[error("failed to create database file {path}: {source}")]
+    CreateFile {
+        path: PathBuf,
+
+        #[source]
+        source: std::io::Error,
+    },
+
     #[error("failed to connect to SQLite: {0}")]
     Connect(#[source] sqlx::Error),
 

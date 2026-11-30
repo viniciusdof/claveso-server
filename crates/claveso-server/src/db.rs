@@ -24,6 +24,11 @@ impl Database {
                 source,
             })?;
         }
+        #[cfg(unix)]
+        create_private_db_files(path).map_err(|source| DatabaseError::CreateFile {
+            path: path.to_path_buf(),
+            source,
+        })?;
 
         let options = SqliteConnectOptions::new()
             .filename(path)
@@ -110,6 +115,27 @@ fn create_private_dir(path: &Path) -> std::io::Result<()> {
     std::fs::create_dir_all(path)
 }
 
+#[cfg(unix)]
+fn create_private_db_files(path: &Path) -> std::io::Result<()> {
+    use std::os::unix::fs::{OpenOptionsExt as _, PermissionsExt as _};
+
+    std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .mode(0o600)
+        .open(path)?;
+
+    for suffix in ["", "-wal", "-shm"] {
+        let mut file = path.as_os_str().to_owned();
+        file.push(suffix);
+        match std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)) {
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+            result => result?,
+        }
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -182,6 +208,30 @@ mod tests {
 
         // Reopening an already-migrated file is a no-op.
         Database::open(&path).await.unwrap().close().await;
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn database_files_are_private_even_in_an_existing_open_dir() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let dir = std::env::temp_dir().join(format!("claveso-db-perm-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let path = dir.join("claveso.db");
+        let stale_wal = dir.join("claveso.db-wal");
+        for file in [&path, &stale_wal] {
+            std::fs::write(file, b"").unwrap();
+            std::fs::set_permissions(file, std::fs::Permissions::from_mode(0o644)).unwrap();
+        }
+
+        let db = Database::open(&path).await.unwrap();
+        let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        for file in ["claveso.db", "claveso.db-wal", "claveso.db-shm"] {
+            assert_eq!(mode(&dir.join(file)), 0o600, "{file}");
+        }
+        db.close().await;
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
