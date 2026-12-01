@@ -1,5 +1,6 @@
 //! Authentication DTOs.
 
+use crate::Id;
 use serde::{Deserialize, Serialize};
 
 /// Credentials exchanged for a per-device Bearer token.
@@ -31,7 +32,7 @@ pub struct LoginResponse {
     /// Bearer token; returned only once.
     pub token: String,
     /// Device the token is bound to.
-    pub device_id: String,
+    pub device_id: Id,
     /// Authenticated user.
     pub user: CurrentUser,
 }
@@ -50,8 +51,8 @@ impl std::fmt::Debug for LoginResponse {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct CurrentUser {
-    /// User id (UUID).
-    pub id: String,
+    /// User id.
+    pub id: Id,
     /// Username.
     pub username: String,
     /// Whether the user can administer the server.
@@ -71,9 +72,9 @@ mod tests {
         };
         let response = LoginResponse {
             token: "claveso_secret-token".to_owned(),
-            device_id: "d1".to_owned(),
+            device_id: Id::from(1),
             user: CurrentUser {
-                id: "u1".to_owned(),
+                id: Id::from(1),
                 username: "alice".to_owned(),
                 is_admin: false,
             },

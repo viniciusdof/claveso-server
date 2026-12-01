@@ -160,7 +160,7 @@ fn values(tag: &Tag, key: ItemKey) -> Vec<String> {
     found
 }
 
-/// Keeps only the precision the tag has (`2024`, `2024-05`, `2024-05-03`), as the schema requires.
+/// Keeps the tag's precision: `2024`, `2024-05` or `2024-05-03`.
 fn release_date(raw: &str) -> Option<String> {
     let date = Timestamp::from_str(raw.trim()).ok()?;
     if !(1..=9999).contains(&date.year) {

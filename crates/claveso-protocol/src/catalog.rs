@@ -1,0 +1,152 @@
+//! Catalog DTOs: artists, albums, tracks and search.
+
+use crate::Id;
+use serde::{Deserialize, Serialize};
+
+/// An artist reference inside an album or track.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct ArtistRef {
+    /// Artist id.
+    pub id: Id,
+    /// Display name.
+    pub name: String,
+}
+
+/// An album reference inside a track.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct AlbumRef {
+    /// Album id.
+    pub id: Id,
+    /// Album title.
+    pub title: String,
+}
+
+/// An artist with at least one available track or album the user can access.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct Artist {
+    /// Artist id.
+    pub id: Id,
+    /// Display name.
+    pub name: String,
+    /// Name used for sorting, when tagged.
+    pub sort_name: Option<String>,
+    /// `MusicBrainz` artist id.
+    pub musicbrainz_id: Option<String>,
+}
+
+/// An artist with the albums they appear on.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct ArtistDetail {
+    /// The artist.
+    pub artist: Artist,
+    /// Albums credited to the artist or containing their tracks, newest first.
+    pub albums: Vec<Album>,
+}
+
+/// An album.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct Album {
+    /// Album id.
+    pub id: Id,
+    /// Library id.
+    pub library_id: Id,
+    /// Album title.
+    pub title: String,
+    /// Title used for sorting, when tagged.
+    pub sort_title: Option<String>,
+    /// Album artists, in tag order.
+    pub artists: Vec<ArtistRef>,
+    /// Release date as `YYYY`, `YYYY-MM` or `YYYY-MM-DD`.
+    pub release_date: Option<String>,
+    /// Whether the album is a compilation.
+    pub is_compilation: bool,
+    /// Number of available tracks.
+    pub track_count: i64,
+    /// Total duration of the available tracks, in milliseconds.
+    pub duration_ms: i64,
+    /// `MusicBrainz` release id.
+    pub musicbrainz_release_id: Option<String>,
+    /// `MusicBrainz` release group id.
+    pub musicbrainz_release_group_id: Option<String>,
+}
+
+/// An album with its tracks.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct AlbumDetail {
+    /// The album.
+    pub album: Album,
+    /// Available tracks, by disc and track number.
+    pub tracks: Vec<Track>,
+}
+
+/// A playable track.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct Track {
+    /// Track id.
+    pub id: Id,
+    /// Library id.
+    pub library_id: Id,
+    /// Track title.
+    pub title: String,
+    /// Track artists, in tag order.
+    pub artists: Vec<ArtistRef>,
+    /// Album, when tagged.
+    pub album: Option<AlbumRef>,
+    /// Track number on its disc.
+    pub track_number: Option<i64>,
+    /// Disc number.
+    pub disc_number: Option<i64>,
+    /// Duration in milliseconds.
+    pub duration_ms: i64,
+    /// Container format, such as `flac` or `mp3`.
+    pub format: String,
+    /// Average bitrate in kbit/s.
+    pub bitrate_kbps: Option<i64>,
+    /// Sample rate in Hz.
+    pub sample_rate_hz: Option<i64>,
+    /// Bits per sample, for lossless formats.
+    pub bit_depth: Option<i64>,
+    /// Number of audio channels.
+    pub channels: Option<i64>,
+    /// Genres, alphabetically.
+    pub genres: Vec<String>,
+    /// International Standard Recording Code.
+    pub isrc: Option<String>,
+    /// `MusicBrainz` recording id.
+    pub musicbrainz_recording_id: Option<String>,
+    /// `MusicBrainz` track id.
+    pub musicbrainz_track_id: Option<String>,
+}
+
+/// One page of a list.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct Page<T> {
+    /// Items on this page.
+    pub items: Vec<T>,
+    /// Number of items across all pages.
+    pub total: i64,
+    /// Index of the first item on this page.
+    pub offset: i64,
+    /// Maximum number of items per page.
+    pub limit: i64,
+}
+
+/// Best matches for a search query, per kind.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct SearchResults {
+    /// Matching artists.
+    pub artists: Vec<Artist>,
+    /// Matching albums.
+    pub albums: Vec<Album>,
+    /// Matching tracks.
+    pub tracks: Vec<Track>,
+}

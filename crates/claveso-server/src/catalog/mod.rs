@@ -1,13 +1,15 @@
-mod scan;
+mod browse;
+pub(crate) mod scan;
 mod scanner;
+mod search;
 mod tags;
 
+pub use browse::PageRequest;
 pub use scan::{ScanError, ScanReport};
 pub use scanner::{ScanStatus, Scanner};
 
-use sqlx_otel::QueryAnnotateExt as _;
-
 use crate::db::Database;
+use sqlx_otel::QueryAnnotateExt as _;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct LibraryStats {
@@ -28,7 +30,7 @@ impl CatalogService {
     }
 
     #[tracing::instrument(skip(self))]
-    pub async fn library_stats(&self, library_id: &str) -> Result<LibraryStats, sqlx::Error> {
+    pub async fn library_stats(&self, library_id: i64) -> Result<LibraryStats, sqlx::Error> {
         let row = sqlx::query!(
             r#"SELECT
                  (SELECT COUNT(*) FROM tracks WHERE library_id = ?1 AND missing_at IS NULL)

@@ -9,16 +9,14 @@ use axum::extract::rejection::JsonRejection;
 use axum::extract::{ConnectInfo, FromRequestParts, State};
 use axum::http::request::Parts;
 use axum::http::{HeaderMap, StatusCode, header};
-use claveso_protocol::{
-    ApiErrorResponse, ApiResponse, CurrentUser, FieldError, LoginRequest, LoginResponse,
-};
+use claveso_protocol::{ApiErrorResponse, ApiResponse, CurrentUser, LoginRequest, LoginResponse};
 use governor::clock::Clock as _;
 use governor::{DefaultKeyedRateLimiter, Quota, RateLimiter};
 
 use crate::auth::{AuthError, AuthUser};
 use crate::db::now_ms;
 use crate::http::client_ip::client_ip;
-use crate::http::error::HttpError;
+use crate::http::error::{HttpError, field_error};
 use crate::metrics::{LoginChannel, LoginOutcome};
 use crate::state::AppState;
 
@@ -114,6 +112,7 @@ impl From<AuthError> for HttpError {
                 Self::new(StatusCode::CONFLICT, "username_taken", err.to_string())
             }
             AuthError::Database(_)
+            | AuthError::Clock(_)
             | AuthError::Hashing(_)
             | AuthError::Random(_)
             | AuthError::Task(_) => Self::internal(&err),
@@ -124,7 +123,7 @@ impl From<AuthError> for HttpError {
 impl From<AuthUser> for CurrentUser {
     fn from(user: AuthUser) -> Self {
         Self {
-            id: user.user_id,
+            id: user.user_id.into(),
             username: user.username,
             is_admin: user.is_admin,
         }
@@ -210,7 +209,7 @@ pub async fn login(
     let (token, user) = result?;
     Ok(Json(ApiResponse::new(LoginResponse {
         token,
-        device_id: user.device_id.clone(),
+        device_id: user.device_id.into(),
         user: user.into(),
     })))
 }
@@ -234,7 +233,7 @@ pub async fn logout(
 ) -> Result<StatusCode, HttpError> {
     state
         .auth()
-        .revoke_device(&user.user_id, &user.device_id)
+        .revoke_device(user.user_id, user.device_id)
         .await?;
     Ok(StatusCode::NO_CONTENT)
 }
@@ -253,14 +252,6 @@ pub async fn logout(
 )]
 pub async fn current_user(user: AuthUser) -> Json<ApiResponse<CurrentUser>> {
     Json(ApiResponse::new(user.into()))
-}
-
-fn field_error(field: &str, code: &str, message: &str) -> FieldError {
-    FieldError {
-        field: field.to_owned(),
-        message: message.to_owned(),
-        code: code.to_owned(),
-    }
 }
 
 #[cfg(test)]
@@ -400,7 +391,7 @@ mod tests {
 
         let (status, body) = send(&app, with_token(Request::get("/api/v1/me"), &login.token)).await;
         assert_eq!(status, StatusCode::OK);
-        assert_eq!(body["data"]["id"], login.user.id);
+        assert_eq!(body["data"]["id"], login.user.id.to_string());
 
         let (status, _) = send(
             &app,

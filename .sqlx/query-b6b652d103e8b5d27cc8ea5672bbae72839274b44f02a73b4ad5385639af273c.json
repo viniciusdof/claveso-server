@@ -1,12 +1,12 @@
 {
   "db_name": "SQLite",
-  "query": "SELECT id, username, password_hash, is_admin AS \"is_admin: bool\"\n               FROM users WHERE username = ?",
+  "query": "SELECT id AS \"id\", username, password_hash, is_admin AS \"is_admin: bool\"\n               FROM users WHERE username = ?",
   "describe": {
     "columns": [
       {
         "name": "id",
         "ordinal": 0,
-        "type_info": "Text",
+        "type_info": "Integer",
         "origin": {
           "Table": {
             "table": "users",
@@ -58,5 +58,5 @@
       false
     ]
   },
-  "hash": "c736d614b26fa996203b7e4463a5cb2d4d7d1ed9c537a6df16bb27026aac556c"
+  "hash": "b6b652d103e8b5d27cc8ea5672bbae72839274b44f02a73b4ad5385639af273c"
 }

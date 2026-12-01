@@ -1,3 +1,7 @@
+use super::{AdminSession, capitalize, render};
+use crate::auth::{AuthError, UserSummary};
+use crate::http::error::HttpError;
+use crate::state::AppState;
 use askama::Template;
 use axum::Form;
 use axum::extract::{Path, State};
@@ -5,15 +9,10 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Redirect, Response};
 use serde::Deserialize;
 
-use super::{AdminSession, capitalize, render};
-use crate::auth::{AuthError, UserSummary};
-use crate::http::error::HttpError;
-use crate::state::AppState;
-
 #[derive(Template)]
 #[template(path = "admin/users.html")]
 struct UsersPage {
-    me: String,
+    me: i64,
     users: Vec<UserSummary>,
     error: Option<String>,
     new_username: String,
@@ -56,11 +55,11 @@ pub(super) async fn create(
 pub(super) async fn delete(
     State(state): State<AppState>,
     session: AdminSession,
-    Path(user_id): Path<String>,
+    Path(user_id): Path<i64>,
 ) -> Response {
     match state
         .auth()
-        .delete_user(&session.user.user_id, &user_id)
+        .delete_user(session.user.user_id, user_id)
         .await
     {
         Ok(()) => Redirect::to("/admin/users").into_response(),
@@ -71,12 +70,12 @@ pub(super) async fn delete(
 pub(super) async fn set_role(
     State(state): State<AppState>,
     session: AdminSession,
-    Path(user_id): Path<String>,
+    Path(user_id): Path<i64>,
     Form(form): Form<RoleForm>,
 ) -> Response {
     match state
         .auth()
-        .set_admin(&session.user.user_id, &user_id, form.is_admin)
+        .set_admin(session.user.user_id, user_id, form.is_admin)
         .await
     {
         Ok(()) => Redirect::to("/admin/users").into_response(),
@@ -115,7 +114,7 @@ async fn page(
         Ok(users) => render(
             status,
             &UsersPage {
-                me: session.user.user_id.clone(),
+                me: session.user.user_id,
                 users,
                 error,
                 new_username,

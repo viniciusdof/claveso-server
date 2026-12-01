@@ -17,7 +17,6 @@ use crate::config::AuthConfig;
 use crate::db::{Database, now_ms};
 use sqlx_otel::QueryAnnotateExt as _;
 
-/// Throttles `last_seen_at` writes.
 const LAST_SEEN_RESOLUTION_MS: i64 = 5 * 60 * 1000;
 
 #[derive(Debug, Error)]
@@ -55,6 +54,9 @@ pub enum AuthError {
     #[error("database error: {0}")]
     Database(#[from] sqlx::Error),
 
+    #[error(transparent)]
+    Clock(#[from] crate::db::ClockMovedBack),
+
     #[error("password hashing failed: {0}")]
     Hashing(String),
 
@@ -67,14 +69,14 @@ pub enum AuthError {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AuthUser {
-    pub user_id: String,
+    pub user_id: i64,
     pub username: String,
     pub is_admin: bool,
-    pub device_id: String,
+    pub device_id: i64,
 }
 
 struct Credentials {
-    id: String,
+    id: i64,
     username: String,
     is_admin: bool,
 }
@@ -114,9 +116,9 @@ impl AuthService {
         username: &str,
         password: &str,
         is_admin: bool,
-    ) -> Result<String, AuthError> {
+    ) -> Result<i64, AuthError> {
         let (username, password_hash) = self.prepare_user(username, password).await?;
-        let id = Uuid::now_v7().to_string();
+        let id = self.db.new_id()?;
         let now = now_ms();
         let result = sqlx::query!(
             "INSERT INTO users (id, username, password_hash, is_admin, created_at, updated_at)
@@ -169,7 +171,7 @@ impl AuthService {
         password: &str,
     ) -> Result<Credentials, AuthError> {
         let user = sqlx::query!(
-            r#"SELECT id, username, password_hash, is_admin AS "is_admin: bool"
+            r#"SELECT id AS "id", username, password_hash, is_admin AS "is_admin: bool"
                FROM users WHERE username = ?"#,
             username,
         )
@@ -206,7 +208,7 @@ impl AuthService {
         let token = token::generate()?;
         let token_hash = token::digest(&token);
         let token_hash = token_hash.as_slice();
-        let device_id = Uuid::now_v7().to_string();
+        let device_id = self.db.new_id()?;
         let now = now_ms();
         sqlx::query!(
             "INSERT INTO devices (id, user_id, name, token_hash, created_at, last_seen_at)
@@ -256,8 +258,8 @@ impl AuthService {
         .await?
         .ok_or(AuthError::InvalidToken)?;
         let span = tracing::Span::current();
-        span.record("user_id", row.user_id.as_str());
-        span.record("device_id", row.device_id.as_str());
+        span.record("user_id", tracing::field::display(row.user_id));
+        span.record("device_id", tracing::field::display(row.device_id));
 
         let now = now_ms();
         if row
@@ -283,7 +285,7 @@ impl AuthService {
     }
 
     #[tracing::instrument(skip(self), err(level = "info"))]
-    pub async fn revoke_device(&self, user_id: &str, device_id: &str) -> Result<bool, AuthError> {
+    pub async fn revoke_device(&self, user_id: i64, device_id: i64) -> Result<bool, AuthError> {
         let now = now_ms();
         let result = sqlx::query!(
             "UPDATE devices SET revoked_at = ?
@@ -421,13 +423,13 @@ mod tests {
         let (laptop, _) = auth.login("alice", "s3cret!!", "laptop").await.unwrap();
 
         assert!(
-            auth.revoke_device(&phone_user.user_id, &phone_user.device_id)
+            auth.revoke_device(phone_user.user_id, phone_user.device_id)
                 .await
                 .unwrap()
         );
         assert!(
             !auth
-                .revoke_device(&phone_user.user_id, &phone_user.device_id)
+                .revoke_device(phone_user.user_id, phone_user.device_id)
                 .await
                 .unwrap()
         );
@@ -449,7 +451,7 @@ mod tests {
         auth.create_user("bob", "password-b", false).await.unwrap();
         let (bob_token, bob) = auth.login("bob", "password-b", "phone").await.unwrap();
 
-        assert!(!auth.revoke_device(&alice_id, &bob.device_id).await.unwrap());
+        assert!(!auth.revoke_device(alice_id, bob.device_id).await.unwrap());
         assert!(auth.authenticate(&bob_token).await.is_ok());
     }
 

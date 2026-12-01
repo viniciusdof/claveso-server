@@ -1,18 +1,17 @@
 use std::collections::HashMap;
 
-use askama::Template;
-use axum::Form;
-use axum::extract::{Path, Query, State};
-use axum::http::{HeaderMap, StatusCode};
-use axum::response::{IntoResponse, Redirect, Response};
-use serde::Deserialize;
-
 use super::{AdminSession, capitalize, render};
 use crate::auth::UserSummary;
 use crate::catalog::{LibraryStats, ScanReport, ScanStatus};
 use crate::http::error::HttpError;
 use crate::library::{self, DirListing, Library, LibraryError, LibrarySummary};
 use crate::state::AppState;
+use askama::Template;
+use axum::Form;
+use axum::extract::{Path, Query, State};
+use axum::http::{HeaderMap, StatusCode};
+use axum::response::{IntoResponse, Redirect, Response};
+use serde::Deserialize;
 
 const USER_FIELD: &str = "user_";
 
@@ -92,7 +91,7 @@ struct ScanStatusPartial {
 }
 
 struct ScanView {
-    library_id: String,
+    library_id: i64,
     running: bool,
     failed: bool,
     stats: String,
@@ -100,7 +99,7 @@ struct ScanView {
 }
 
 impl ScanView {
-    fn new(library_id: &str, counts: LibraryStats, latest: Option<ScanStatus>) -> Self {
+    fn new(library_id: i64, counts: LibraryStats, latest: Option<ScanStatus>) -> Self {
         let missing = if counts.missing > 0 {
             format!(" · {} missing files", counts.missing)
         } else {
@@ -133,7 +132,7 @@ impl ScanView {
             }
         };
         Self {
-            library_id: library_id.to_owned(),
+            library_id,
             running,
             failed,
             stats,
@@ -142,7 +141,6 @@ impl ScanView {
     }
 }
 
-/// Lists only what changed, e.g. "Last scan: 10 added, 1 missing, in 24 ms."
 fn finished_summary(report: &ScanReport, duration_ms: i64) -> String {
     let changes: Vec<String> = [
         (report.added, "added"),
@@ -170,7 +168,7 @@ fn finished_summary(report: &ScanReport, duration_ms: i64) -> String {
     format!("Last scan: {changes}, in {took}.")
 }
 
-async fn scan_view(state: &AppState, library_id: &str) -> Result<ScanView, HttpError> {
+async fn scan_view(state: &AppState, library_id: i64) -> Result<ScanView, HttpError> {
     let counts = state
         .catalog()
         .library_stats(library_id)
@@ -220,7 +218,7 @@ pub(super) async fn create(
 ) -> Response {
     match state.libraries().create(&form.name, &form.path).await {
         Ok(id) => {
-            let _started = state.scanner().start(&id);
+            let _started = state.scanner().start(id);
             Redirect::to(&format!("/admin/libraries/{id}")).into_response()
         }
         Err(err @ LibraryError::Database(_)) => HttpError::from(err).into_response(),
@@ -238,9 +236,9 @@ pub(super) async fn create(
 pub(super) async fn show(
     State(state): State<AppState>,
     _: AdminSession,
-    Path(id): Path<String>,
+    Path(id): Path<i64>,
 ) -> Response {
-    let library = match state.libraries().get(&id).await {
+    let library = match state.libraries().get(id).await {
         Ok(library) => library,
         Err(err) => return HttpError::from(err).into_response(),
     };
@@ -249,11 +247,11 @@ pub(super) async fn show(
         async {
             state
                 .libraries()
-                .granted_user_ids(&id)
+                .granted_user_ids(id)
                 .await
                 .map_err(HttpError::from)
         },
-        scan_view(&state, &id),
+        scan_view(&state, id),
     ) {
         Ok(found) => found,
         Err(err) => return err.into_response(),
@@ -278,9 +276,9 @@ pub(super) async fn show(
 pub(super) async fn scan_status(
     State(state): State<AppState>,
     _: AdminSession,
-    Path(id): Path<String>,
+    Path(id): Path<i64>,
 ) -> Response {
-    match scan_view(&state, &id).await {
+    match scan_view(&state, id).await {
         Ok(scan) => render(StatusCode::OK, &ScanStatusPartial { scan }),
         Err(err) => err.into_response(),
     }
@@ -290,17 +288,17 @@ pub(super) async fn scan_status(
 pub(super) async fn start_scan(
     State(state): State<AppState>,
     _: AdminSession,
-    Path(id): Path<String>,
+    Path(id): Path<i64>,
     headers: HeaderMap,
 ) -> Response {
-    if let Err(err) = state.libraries().get(&id).await {
+    if let Err(err) = state.libraries().get(id).await {
         return HttpError::from(err).into_response();
     }
-    let _started = state.scanner().start(&id);
+    let _started = state.scanner().start(id);
     if !headers.contains_key("hx-request") {
         return Redirect::to(&format!("/admin/libraries/{id}")).into_response();
     }
-    match scan_view(&state, &id).await {
+    match scan_view(&state, id).await {
         Ok(scan) => render(StatusCode::OK, &ScanStatusPartial { scan }),
         Err(err) => err.into_response(),
     }
@@ -309,15 +307,14 @@ pub(super) async fn start_scan(
 pub(super) async fn set_access(
     State(state): State<AppState>,
     _: AdminSession,
-    Path(id): Path<String>,
+    Path(id): Path<i64>,
     Form(form): Form<HashMap<String, String>>,
 ) -> Response {
-    let user_ids: Vec<String> = form
+    let user_ids: Vec<i64> = form
         .keys()
-        .filter_map(|key| key.strip_prefix(USER_FIELD))
-        .map(ToOwned::to_owned)
+        .filter_map(|key| key.strip_prefix(USER_FIELD)?.parse().ok())
         .collect();
-    match state.libraries().set_access(&id, &user_ids).await {
+    match state.libraries().set_access(id, &user_ids).await {
         Ok(()) => Redirect::to(&format!("/admin/libraries/{id}")).into_response(),
         Err(err) => HttpError::from(err).into_response(),
     }
@@ -326,9 +323,9 @@ pub(super) async fn set_access(
 pub(super) async fn delete(
     State(state): State<AppState>,
     _: AdminSession,
-    Path(id): Path<String>,
+    Path(id): Path<i64>,
 ) -> Response {
-    match state.libraries().delete(&id).await {
+    match state.libraries().delete(id).await {
         Ok(()) => Redirect::to("/admin/libraries").into_response(),
         Err(err) => HttpError::from(err).into_response(),
     }

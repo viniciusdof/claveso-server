@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO library_artists (library_id, artist_id)\n         SELECT ?1, ta.artist_id FROM track_artists ta\n         JOIN tracks t ON t.id = ta.track_id\n         WHERE t.library_id = ?1 AND t.missing_at IS NULL\n         UNION\n         SELECT ?1, aa.artist_id FROM album_artists aa\n         JOIN albums al ON al.id = aa.album_id\n         WHERE al.library_id = ?1 AND al.missing_at IS NULL",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": []
+  },
+  "hash": "99d28de293c041a88b67b2e9ef221d15e67bb466558932fdf914344109319306"
+}

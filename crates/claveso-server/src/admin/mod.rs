@@ -342,7 +342,6 @@ mod tests {
     use crate::db::Database;
     use crate::testing::{TempDir, fixture};
 
-    /// The router and a setup form prefix carrying its setup code.
     async fn app() -> (Router, String) {
         let state = AppState::new(Config::default(), Database::open_in_memory().await.unwrap());
         let code = format!("setup_code={}&", state.auth().setup_code());
@@ -534,7 +533,6 @@ mod tests {
         cookie(&headers)
     }
 
-    /// Id of `username` from the action URLs in its table row.
     fn user_id(html: &str, username: &str) -> String {
         let row = &html[html.find(&format!("<td>{username}</td>")).unwrap()..];
         let action = &row[row.find("/admin/users/").unwrap() + "/admin/users/".len()..];

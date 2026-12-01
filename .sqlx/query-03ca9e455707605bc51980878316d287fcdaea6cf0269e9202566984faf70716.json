@@ -1,0 +1,21 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT COUNT(*) AS \"n!: i64\" FROM albums al\n               JOIN library_permissions p ON p.library_id = al.library_id AND p.user_id = ?1\n               WHERE al.missing_at IS NULL AND (?2 IS NULL OR al.library_id = ?2)",
+  "describe": {
+    "columns": [
+      {
+        "name": "n!: i64",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "03ca9e455707605bc51980878316d287fcdaea6cf0269e9202566984faf70716"
+}

@@ -1,4 +1,5 @@
 pub mod auth;
+pub mod catalog;
 pub mod client_ip;
 pub mod error;
 pub mod health;
@@ -52,7 +53,8 @@ impl Modify for SecurityAddon {
     tags(
         (name = "system", description = "Health probes and server capability discovery"),
         (name = "auth", description = "Device login and token management"),
-        (name = "library", description = "Music libraries")
+        (name = "library", description = "Music libraries"),
+        (name = "catalog", description = "Artists, albums, tracks and search")
     )
 )]
 pub struct ApiDoc;
@@ -71,6 +73,12 @@ pub fn build_router(state: AppState) -> Result<Router, ServerError> {
         .routes(routes!(auth::logout))
         .routes(routes!(auth::current_user))
         .routes(routes!(libraries::list))
+        .routes(routes!(catalog::list_artists))
+        .routes(routes!(catalog::get_artist))
+        .routes(routes!(catalog::list_albums))
+        .routes(routes!(catalog::get_album))
+        .routes(routes!(catalog::get_track))
+        .routes(routes!(catalog::search))
         .with_state(state)
         .split_for_parts();
 

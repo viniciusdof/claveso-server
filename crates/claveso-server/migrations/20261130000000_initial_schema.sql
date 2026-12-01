@@ -1,5 +1,5 @@
 CREATE TABLE users (
-    id            TEXT    PRIMARY KEY NOT NULL,
+    id            INTEGER PRIMARY KEY,
     username      TEXT    NOT NULL COLLATE NOCASE UNIQUE,
     password_hash TEXT    NOT NULL,
     is_admin      INTEGER NOT NULL DEFAULT 0 CHECK (is_admin IN (0, 1)),
@@ -8,8 +8,8 @@ CREATE TABLE users (
 ) STRICT;
 
 CREATE TABLE devices (
-    id           TEXT    PRIMARY KEY NOT NULL,
-    user_id      TEXT    NOT NULL REFERENCES users (id) ON DELETE CASCADE,
+    id           INTEGER PRIMARY KEY,
+    user_id      INTEGER NOT NULL REFERENCES users (id) ON DELETE CASCADE,
     name         TEXT    NOT NULL,
     token_hash   BLOB    NOT NULL UNIQUE CHECK (length(token_hash) = 32),
     created_at   INTEGER NOT NULL,
@@ -20,8 +20,8 @@ CREATE TABLE devices (
 CREATE INDEX devices_user_id_idx ON devices (user_id);
 
 CREATE TABLE admin_sessions (
-    id         TEXT    PRIMARY KEY NOT NULL,
-    user_id    TEXT    NOT NULL REFERENCES users (id) ON DELETE CASCADE,
+    id         INTEGER PRIMARY KEY,
+    user_id    INTEGER NOT NULL REFERENCES users (id) ON DELETE CASCADE,
     token_hash BLOB    NOT NULL UNIQUE CHECK (length(token_hash) = 32),
     created_at INTEGER NOT NULL,
     expires_at INTEGER NOT NULL
@@ -31,17 +31,17 @@ CREATE INDEX admin_sessions_user_id_idx ON admin_sessions (user_id);
 CREATE INDEX admin_sessions_expires_at_idx ON admin_sessions (expires_at);
 
 CREATE TABLE libraries (
-    id         TEXT    PRIMARY KEY NOT NULL,
+    id         INTEGER PRIMARY KEY,
     name       TEXT    NOT NULL COLLATE NOCASE UNIQUE,
     root_path  TEXT    NOT NULL UNIQUE,
     created_at INTEGER NOT NULL,
     updated_at INTEGER NOT NULL
 ) STRICT;
 
--- Explicit grants only, admins included, so private libraries stay private.
+-- Admins need explicit grants too.
 CREATE TABLE library_permissions (
-    user_id    TEXT    NOT NULL REFERENCES users (id) ON DELETE CASCADE,
-    library_id TEXT    NOT NULL REFERENCES libraries (id) ON DELETE CASCADE,
+    user_id    INTEGER NOT NULL REFERENCES users (id) ON DELETE CASCADE,
+    library_id INTEGER NOT NULL REFERENCES libraries (id) ON DELETE CASCADE,
     created_at INTEGER NOT NULL,
     PRIMARY KEY (user_id, library_id)
 ) STRICT, WITHOUT ROWID;
@@ -49,7 +49,7 @@ CREATE TABLE library_permissions (
 CREATE INDEX library_permissions_library_id_idx ON library_permissions (library_id);
 
 CREATE TABLE artists (
-    id             TEXT    PRIMARY KEY NOT NULL,
+    id             INTEGER PRIMARY KEY,
     name           TEXT    NOT NULL,
     sort_name      TEXT,
     musicbrainz_id TEXT    UNIQUE,
@@ -58,10 +58,20 @@ CREATE TABLE artists (
 ) STRICT;
 
 CREATE INDEX artists_name_idx ON artists (name COLLATE NOCASE);
+CREATE INDEX artists_sort_idx ON artists (COALESCE(sort_name, name) COLLATE NOCASE, id);
+
+-- Derived; rebuilt by each scan.
+CREATE TABLE library_artists (
+    library_id INTEGER NOT NULL REFERENCES libraries (id) ON DELETE CASCADE,
+    artist_id  INTEGER NOT NULL REFERENCES artists (id) ON DELETE CASCADE,
+    PRIMARY KEY (library_id, artist_id)
+) STRICT, WITHOUT ROWID;
+
+CREATE INDEX library_artists_artist_id_idx ON library_artists (artist_id);
 
 CREATE TABLE albums (
-    id                           TEXT    PRIMARY KEY NOT NULL,
-    library_id                   TEXT    NOT NULL REFERENCES libraries (id) ON DELETE CASCADE,
+    id                           INTEGER PRIMARY KEY,
+    library_id                   INTEGER NOT NULL REFERENCES libraries (id) ON DELETE CASCADE,
     title                        TEXT    NOT NULL,
     sort_title                   TEXT,
     release_date                 TEXT CHECK (
@@ -78,11 +88,12 @@ CREATE TABLE albums (
 ) STRICT;
 
 CREATE INDEX albums_library_id_idx ON albums (library_id);
+CREATE INDEX albums_sort_idx ON albums (COALESCE(sort_title, title) COLLATE NOCASE, id);
 CREATE INDEX albums_musicbrainz_release_id_idx ON albums (musicbrainz_release_id);
 
 CREATE TABLE album_artists (
-    album_id  TEXT    NOT NULL REFERENCES albums (id) ON DELETE CASCADE,
-    artist_id TEXT    NOT NULL REFERENCES artists (id) ON DELETE CASCADE,
+    album_id  INTEGER NOT NULL REFERENCES albums (id) ON DELETE CASCADE,
+    artist_id INTEGER NOT NULL REFERENCES artists (id) ON DELETE CASCADE,
     position  INTEGER NOT NULL,
     PRIMARY KEY (album_id, artist_id)
 ) STRICT, WITHOUT ROWID;
@@ -90,9 +101,9 @@ CREATE TABLE album_artists (
 CREATE INDEX album_artists_artist_id_idx ON album_artists (artist_id);
 
 CREATE TABLE tracks (
-    id                       TEXT    PRIMARY KEY NOT NULL,
-    library_id               TEXT    NOT NULL REFERENCES libraries (id) ON DELETE CASCADE,
-    album_id                 TEXT    REFERENCES albums (id) ON DELETE SET NULL,
+    id                       INTEGER PRIMARY KEY,
+    library_id               INTEGER NOT NULL REFERENCES libraries (id) ON DELETE CASCADE,
+    album_id                 INTEGER REFERENCES albums (id) ON DELETE SET NULL,
     relative_path            TEXT    NOT NULL,
     title                    TEXT    NOT NULL,
     sort_title               TEXT,
@@ -109,9 +120,8 @@ CREATE TABLE tracks (
     isrc                     TEXT,
     musicbrainz_recording_id TEXT,
     musicbrainz_track_id     TEXT,
-    -- Tag-derived id; a moved file with the same `pid` takes over the missing row's `id`.
     pid                      TEXT    NOT NULL,
-    -- Missing rows are kept, not deleted, so offline mounts and moves keep history.
+    -- Kept on removal, so offline mounts and moves keep history.
     missing_at               INTEGER,
     created_at               INTEGER NOT NULL,
     updated_at               INTEGER NOT NULL,
@@ -124,8 +134,8 @@ CREATE INDEX tracks_isrc_idx ON tracks (isrc);
 CREATE INDEX tracks_musicbrainz_recording_id_idx ON tracks (musicbrainz_recording_id);
 
 CREATE TABLE track_artists (
-    track_id  TEXT    NOT NULL REFERENCES tracks (id) ON DELETE CASCADE,
-    artist_id TEXT    NOT NULL REFERENCES artists (id) ON DELETE CASCADE,
+    track_id  INTEGER NOT NULL REFERENCES tracks (id) ON DELETE CASCADE,
+    artist_id INTEGER NOT NULL REFERENCES artists (id) ON DELETE CASCADE,
     position  INTEGER NOT NULL,
     PRIMARY KEY (track_id, artist_id)
 ) STRICT, WITHOUT ROWID;
@@ -138,23 +148,40 @@ CREATE TABLE genres (
 ) STRICT;
 
 CREATE TABLE track_genres (
-    track_id TEXT    NOT NULL REFERENCES tracks (id) ON DELETE CASCADE,
+    track_id INTEGER NOT NULL REFERENCES tracks (id) ON DELETE CASCADE,
     genre_id INTEGER NOT NULL REFERENCES genres (id) ON DELETE CASCADE,
     PRIMARY KEY (track_id, genre_id)
 ) STRICT, WITHOUT ROWID;
 
 CREATE INDEX track_genres_genre_id_idx ON track_genres (genre_id);
 
--- Client-generated ids make offline resync idempotent.
+-- rowid is the entity id.
+CREATE VIRTUAL TABLE artists_fts USING fts5 (
+    name,
+    tokenize = 'unicode61 remove_diacritics 2', prefix = '2 3'
+);
+
+CREATE VIRTUAL TABLE albums_fts USING fts5 (
+    title, artists,
+    tokenize = 'unicode61 remove_diacritics 2', prefix = '2 3'
+);
+
+CREATE VIRTUAL TABLE tracks_fts USING fts5 (
+    title, artists, album,
+    tokenize = 'unicode61 remove_diacritics 2', prefix = '2 3'
+);
+
 CREATE TABLE playback_events (
-    id          TEXT    PRIMARY KEY NOT NULL,
-    user_id     TEXT    NOT NULL REFERENCES users (id) ON DELETE CASCADE,
-    track_id    TEXT    REFERENCES tracks (id) ON DELETE SET NULL,
-    device_id   TEXT    REFERENCES devices (id) ON DELETE SET NULL,
+    id          INTEGER PRIMARY KEY,
+    client_id   BLOB    NOT NULL CHECK (length(client_id) = 16),
+    user_id     INTEGER NOT NULL REFERENCES users (id) ON DELETE CASCADE,
+    track_id    INTEGER REFERENCES tracks (id) ON DELETE SET NULL,
+    device_id   INTEGER REFERENCES devices (id) ON DELETE SET NULL,
     kind        TEXT    NOT NULL CHECK (kind IN ('play', 'skip')),
     started_at  INTEGER NOT NULL,
     listened_ms INTEGER NOT NULL CHECK (listened_ms >= 0),
-    created_at  INTEGER NOT NULL
+    created_at  INTEGER NOT NULL,
+    UNIQUE (user_id, client_id)
 ) STRICT;
 
 CREATE INDEX playback_events_user_id_started_at_idx ON playback_events (user_id, started_at);

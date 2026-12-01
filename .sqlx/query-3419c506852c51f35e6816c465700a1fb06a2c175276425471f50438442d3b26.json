@@ -1,12 +1,12 @@
 {
   "db_name": "SQLite",
-  "query": "SELECT id FROM artists WHERE musicbrainz_id = ?",
+  "query": "SELECT id AS \"id\" FROM artists WHERE musicbrainz_id = ?",
   "describe": {
     "columns": [
       {
         "name": "id",
         "ordinal": 0,
-        "type_info": "Text",
+        "type_info": "Integer",
         "origin": {
           "Table": {
             "table": "artists",
@@ -22,5 +22,5 @@
       false
     ]
   },
-  "hash": "aab04be623b1241951fba912ed31fbc9acab987608de7a1aadf2e3398236e11a"
+  "hash": "3419c506852c51f35e6816c465700a1fb06a2c175276425471f50438442d3b26"
 }

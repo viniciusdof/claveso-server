@@ -1,5 +1,10 @@
 use std::path::Path;
+use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use ferroid::generator::{AtomicSnowflakeGenerator, Poll};
+use ferroid::id::SnowflakeTwitterId;
+use ferroid::time::{DirectClock, TWITTER_EPOCH};
 
 use sqlx::migrate::Migrator;
 use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions, SqliteSynchronous};
@@ -8,11 +13,28 @@ use sqlx_otel::QueryAnnotateExt as _;
 
 use crate::error::DatabaseError;
 
+pub type Tx = sqlx_otel::Transaction<'static, Sqlite>;
+
 static MIGRATOR: Migrator = sqlx::migrate!();
 
-#[derive(Debug, Clone)]
+type IdGenerator = AtomicSnowflakeGenerator<SnowflakeTwitterId, DirectClock>;
+
+#[derive(Debug, thiserror::Error)]
+#[error("system clock moved back {0:?}; refusing to generate ids")]
+pub struct ClockMovedBack(Duration);
+
+#[derive(Clone)]
 pub struct Database {
     pool: sqlx_otel::Pool<Sqlite>,
+    ids: Arc<IdGenerator>,
+}
+
+impl std::fmt::Debug for Database {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Database")
+            .field("pool", &self.pool)
+            .finish_non_exhaustive()
+    }
 }
 
 impl Database {
@@ -54,7 +76,6 @@ impl Database {
             .map_err(DatabaseError::Connect)?
             .foreign_keys(true);
 
-        // Each `:memory:` connection is a separate database.
         let pool = SqlitePoolOptions::new()
             .max_connections(1)
             .min_connections(1)
@@ -73,7 +94,23 @@ impl Database {
             .with_pool_name("claveso")
             .with_database("claveso")
             .build();
-        Ok(Self { pool })
+        let ids = IdGenerator::new(0, DirectClock::with_epoch(TWITTER_EPOCH));
+        Ok(Self {
+            pool,
+            ids: Arc::new(ids),
+        })
+    }
+
+    pub fn new_id(&self) -> Result<i64, ClockMovedBack> {
+        loop {
+            match self.ids.poll_id() {
+                Poll::Ready { id } => return Ok(id.to_raw().cast_signed()),
+                Poll::Pending { yield_for } if yield_for <= Duration::from_millis(1) => {
+                    std::thread::yield_now();
+                }
+                Poll::Pending { yield_for } => return Err(ClockMovedBack(yield_for)),
+            }
+        }
     }
 
     #[must_use]
@@ -103,7 +140,6 @@ pub fn now_ms() -> i64 {
         })
 }
 
-/// Holds password hashes.
 #[cfg(unix)]
 fn create_private_dir(path: &Path) -> std::io::Result<()> {
     use std::os::unix::fs::DirBuilderExt as _;
@@ -147,7 +183,7 @@ mod tests {
 
     const NOW: i64 = 1_764_460_800_000;
 
-    async fn insert_user(db: &Database, id: &str, username: &str) -> Result<(), sqlx::Error> {
+    async fn insert_user(db: &Database, id: i64, username: &str) -> Result<(), sqlx::Error> {
         sqlx::query(
             "INSERT INTO users (id, username, password_hash, created_at, updated_at)
              VALUES (?, ?, 'hash', ?, ?)",
@@ -161,13 +197,13 @@ mod tests {
         .map(drop)
     }
 
-    async fn insert_library(db: &Database, id: &str, root: &str) {
+    async fn insert_library(db: &Database, id: i64, root: &str) {
         sqlx::query(
             "INSERT INTO libraries (id, name, root_path, created_at, updated_at)
              VALUES (?, ?, ?, ?, ?)",
         )
         .bind(id)
-        .bind(id)
+        .bind(id.to_string())
         .bind(root)
         .bind(NOW)
         .bind(NOW)
@@ -211,7 +247,6 @@ mod tests {
             assert_eq!(mode & 0o777, 0o700);
         }
 
-        // Reopening an already-migrated file is a no-op.
         Database::open(&path).await.unwrap().close().await;
     }
 
@@ -249,12 +284,12 @@ mod tests {
     #[tokio::test]
     async fn album_release_dates_keep_partial_iso_precision_only() {
         let db = Database::open_in_memory().await.unwrap();
-        insert_library(&db, "lib1", "/music").await;
+        insert_library(&db, 17, "/music").await;
 
-        let insert_album = |id: &'static str, release_date: &'static str| {
+        let insert_album = |id: i64, release_date: &'static str| {
             sqlx::query(
                 "INSERT INTO albums (id, library_id, title, release_date, created_at, updated_at)
-                 VALUES (?, 'lib1', 'Album', ?, ?, ?)",
+                 VALUES (?, 17, 'Album', ?, ?, ?)",
             )
             .bind(id)
             .bind(release_date)
@@ -263,14 +298,14 @@ mod tests {
             .execute(db.pool())
         };
 
-        for (id, date) in [("a1", "2024"), ("a2", "2024-05"), ("a3", "2024-05-03")] {
+        for (id, date) in [(49, "2024"), (50, "2024-05"), (51, "2024-05-03")] {
             insert_album(id, date).await.unwrap();
         }
         for (id, date) in [
-            ("b1", "24"),
-            ("b2", "2024/05/03"),
-            ("b3", "2024-5"),
-            ("b4", "2024-05-03T00:00"),
+            (65, "24"),
+            (66, "2024/05/03"),
+            (67, "2024-5"),
+            (68, "2024-05-03T00:00"),
         ] {
             assert!(
                 insert_album(id, date).await.is_err(),
@@ -282,19 +317,19 @@ mod tests {
     #[tokio::test]
     async fn usernames_are_unique_case_insensitively() {
         let db = Database::open_in_memory().await.unwrap();
-        insert_user(&db, "u1", "Alice").await.unwrap();
-        assert!(insert_user(&db, "u2", "alice").await.is_err());
+        insert_user(&db, 1, "Alice").await.unwrap();
+        assert!(insert_user(&db, 2, "alice").await.is_err());
     }
 
     #[tokio::test]
     async fn deleting_a_user_cascades_to_credentials_and_permissions() {
         let db = Database::open_in_memory().await.unwrap();
-        insert_user(&db, "u1", "alice").await.unwrap();
-        insert_library(&db, "lib1", "/music").await;
+        insert_user(&db, 1, "alice").await.unwrap();
+        insert_library(&db, 17, "/music").await;
 
         sqlx::query(
             "INSERT INTO devices (id, user_id, name, token_hash, created_at)
-             VALUES ('d1', 'u1', 'phone', zeroblob(32), ?)",
+             VALUES (33, 1, 'phone', zeroblob(32), ?)",
         )
         .bind(NOW)
         .execute(db.pool())
@@ -302,14 +337,14 @@ mod tests {
         .unwrap();
         sqlx::query(
             "INSERT INTO library_permissions (user_id, library_id, created_at)
-             VALUES ('u1', 'lib1', ?)",
+             VALUES (1, 17, ?)",
         )
         .bind(NOW)
         .execute(db.pool())
         .await
         .unwrap();
 
-        sqlx::query("DELETE FROM users WHERE id = 'u1'")
+        sqlx::query("DELETE FROM users WHERE id = 1")
             .execute(db.pool())
             .await
             .unwrap();
@@ -322,11 +357,11 @@ mod tests {
     #[tokio::test]
     async fn token_hashes_must_be_sha256_sized() {
         let db = Database::open_in_memory().await.unwrap();
-        insert_user(&db, "u1", "alice").await.unwrap();
+        insert_user(&db, 1, "alice").await.unwrap();
 
         let result = sqlx::query(
             "INSERT INTO devices (id, user_id, name, token_hash, created_at)
-             VALUES ('d1', 'u1', 'phone', zeroblob(16), ?)",
+             VALUES (33, 1, 'phone', zeroblob(16), ?)",
         )
         .bind(NOW)
         .execute(db.pool())
@@ -337,11 +372,11 @@ mod tests {
     #[tokio::test]
     async fn track_paths_are_unique_per_library_and_history_survives_track_removal() {
         let db = Database::open_in_memory().await.unwrap();
-        insert_user(&db, "u1", "alice").await.unwrap();
-        insert_library(&db, "lib1", "/music/a").await;
-        insert_library(&db, "lib2", "/music/b").await;
+        insert_user(&db, 1, "alice").await.unwrap();
+        insert_library(&db, 17, "/music/a").await;
+        insert_library(&db, 18, "/music/b").await;
 
-        let insert_track = |id: &'static str, library_id: &'static str| {
+        let insert_track = |id: i64, library_id: i64| {
             sqlx::query(
                 "INSERT INTO tracks (id, library_id, relative_path, title, duration_ms, format,
                                      file_size_bytes, file_modified_at, pid, created_at, updated_at)
@@ -354,13 +389,14 @@ mod tests {
             .bind(NOW)
             .execute(db.pool())
         };
-        insert_track("t1", "lib1").await.unwrap();
-        insert_track("t2", "lib2").await.unwrap();
-        assert!(insert_track("t3", "lib1").await.is_err());
+        insert_track(81, 17).await.unwrap();
+        insert_track(82, 18).await.unwrap();
+        assert!(insert_track(83, 17).await.is_err());
 
         sqlx::query(
-            "INSERT INTO playback_events (id, user_id, track_id, kind, started_at, listened_ms, created_at)
-             VALUES ('e1', 'u1', 't1', 'play', ?, 1000, ?)",
+            "INSERT INTO playback_events
+                 (id, client_id, user_id, track_id, kind, started_at, listened_ms, created_at)
+             VALUES (97, zeroblob(16), 1, 81, 'play', ?, 1000, ?)",
         )
         .bind(NOW)
         .bind(NOW)
@@ -368,14 +404,14 @@ mod tests {
         .await
         .unwrap();
 
-        sqlx::query("DELETE FROM libraries WHERE id = 'lib1'")
+        sqlx::query("DELETE FROM libraries WHERE id = 17")
             .execute(db.pool())
             .await
             .unwrap();
 
         assert_eq!(count(&db, "tracks").await, 1);
-        let track_id: Option<String> =
-            sqlx::query_scalar("SELECT track_id FROM playback_events WHERE id = 'e1'")
+        let track_id: Option<i64> =
+            sqlx::query_scalar("SELECT track_id FROM playback_events WHERE id = 97")
                 .fetch_one(db.pool())
                 .await
                 .unwrap();

@@ -1,0 +1,62 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT ar.id AS \"id!\", ar.name, ar.sort_name, ar.musicbrainz_id FROM artists ar\n               WHERE EXISTS (SELECT 1 FROM library_artists la\n                             JOIN library_permissions p ON p.library_id = la.library_id\n                             WHERE la.artist_id = ar.id AND p.user_id = ?1\n                               AND (?2 IS NULL OR la.library_id = ?2))\n               ORDER BY COALESCE(ar.sort_name, ar.name) COLLATE NOCASE, ar.id\n               LIMIT ?3 OFFSET ?4",
+  "describe": {
+    "columns": [
+      {
+        "name": "id!",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "artists",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "name": "name",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "artists",
+            "name": "name"
+          }
+        }
+      },
+      {
+        "name": "sort_name",
+        "ordinal": 2,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "artists",
+            "name": "sort_name"
+          }
+        }
+      },
+      {
+        "name": "musicbrainz_id",
+        "ordinal": 3,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "artists",
+            "name": "musicbrainz_id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 4
+    },
+    "nullable": [
+      false,
+      false,
+      true,
+      true
+    ]
+  },
+  "hash": "57f6ee76bc251e3acdf544db1a6d30c55d899e1ae27cf372779ba42b03256b35"
+}

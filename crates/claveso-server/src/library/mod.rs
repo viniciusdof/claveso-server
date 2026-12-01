@@ -1,10 +1,8 @@
 use std::path::{Path, PathBuf};
 
-use thiserror::Error;
-use uuid::Uuid;
-
 use crate::db::{Database, now_ms};
 use sqlx_otel::QueryAnnotateExt as _;
+use thiserror::Error;
 
 const MAX_NAME_CHARS: usize = 100;
 const MAX_LISTED_DIRS: usize = 500;
@@ -45,18 +43,21 @@ pub enum LibraryError {
 
     #[error("database error: {0}")]
     Database(#[from] sqlx::Error),
+
+    #[error(transparent)]
+    Clock(#[from] crate::db::ClockMovedBack),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Library {
-    pub id: String,
+    pub id: i64,
     pub name: String,
     pub root_path: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LibrarySummary {
-    pub id: String,
+    pub id: i64,
     pub name: String,
     pub root_path: String,
     pub user_count: i64,
@@ -84,7 +85,7 @@ impl LibraryService {
     #[tracing::instrument(skip(self))]
     pub async fn list(&self) -> Result<Vec<LibrarySummary>, LibraryError> {
         let rows = sqlx::query!(
-            r#"SELECT l.id, l.name, l.root_path, COUNT(p.user_id) AS "user_count!: i64"
+            r#"SELECT l.id AS "id", l.name, l.root_path, COUNT(p.user_id) AS "user_count!: i64"
                FROM libraries l
                LEFT JOIN library_permissions p ON p.library_id = l.id
                GROUP BY l.id
@@ -105,10 +106,10 @@ impl LibraryService {
     }
 
     #[tracing::instrument(skip(self), err(level = "info"))]
-    pub async fn get(&self, id: &str) -> Result<Library, LibraryError> {
+    pub async fn get(&self, id: i64) -> Result<Library, LibraryError> {
         sqlx::query_as!(
             Library,
-            "SELECT id, name, root_path FROM libraries WHERE id = ?",
+            r#"SELECT id AS "id", name, root_path FROM libraries WHERE id = ?"#,
             id
         )
         .with_operation("SELECT", "libraries")
@@ -119,7 +120,7 @@ impl LibraryService {
 
     /// Stores the canonical path, so symlinks and `..` cannot dodge the overlap check.
     #[tracing::instrument(skip(self), err(level = "info"))]
-    pub async fn create(&self, name: &str, path: &str) -> Result<String, LibraryError> {
+    pub async fn create(&self, name: &str, path: &str) -> Result<i64, LibraryError> {
         let name = name.trim();
         if name.is_empty() {
             return Err(LibraryError::EmptyName);
@@ -144,7 +145,7 @@ impl LibraryService {
             });
         }
 
-        let id = Uuid::now_v7().to_string();
+        let id = self.db.new_id()?;
         let now = now_ms();
         let result = sqlx::query!(
             "INSERT INTO libraries (id, name, root_path, created_at, updated_at)
@@ -171,7 +172,7 @@ impl LibraryService {
     }
 
     #[tracing::instrument(skip(self), err(level = "info"))]
-    pub async fn delete(&self, id: &str) -> Result<(), LibraryError> {
+    pub async fn delete(&self, id: i64) -> Result<(), LibraryError> {
         let deleted = sqlx::query!("DELETE FROM libraries WHERE id = ?", id)
             .with_operation("DELETE", "libraries")
             .execute(self.db.pool())
@@ -185,9 +186,9 @@ impl LibraryService {
     }
 
     #[tracing::instrument(skip(self))]
-    pub async fn granted_user_ids(&self, library_id: &str) -> Result<Vec<String>, LibraryError> {
+    pub async fn granted_user_ids(&self, library_id: i64) -> Result<Vec<i64>, LibraryError> {
         Ok(sqlx::query_scalar!(
-            "SELECT user_id FROM library_permissions WHERE library_id = ?",
+            r#"SELECT user_id AS "user_id!" FROM library_permissions WHERE library_id = ?"#,
             library_id
         )
         .with_operation("SELECT", "library_permissions")
@@ -195,13 +196,8 @@ impl LibraryService {
         .await?)
     }
 
-    /// Replaces the library's grants with exactly `user_ids`.
     #[tracing::instrument(skip(self), err(level = "info"))]
-    pub async fn set_access(
-        &self,
-        library_id: &str,
-        user_ids: &[String],
-    ) -> Result<(), LibraryError> {
+    pub async fn set_access(&self, library_id: i64, user_ids: &[i64]) -> Result<(), LibraryError> {
         let mut tx = self.db.pool().begin().await?;
         let exists = sqlx::query_scalar!(
             r#"SELECT EXISTS (SELECT 1 FROM libraries WHERE id = ?) AS "exists!: bool""#,
@@ -240,15 +236,15 @@ impl LibraryService {
     #[tracing::instrument(skip(self))]
     pub async fn accessible(
         &self,
-        user_id: &str,
+        user_id: i64,
     ) -> Result<Vec<claveso_protocol::Library>, LibraryError> {
         Ok(sqlx::query_as!(
             claveso_protocol::Library,
-            "SELECT l.id, l.name
+            r#"SELECT l.id AS "id", l.name
              FROM libraries l
              JOIN library_permissions p ON p.library_id = l.id
              WHERE p.user_id = ?
-             ORDER BY l.name",
+             ORDER BY l.name"#,
             user_id
         )
         .with_operation("SELECT", "libraries")
@@ -315,7 +311,6 @@ async fn canonical_dir(path: &str) -> Result<PathBuf, LibraryError> {
     Ok(root)
 }
 
-/// Name of the first library whose root contains, or lies inside, `root`.
 fn overlapping<'a>(
     root: &Path,
     mut existing: impl Iterator<Item = (&'a str, &'a str)>,
@@ -328,22 +323,10 @@ fn overlapping<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::testing::TempDir;
+    use crate::testing::{TempDir, user};
 
     async fn service() -> LibraryService {
         LibraryService::new(Database::open_in_memory().await.unwrap())
-    }
-
-    async fn user(service: &LibraryService, id: &str) {
-        sqlx::query(
-            "INSERT INTO users (id, username, password_hash, created_at, updated_at)
-             VALUES (?, ?, 'hash', 0, 0)",
-        )
-        .bind(id)
-        .bind(id)
-        .execute(service.db.pool())
-        .await
-        .unwrap();
     }
 
     #[test]
@@ -371,7 +354,7 @@ mod tests {
         let dotted = format!("{}/music/../music/", dir.path());
         let id = libraries.create(" Music ", &dotted).await.unwrap();
 
-        let library = libraries.get(&id).await.unwrap();
+        let library = libraries.get(id).await.unwrap();
         assert_eq!(library.name, "Music");
         assert_eq!(library.root_path, music);
     }
@@ -462,31 +445,22 @@ mod tests {
             .create("Books", &dir.child("books"))
             .await
             .unwrap();
-        user(&libraries, "alice").await;
-        user(&libraries, "bob").await;
+        let alice = user(&libraries.db, "alice").await;
+        let bob = user(&libraries.db, "bob").await;
 
-        libraries
-            .set_access(&music, &["alice".to_owned(), "bob".to_owned()])
-            .await
-            .unwrap();
-        libraries
-            .set_access(&books, &["alice".to_owned()])
-            .await
-            .unwrap();
-        libraries
-            .set_access(&music, &["alice".to_owned()])
-            .await
-            .unwrap();
+        libraries.set_access(music, &[alice, bob]).await.unwrap();
+        libraries.set_access(books, &[alice]).await.unwrap();
+        libraries.set_access(music, &[alice]).await.unwrap();
 
         let names = |libs: Vec<claveso_protocol::Library>| {
             libs.into_iter().map(|l| l.name).collect::<Vec<_>>()
         };
         assert_eq!(
-            names(libraries.accessible("alice").await.unwrap()),
+            names(libraries.accessible(alice).await.unwrap()),
             ["Books", "Music"]
         );
-        assert_eq!(libraries.accessible("bob").await.unwrap(), Vec::new());
-        assert_eq!(libraries.granted_user_ids(&music).await.unwrap(), ["alice"]);
+        assert_eq!(libraries.accessible(bob).await.unwrap(), Vec::new());
+        assert_eq!(libraries.granted_user_ids(music).await.unwrap(), [alice]);
 
         let counts: Vec<_> = libraries
             .list()
@@ -506,20 +480,17 @@ mod tests {
             .create("Music", &dir.child("music"))
             .await
             .unwrap();
-        user(&libraries, "alice").await;
-        libraries
-            .set_access(&music, &["alice".to_owned()])
-            .await
-            .unwrap();
+        let alice = user(&libraries.db, "alice").await;
+        libraries.set_access(music, &[alice]).await.unwrap();
 
-        libraries.delete(&music).await.unwrap();
-        assert_eq!(libraries.accessible("alice").await.unwrap(), Vec::new());
+        libraries.delete(music).await.unwrap();
+        assert_eq!(libraries.accessible(alice).await.unwrap(), Vec::new());
         assert!(matches!(
-            libraries.delete(&music).await,
+            libraries.delete(music).await,
             Err(LibraryError::NotFound)
         ));
         assert!(matches!(
-            libraries.set_access(&music, &[]).await,
+            libraries.set_access(music, &[]).await,
             Err(LibraryError::NotFound)
         ));
     }

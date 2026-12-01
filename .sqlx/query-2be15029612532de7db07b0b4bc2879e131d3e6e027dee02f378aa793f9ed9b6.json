@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT al.id AS \"id!\" FROM albums al\n               WHERE al.id IN (SELECT album_id FROM album_artists WHERE artist_id = ?1\n                               UNION\n                               SELECT t.album_id FROM track_artists ta\n                               JOIN tracks t ON t.id = ta.track_id\n                               WHERE ta.artist_id = ?1 AND t.missing_at IS NULL)\n               ORDER BY al.release_date DESC NULLS LAST, al.title COLLATE NOCASE",
+  "describe": {
+    "columns": [
+      {
+        "name": "id!",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "albums",
+            "name": "id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "2be15029612532de7db07b0b4bc2879e131d3e6e027dee02f378aa793f9ed9b6"
+}

@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT t.id AS \"id!\"\n               FROM tracks_fts JOIN tracks t ON t.id = tracks_fts.rowid\n               JOIN library_permissions p ON p.library_id = t.library_id AND p.user_id = ?2\n               WHERE tracks_fts MATCH ?1 AND t.missing_at IS NULL\n                 AND (?3 IS NULL OR t.library_id = ?3)\n               ORDER BY tracks_fts.rank LIMIT ?4",
+  "describe": {
+    "columns": [
+      {
+        "name": "id!",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "tracks",
+            "name": "id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 4
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "36a832fa1cf0099bec87374d5105fb65220302595b8122bba66e9b58f7ae010b"
+}

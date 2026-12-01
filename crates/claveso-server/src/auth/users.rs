@@ -4,7 +4,7 @@ use sqlx_otel::QueryAnnotateExt as _;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UserSummary {
-    pub id: String,
+    pub id: i64,
     pub username: String,
     pub is_admin: bool,
     pub active_devices: i64,
@@ -14,7 +14,7 @@ impl AuthService {
     #[tracing::instrument(skip(self))]
     pub async fn list_users(&self) -> Result<Vec<UserSummary>, AuthError> {
         let rows = sqlx::query!(
-            r#"SELECT u.id, u.username, u.is_admin AS "is_admin: bool",
+            r#"SELECT u.id AS "id", u.username, u.is_admin AS "is_admin: bool",
                       COUNT(d.id) AS "active_devices!: i64"
                FROM users u
                LEFT JOIN devices d ON d.user_id = u.id AND d.revoked_at IS NULL
@@ -36,7 +36,7 @@ impl AuthService {
     }
 
     #[tracing::instrument(skip(self), err(level = "info"))]
-    pub async fn delete_user(&self, actor_id: &str, user_id: &str) -> Result<(), AuthError> {
+    pub async fn delete_user(&self, actor_id: i64, user_id: i64) -> Result<(), AuthError> {
         if actor_id == user_id {
             return Err(AuthError::CannotChangeSelf);
         }
@@ -60,8 +60,8 @@ impl AuthService {
     #[tracing::instrument(skip(self), err(level = "info"))]
     pub async fn set_admin(
         &self,
-        actor_id: &str,
-        user_id: &str,
+        actor_id: i64,
+        user_id: i64,
         is_admin: bool,
     ) -> Result<(), AuthError> {
         if actor_id == user_id {
@@ -87,7 +87,7 @@ impl AuthService {
         Ok(())
     }
 
-    async fn unchanged_reason(&self, user_id: &str) -> Result<AuthError, AuthError> {
+    async fn unchanged_reason(&self, user_id: i64) -> Result<AuthError, AuthError> {
         let exists = sqlx::query_scalar!(
             r#"SELECT EXISTS (SELECT 1 FROM users WHERE id = ?) AS "exists!: bool""#,
             user_id,
@@ -123,7 +123,7 @@ mod tests {
         auth.create_user("alice", "password", true).await.unwrap();
         auth.login("bob", "password", "phone").await.unwrap();
         let (_, laptop) = auth.login("bob", "password", "laptop").await.unwrap();
-        auth.revoke_device(&laptop.user_id, &laptop.device_id)
+        auth.revoke_device(laptop.user_id, laptop.device_id)
             .await
             .unwrap();
 
@@ -142,8 +142,8 @@ mod tests {
         auth.create_user("other", "password", true).await.unwrap();
 
         for result in [
-            auth.delete_user(&root, &root).await,
-            auth.set_admin(&root, &root, false).await,
+            auth.delete_user(root, root).await,
+            auth.set_admin(root, root, false).await,
         ] {
             assert!(
                 matches!(result, Err(AuthError::CannotChangeSelf)),
@@ -160,11 +160,11 @@ mod tests {
         let actor = auth.create_user("actor", "password", false).await.unwrap();
 
         assert!(matches!(
-            auth.set_admin(&actor, &root, false).await,
+            auth.set_admin(actor, root, false).await,
             Err(AuthError::LastAdmin)
         ));
         assert!(matches!(
-            auth.delete_user(&actor, &root).await,
+            auth.delete_user(actor, root).await,
             Err(AuthError::LastAdmin)
         ));
         assert_eq!(auth.list_users().await.unwrap().len(), 2);
@@ -176,19 +176,19 @@ mod tests {
         let root = auth.create_user("root", "password", true).await.unwrap();
         let bob = auth.create_user("bob", "password", false).await.unwrap();
 
-        auth.set_admin(&root, &bob, true).await.unwrap();
-        auth.set_admin(&root, &bob, false).await.unwrap();
+        auth.set_admin(root, bob, true).await.unwrap();
+        auth.set_admin(root, bob, false).await.unwrap();
         auth.login("bob", "password", "phone").await.unwrap();
-        auth.delete_user(&root, &bob).await.unwrap();
+        auth.delete_user(root, bob).await.unwrap();
 
         let users = auth.list_users().await.unwrap();
         assert_eq!(users.len(), 1);
         assert!(matches!(
-            auth.delete_user(&root, &bob).await,
+            auth.delete_user(root, bob).await,
             Err(AuthError::UserNotFound)
         ));
         assert!(matches!(
-            auth.set_admin(&root, &bob, true).await,
+            auth.set_admin(root, bob, true).await,
             Err(AuthError::UserNotFound)
         ));
     }

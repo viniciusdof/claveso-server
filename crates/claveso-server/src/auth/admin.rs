@@ -1,7 +1,5 @@
 use std::time::Duration;
 
-use uuid::Uuid;
-
 use super::{AuthError, AuthService, token};
 use crate::db::now_ms;
 use sqlx_otel::QueryAnnotateExt as _;
@@ -20,7 +18,7 @@ impl AdminSessionLimits {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AdminUser {
-    pub user_id: String,
+    pub user_id: i64,
     pub username: String,
 }
 
@@ -57,7 +55,7 @@ impl AuthService {
         }
         let (username, password_hash) = self.prepare_user(username, password).await?;
 
-        let id = Uuid::now_v7().to_string();
+        let id = self.db.new_id()?;
         let now = now_ms();
         let inserted = sqlx::query!(
             "INSERT INTO users (id, username, password_hash, is_admin, created_at, updated_at)
@@ -113,7 +111,7 @@ impl AuthService {
         let token = token::generate()?;
         let token_hash = token::digest(&token);
         let token_hash = token_hash.as_slice();
-        let id = Uuid::now_v7().to_string();
+        let id = self.db.new_id()?;
         let limits = self.admin_sessions;
         let expires_at = now.saturating_add(AdminSessionLimits::ms(limits.idle.min(limits.max)));
         sqlx::query!(
@@ -157,7 +155,7 @@ impl AuthService {
         .fetch_optional(self.db.pool())
         .await?
         .ok_or(AuthError::InvalidToken)?;
-        tracing::Span::current().record("user_id", row.user_id.as_str());
+        tracing::Span::current().record("user_id", tracing::field::display(row.user_id));
 
         let renewed_until = now.saturating_add(idle_ms);
         sqlx::query!(
@@ -223,7 +221,6 @@ mod tests {
         let idle_ms = AdminSessionLimits::ms(limits.idle);
         let max_ms = AdminSessionLimits::ms(limits.max);
 
-        // Nearly idle-expired, then used: pushed a full idle period out again.
         let soon = now_ms() + 1_000;
         sqlx::query("UPDATE admin_sessions SET expires_at = ?")
             .bind(soon)
@@ -233,7 +230,6 @@ mod tests {
         auth.authenticate_admin_session(&token).await.unwrap();
         assert!(expires_at(&auth).await >= soon - 1_000 + idle_ms);
 
-        // Close to the absolute limit: renewal stops at the limit.
         let created_at = now_ms() - max_ms + 60_000;
         sqlx::query("UPDATE admin_sessions SET created_at = ?")
             .bind(created_at)
@@ -243,7 +239,6 @@ mod tests {
         auth.authenticate_admin_session(&token).await.unwrap();
         assert_eq!(expires_at(&auth).await, created_at + max_ms);
 
-        // Past the absolute limit: rejected even with idle time left.
         sqlx::query("UPDATE admin_sessions SET created_at = ?, expires_at = ?")
             .bind(now_ms() - max_ms)
             .bind(now_ms() + idle_ms)

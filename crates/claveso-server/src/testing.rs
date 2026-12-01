@@ -1,6 +1,12 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
-/// A fresh, canonical folder under the system temp dir, removed on drop (even if a test panics).
+use lofty::config::WriteOptions;
+use lofty::prelude::*;
+use lofty::tag::{ItemValue, Tag, TagItem};
+
+use crate::db::Database;
+
+/// Removed on drop, even if a test panics.
 pub struct TempDir(PathBuf);
 
 impl TempDir {
@@ -18,7 +24,6 @@ impl TempDir {
         self.0.join(relative)
     }
 
-    /// Creates the subfolder (and its parents) and returns its path.
     pub fn child(&self, relative: &str) -> String {
         let path = self.join(relative);
         std::fs::create_dir_all(&path).unwrap();
@@ -36,4 +41,37 @@ pub fn fixture(name: &str) -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("testdata")
         .join(name)
+}
+
+pub fn put(root: &Path, relative: &str, source: &str, items: &[(ItemKey, &str)]) {
+    let path = root.join(relative);
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::copy(fixture(source), &path).unwrap();
+    if !items.is_empty() {
+        retag(&path, items);
+    }
+}
+
+pub fn retag(path: &Path, items: &[(ItemKey, &str)]) {
+    let mut file = lofty::read_from_path(path).unwrap();
+    let mut tag = Tag::new(file.primary_tag_type());
+    for (key, value) in items {
+        tag.push(TagItem::new(*key, ItemValue::Text((*value).to_owned())));
+    }
+    file.insert_tag(tag);
+    file.save_to_path(path, WriteOptions::default()).unwrap();
+}
+
+pub async fn user(db: &Database, username: &str) -> i64 {
+    let id = db.new_id().unwrap();
+    sqlx::query(
+        "INSERT INTO users (id, username, password_hash, created_at, updated_at)
+         VALUES (?, ?, 'hash', 0, 0)",
+    )
+    .bind(id)
+    .bind(username)
+    .execute(db.pool())
+    .await
+    .unwrap();
+    id
 }

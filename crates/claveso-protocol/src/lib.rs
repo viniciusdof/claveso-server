@@ -2,14 +2,20 @@
 #![deny(missing_docs)]
 
 pub mod auth;
+pub mod catalog;
 pub mod error;
+pub mod id;
 pub mod info;
 pub mod library;
 
 use serde::{Deserialize, Serialize};
 
 pub use auth::{CurrentUser, LoginRequest, LoginResponse};
+pub use catalog::{
+    Album, AlbumDetail, AlbumRef, Artist, ArtistDetail, ArtistRef, Page, SearchResults, Track,
+};
 pub use error::{ApiError, ApiErrorResponse, FieldError};
+pub use id::Id;
 pub use info::{HealthResponse, HealthStatus, ServerFeatures, ServerInfo, TranscodeProfile};
 pub use library::Library;
 

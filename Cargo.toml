@@ -17,6 +17,11 @@ askama = { version = "0.16.1", default-features = false, features = [
 ] }
 axum = "0.8.9"
 getrandom = "0.4.3"
+ferroid = { version = "3.1.1", default-features = false, features = [
+    "atomic",
+    "snowflake",
+    "std",
+] }
 governor = { version = "0.10.4", default-features = false, features = ["std"] }
 http-body-util = "0.1.5"
 ipnet = "2.12.3"
@@ -33,6 +38,7 @@ serde_json = "1.0.154"
 sha2 = "0.11.3"
 sqlx-otel = { version = "0.6.0", features = ["runtime-tokio", "sqlite"] }
 sqlx = { version = "0.9.1", default-features = false, features = [
+    "json",
     "macros",
     "migrate",
     "runtime-tokio",
@@ -62,7 +68,7 @@ tracing-subscriber = { version = "0.3.23", features = [
     "fmt",
     "json",
 ] }
-uuid = { version = "1.29.3", features = ["v4", "v7"] }
+uuid = { version = "1.29.3", features = ["v4"] }
 utoipa = { version = "6.0.0", features = ["axum_extras"] }
 utoipa-axum = "0.3.0"
 utoipa-scalar = { version = "0.4.0", features = ["axum"] }

@@ -1,12 +1,12 @@
 {
   "db_name": "SQLite",
-  "query": "SELECT id, relative_path, file_size_bytes, file_modified_at, pid,\n                  missing_at IS NOT NULL AS \"missing!: bool\"\n           FROM tracks WHERE library_id = ?",
+  "query": "SELECT id AS \"id\", relative_path, file_size_bytes, file_modified_at, pid,\n                  missing_at IS NOT NULL AS \"missing!: bool\"\n           FROM tracks WHERE library_id = ?",
   "describe": {
     "columns": [
       {
         "name": "id",
         "ordinal": 0,
-        "type_info": "Text",
+        "type_info": "Integer",
         "origin": {
           "Table": {
             "table": "tracks",
@@ -77,5 +77,5 @@
       false
     ]
   },
-  "hash": "93a5e046ce94b99ff905a9875808bb591449587f3fef31080ed8985c657dae0b"
+  "hash": "df33cedda29bd047885c9def285c921a6b2d94a9e606db3ecee8ce855aa23f9a"
 }

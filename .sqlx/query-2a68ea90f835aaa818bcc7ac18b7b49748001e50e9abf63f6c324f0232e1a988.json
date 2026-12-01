@@ -1,0 +1,220 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT t.id AS \"id!\", t.library_id AS \"library_id!\", t.title AS \"title!\",\n                      t.album_id AS \"album_id\", al.title AS \"album_title?\",\n                      t.track_number, t.disc_number, t.duration_ms AS \"duration_ms!\",\n                      t.format AS \"format!\", t.bitrate_kbps, t.sample_rate_hz, t.bit_depth,\n                      t.channels, t.isrc, t.musicbrainz_recording_id, t.musicbrainz_track_id,\n                      (SELECT json_group_array(json_object('id', CAST(ar.id AS TEXT), 'name', ar.name)\n                                               ORDER BY ta.position)\n                       FROM track_artists ta JOIN artists ar ON ar.id = ta.artist_id\n                       WHERE ta.track_id = t.id) AS \"artists!: Json<Vec<ArtistRef>>\",\n                      (SELECT json_group_array(g.name ORDER BY g.name)\n                       FROM track_genres tg JOIN genres g ON g.id = tg.genre_id\n                       WHERE tg.track_id = t.id) AS \"genres!: Json<Vec<String>>\"\n               FROM json_each(?1) ids\n               JOIN tracks t ON t.id = ids.value\n               JOIN library_permissions p ON p.library_id = t.library_id AND p.user_id = ?2\n               LEFT JOIN albums al ON al.id = t.album_id\n               WHERE t.missing_at IS NULL\n               ORDER BY ids.key",
+  "describe": {
+    "columns": [
+      {
+        "name": "id!",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "tracks",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "name": "library_id!",
+        "ordinal": 1,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "tracks",
+            "name": "library_id"
+          }
+        }
+      },
+      {
+        "name": "title!",
+        "ordinal": 2,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "tracks",
+            "name": "title"
+          }
+        }
+      },
+      {
+        "name": "album_id",
+        "ordinal": 3,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "tracks",
+            "name": "album_id"
+          }
+        }
+      },
+      {
+        "name": "album_title?",
+        "ordinal": 4,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "albums",
+            "name": "title"
+          }
+        }
+      },
+      {
+        "name": "track_number",
+        "ordinal": 5,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "tracks",
+            "name": "track_number"
+          }
+        }
+      },
+      {
+        "name": "disc_number",
+        "ordinal": 6,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "tracks",
+            "name": "disc_number"
+          }
+        }
+      },
+      {
+        "name": "duration_ms!",
+        "ordinal": 7,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "tracks",
+            "name": "duration_ms"
+          }
+        }
+      },
+      {
+        "name": "format!",
+        "ordinal": 8,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "tracks",
+            "name": "format"
+          }
+        }
+      },
+      {
+        "name": "bitrate_kbps",
+        "ordinal": 9,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "tracks",
+            "name": "bitrate_kbps"
+          }
+        }
+      },
+      {
+        "name": "sample_rate_hz",
+        "ordinal": 10,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "tracks",
+            "name": "sample_rate_hz"
+          }
+        }
+      },
+      {
+        "name": "bit_depth",
+        "ordinal": 11,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "tracks",
+            "name": "bit_depth"
+          }
+        }
+      },
+      {
+        "name": "channels",
+        "ordinal": 12,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "tracks",
+            "name": "channels"
+          }
+        }
+      },
+      {
+        "name": "isrc",
+        "ordinal": 13,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "tracks",
+            "name": "isrc"
+          }
+        }
+      },
+      {
+        "name": "musicbrainz_recording_id",
+        "ordinal": 14,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "tracks",
+            "name": "musicbrainz_recording_id"
+          }
+        }
+      },
+      {
+        "name": "musicbrainz_track_id",
+        "ordinal": 15,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "tracks",
+            "name": "musicbrainz_track_id"
+          }
+        }
+      },
+      {
+        "name": "artists!: Json<Vec<ArtistRef>>",
+        "ordinal": 16,
+        "type_info": "Null",
+        "origin": "Expression"
+      },
+      {
+        "name": "genres!: Json<Vec<String>>",
+        "ordinal": 17,
+        "type_info": "Text",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      true,
+      true,
+      true,
+      true,
+      false,
+      false,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true
+    ]
+  },
+  "hash": "2a68ea90f835aaa818bcc7ac18b7b49748001e50e9abf63f6c324f0232e1a988"
+}

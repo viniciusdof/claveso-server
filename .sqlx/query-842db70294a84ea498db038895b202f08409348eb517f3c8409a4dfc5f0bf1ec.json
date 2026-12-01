@@ -1,26 +1,26 @@
 {
   "db_name": "SQLite",
-  "query": "SELECT id FROM albums WHERE library_id = ? AND musicbrainz_release_id = ?",
+  "query": "SELECT id AS \"id\" FROM artists WHERE name = ? COLLATE NOCASE ORDER BY created_at LIMIT 1",
   "describe": {
     "columns": [
       {
         "name": "id",
         "ordinal": 0,
-        "type_info": "Text",
+        "type_info": "Integer",
         "origin": {
           "Table": {
-            "table": "albums",
+            "table": "artists",
             "name": "id"
           }
         }
       }
     ],
     "parameters": {
-      "Right": 2
+      "Right": 1
     },
     "nullable": [
       false
     ]
   },
-  "hash": "799ef75e554caaf073be409b32e57a5d25804f53c58638d73ac0a6088606f19f"
+  "hash": "842db70294a84ea498db038895b202f08409348eb517f3c8409a4dfc5f0bf1ec"
 }

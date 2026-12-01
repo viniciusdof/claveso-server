@@ -25,7 +25,7 @@ impl From<LibraryError> for HttpError {
                 Self::new(StatusCode::CONFLICT, "conflict", err.to_string())
             }
             LibraryError::NotFound => Self::not_found(err.to_string()),
-            LibraryError::Database(_) => Self::internal(&err),
+            LibraryError::Database(_) | LibraryError::Clock(_) => Self::internal(&err),
         }
     }
 }
@@ -47,7 +47,7 @@ pub async fn list(
     user: AuthUser,
 ) -> Result<Json<ApiResponse<Vec<Library>>>, HttpError> {
     Ok(Json(ApiResponse::new(
-        state.libraries().accessible(&user.user_id).await?,
+        state.libraries().accessible(user.user_id).await?,
     )))
 }
 
@@ -83,7 +83,7 @@ mod tests {
             .create("Books", &dir.child("books"))
             .await
             .unwrap();
-        libraries.set_access(&music_id, &[alice]).await.unwrap();
+        libraries.set_access(music_id, &[alice]).await.unwrap();
         let (token, _) = state
             .auth()
             .login("alice", "password", "phone")

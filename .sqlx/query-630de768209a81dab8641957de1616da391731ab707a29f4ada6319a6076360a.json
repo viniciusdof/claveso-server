@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT al.id AS \"id!\" FROM albums al\n               WHERE al.missing_at IS NULL AND (?2 IS NULL OR al.library_id = ?2)\n                 AND EXISTS (SELECT 1 FROM library_permissions p\n                             WHERE p.library_id = al.library_id AND p.user_id = ?1)\n               ORDER BY COALESCE(al.sort_title, al.title) COLLATE NOCASE, al.id\n               LIMIT ?3 OFFSET ?4",
+  "describe": {
+    "columns": [
+      {
+        "name": "id!",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "albums",
+            "name": "id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 4
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "630de768209a81dab8641957de1616da391731ab707a29f4ada6319a6076360a"
+}

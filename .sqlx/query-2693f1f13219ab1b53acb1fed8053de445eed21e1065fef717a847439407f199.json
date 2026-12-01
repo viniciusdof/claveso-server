@@ -1,12 +1,12 @@
 {
   "db_name": "SQLite",
-  "query": "SELECT user_id FROM library_permissions WHERE library_id = ?",
+  "query": "SELECT user_id AS \"user_id!\" FROM library_permissions WHERE library_id = ?",
   "describe": {
     "columns": [
       {
-        "name": "user_id",
+        "name": "user_id!",
         "ordinal": 0,
-        "type_info": "Text",
+        "type_info": "Integer",
         "origin": {
           "Table": {
             "table": "library_permissions",
@@ -19,8 +19,8 @@
       "Right": 1
     },
     "nullable": [
-      false
+      null
     ]
   },
-  "hash": "6cd52ed33fb0b0135c8dca7e3a68778b551992b8b70aa099eeb87ccee6d096fb"
+  "hash": "2693f1f13219ab1b53acb1fed8053de445eed21e1065fef717a847439407f199"
 }

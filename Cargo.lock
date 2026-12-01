@@ -352,6 +352,7 @@ dependencies = [
  "askama",
  "axum",
  "claveso-protocol",
+ "ferroid",
  "getrandom 0.4.3",
  "governor",
  "http-body-util",
@@ -596,6 +597,19 @@ checksum = "5a23add41df1562121a9393cb065eab5146a1242410f23a644851e90cfd669d2"
 dependencies = [
  "parking",
  "pin-project-lite",
+]
+
+[[package]]
+name = "ferroid"
+version = "3.1.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b597ae9512a7f3f2090ee1093de133ae1e4fd3c91911d6d18572a89eb4e8034b"
+dependencies = [
+ "crossbeam-utils",
+ "portable-atomic",
+ "serde",
+ "tracing",
+ "web-time",
 ]
 
 [[package]]
@@ -2256,6 +2270,8 @@ dependencies = [
  "serde_json",
  "sha2",
  "sqlx-core",
+ "sqlx-mysql",
+ "sqlx-postgres",
  "sqlx-sqlite",
  "syn 2.0.119",
  "thiserror",

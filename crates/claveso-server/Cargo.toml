@@ -10,6 +10,7 @@ askama.workspace = true
 axum.workspace = true
 claveso-protocol = { workspace = true, features = ["openapi"] }
 getrandom.workspace = true
+ferroid.workspace = true
 governor.workspace = true
 ipnet.workspace = true
 lofty.workspace = true

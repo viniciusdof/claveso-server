@@ -1,0 +1,21 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT COUNT(*) AS \"n!: i64\" FROM artists ar\n               WHERE EXISTS (SELECT 1 FROM library_artists la\n                             JOIN library_permissions p ON p.library_id = la.library_id\n                             WHERE la.artist_id = ar.id AND p.user_id = ?1\n                               AND (?2 IS NULL OR la.library_id = ?2))",
+  "describe": {
+    "columns": [
+      {
+        "name": "n!: i64",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "4bd96f6538469c83410db2c49639cf670a69fb267ce32033f8f5c311f0cd4814"
+}

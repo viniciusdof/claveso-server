@@ -65,7 +65,6 @@ pub struct ServerConfig {
     pub port: u16,
     /// Allowed CORS origins (`["*"]` for any).
     pub cors_allowed_origins: Vec<String>,
-    /// Proxies (IPs or CIDRs) whose `X-Forwarded-For` is trusted.
     #[serde(deserialize_with = "deserialize_proxies")]
     pub trusted_proxies: Vec<IpNet>,
 }
@@ -100,7 +99,6 @@ pub enum LogFormat {
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(default)]
 pub struct LoggingConfig {
-    /// `EnvFilter` directive string.
     pub filter: String,
 
     pub format: LogFormat,
@@ -118,7 +116,6 @@ impl Default for LoggingConfig {
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(default)]
 pub struct OpenApiConfig {
-    /// Serve `/api/openapi.json` and `/api/docs`.
     pub enabled: bool,
 }
 
@@ -307,7 +304,6 @@ fn apply_env_overrides(
     Ok(())
 }
 
-/// CIDR or bare address.
 fn parse_proxy(value: &str) -> Result<IpNet, String> {
     value
         .parse::<IpNet>()

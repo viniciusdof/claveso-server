@@ -45,8 +45,6 @@ impl Drop for TelemetryGuard {
     }
 }
 
-/// Exports over OTLP only when `OTEL_EXPORTER_OTLP_ENDPOINT` is set and
-/// `OTEL_SDK_DISABLED` is not `true`; otherwise nothing leaves the process.
 pub fn init(config: &LoggingConfig) -> Result<TelemetryGuard, TelemetryError> {
     let env_filter = EnvFilter::try_new(&config.filter)
         .map_err(|err| TelemetryError::InvalidFilter(err.to_string()))?;
@@ -75,7 +73,6 @@ pub fn init(config: &LoggingConfig) -> Result<TelemetryGuard, TelemetryError> {
     Ok(TelemetryGuard { providers })
 }
 
-/// Makes `span` a child of the caller's W3C `traceparent`, if any.
 pub fn continue_trace(span: &Span, headers: &HeaderMap) {
     let parent = opentelemetry::global::get_text_map_propagator(|propagator| {
         propagator.extract(&HeaderExtractor(headers))
@@ -83,7 +80,6 @@ pub fn continue_trace(span: &Span, headers: &HeaderMap) {
     let _ = span.set_parent(parent);
 }
 
-/// Lets log lines be matched to their trace.
 #[must_use]
 pub fn trace_id(span: &Span) -> Option<String> {
     let context = span.context();

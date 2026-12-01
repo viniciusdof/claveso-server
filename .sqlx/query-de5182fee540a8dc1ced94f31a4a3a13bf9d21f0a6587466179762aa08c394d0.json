@@ -1,12 +1,12 @@
 {
   "db_name": "SQLite",
-  "query": "SELECT id, name, root_path FROM libraries WHERE id = ?",
+  "query": "SELECT l.id AS \"id\", l.name\n             FROM libraries l\n             JOIN library_permissions p ON p.library_id = l.id\n             WHERE p.user_id = ?\n             ORDER BY l.name",
   "describe": {
     "columns": [
       {
         "name": "id",
         "ordinal": 0,
-        "type_info": "Text",
+        "type_info": "Integer",
         "origin": {
           "Table": {
             "table": "libraries",
@@ -24,17 +24,6 @@
             "name": "name"
           }
         }
-      },
-      {
-        "name": "root_path",
-        "ordinal": 2,
-        "type_info": "Text",
-        "origin": {
-          "Table": {
-            "table": "libraries",
-            "name": "root_path"
-          }
-        }
       }
     ],
     "parameters": {
@@ -42,9 +31,8 @@
     },
     "nullable": [
       false,
-      false,
       false
     ]
   },
-  "hash": "cd0ab579d43122a86514c1c55b9409c961b88f46c6f4de1513f900443638768d"
+  "hash": "de5182fee540a8dc1ced94f31a4a3a13bf9d21f0a6587466179762aa08c394d0"
 }

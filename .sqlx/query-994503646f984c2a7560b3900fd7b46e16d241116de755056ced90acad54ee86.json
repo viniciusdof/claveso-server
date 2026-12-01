@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT al.id AS \"id!\"\n               FROM albums_fts JOIN albums al ON al.id = albums_fts.rowid\n               JOIN library_permissions p ON p.library_id = al.library_id AND p.user_id = ?2\n               WHERE albums_fts MATCH ?1 AND al.missing_at IS NULL\n                 AND (?3 IS NULL OR al.library_id = ?3)\n               ORDER BY albums_fts.rank LIMIT ?4",
+  "describe": {
+    "columns": [
+      {
+        "name": "id!",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "albums",
+            "name": "id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 4
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "994503646f984c2a7560b3900fd7b46e16d241116de755056ced90acad54ee86"
+}
