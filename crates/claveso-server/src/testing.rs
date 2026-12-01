@@ -52,6 +52,32 @@ pub fn put(root: &Path, relative: &str, source: &str, items: &[(ItemKey, &str)])
     }
 }
 
+pub fn jpeg(width: u32, height: u32) -> Vec<u8> {
+    let mut out = std::io::Cursor::new(Vec::new());
+    image::RgbImage::new(width, height)
+        .write_to(&mut out, image::ImageFormat::Jpeg)
+        .unwrap();
+    out.into_inner()
+}
+
+pub fn embed_cover(path: &Path, bytes: Vec<u8>) {
+    use lofty::picture::{MimeType, Picture, PictureType};
+
+    let mut file = lofty::read_from_path(path).unwrap();
+    let mut tag = file
+        .primary_tag()
+        .cloned()
+        .unwrap_or_else(|| Tag::new(file.primary_tag_type()));
+    tag.push_picture(
+        Picture::unchecked(bytes)
+            .pic_type(PictureType::CoverFront)
+            .mime_type(MimeType::Jpeg)
+            .build(),
+    );
+    file.insert_tag(tag);
+    file.save_to_path(path, WriteOptions::default()).unwrap();
+}
+
 pub fn retag(path: &Path, items: &[(ItemKey, &str)]) {
     let mut file = lofty::read_from_path(path).unwrap();
     let mut tag = Tag::new(file.primary_tag_type());

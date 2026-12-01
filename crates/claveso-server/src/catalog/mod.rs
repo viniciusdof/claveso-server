@@ -1,9 +1,11 @@
+mod artwork;
 mod browse;
 pub(crate) mod scan;
 mod scanner;
 mod search;
 mod tags;
 
+pub use artwork::{ArtworkError, ArtworkService, CoverSource, Image};
 pub use browse::PageRequest;
 pub use scan::{ScanError, ScanReport};
 pub use scanner::{ScanStatus, Scanner};

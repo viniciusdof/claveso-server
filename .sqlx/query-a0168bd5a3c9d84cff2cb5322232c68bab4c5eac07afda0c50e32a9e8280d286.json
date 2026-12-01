@@ -1,6 +1,6 @@
 {
   "db_name": "SQLite",
-  "query": "SELECT al.id AS \"id!\", al.library_id AS \"library_id!\", al.title AS \"title!\",\n                      al.sort_title, al.release_date,\n                      al.is_compilation AS \"is_compilation!: bool\",\n                      al.musicbrainz_release_id, al.musicbrainz_release_group_id,\n                      (SELECT json_group_array(json_object('id', CAST(ar.id AS TEXT), 'name', ar.name)\n                                               ORDER BY aa.position)\n                       FROM album_artists aa JOIN artists ar ON ar.id = aa.artist_id\n                       WHERE aa.album_id = al.id) AS \"artists!: Json<Vec<ArtistRef>>\",\n                      (SELECT COUNT(*) FROM tracks t\n                       WHERE t.album_id = al.id AND t.missing_at IS NULL) AS \"track_count!: i64\",\n                      (SELECT COALESCE(SUM(t.duration_ms), 0) FROM tracks t\n                       WHERE t.album_id = al.id AND t.missing_at IS NULL) AS \"duration_ms!: i64\"\n               FROM json_each(?1) ids\n               JOIN albums al ON al.id = ids.value\n               JOIN library_permissions p ON p.library_id = al.library_id AND p.user_id = ?2\n               WHERE al.missing_at IS NULL\n               ORDER BY ids.key",
+  "query": "SELECT al.id AS \"id!\", al.library_id AS \"library_id!\", al.title AS \"title!\",\n                      al.sort_title, al.release_date,\n                      al.is_compilation AS \"is_compilation!: bool\",\n                      al.cover_path IS NOT NULL AS \"has_cover!: bool\",\n                      al.musicbrainz_release_id, al.musicbrainz_release_group_id,\n                      (SELECT json_group_array(json_object('id', CAST(ar.id AS TEXT), 'name', ar.name)\n                                               ORDER BY aa.position)\n                       FROM album_artists aa JOIN artists ar ON ar.id = aa.artist_id\n                       WHERE aa.album_id = al.id) AS \"artists!: Json<Vec<ArtistRef>>\",\n                      (SELECT COUNT(*) FROM tracks t\n                       WHERE t.album_id = al.id AND t.missing_at IS NULL) AS \"track_count!: i64\",\n                      (SELECT COALESCE(SUM(t.duration_ms), 0) FROM tracks t\n                       WHERE t.album_id = al.id AND t.missing_at IS NULL) AS \"duration_ms!: i64\"\n               FROM json_each(?1) ids\n               JOIN albums al ON al.id = ids.value\n               JOIN library_permissions p ON p.library_id = al.library_id AND p.user_id = ?2\n               WHERE al.missing_at IS NULL\n               ORDER BY ids.key",
   "describe": {
     "columns": [
       {
@@ -70,8 +70,14 @@
         }
       },
       {
-        "name": "musicbrainz_release_id",
+        "name": "has_cover!: bool",
         "ordinal": 6,
+        "type_info": "Integer",
+        "origin": "Expression"
+      },
+      {
+        "name": "musicbrainz_release_id",
+        "ordinal": 7,
         "type_info": "Text",
         "origin": {
           "Table": {
@@ -82,7 +88,7 @@
       },
       {
         "name": "musicbrainz_release_group_id",
-        "ordinal": 7,
+        "ordinal": 8,
         "type_info": "Text",
         "origin": {
           "Table": {
@@ -93,19 +99,19 @@
       },
       {
         "name": "artists!: Json<Vec<ArtistRef>>",
-        "ordinal": 8,
+        "ordinal": 9,
         "type_info": "Null",
         "origin": "Expression"
       },
       {
         "name": "track_count!: i64",
-        "ordinal": 9,
+        "ordinal": 10,
         "type_info": "Integer",
         "origin": "Expression"
       },
       {
         "name": "duration_ms!: i64",
-        "ordinal": 10,
+        "ordinal": 11,
         "type_info": "Integer",
         "origin": "Expression"
       }
@@ -120,6 +126,7 @@
       true,
       true,
       false,
+      false,
       true,
       true,
       true,
@@ -127,5 +134,5 @@
       false
     ]
   },
-  "hash": "eef7c1cdf7d62e026c35eb6d5720bbd748665e605507b3f84c08b944c515c4c2"
+  "hash": "a0168bd5a3c9d84cff2cb5322232c68bab4c5eac07afda0c50e32a9e8280d286"
 }

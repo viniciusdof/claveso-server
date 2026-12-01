@@ -25,6 +25,11 @@ ferroid = { version = "3.1.1", default-features = false, features = [
 governor = { version = "0.10.4", default-features = false, features = ["std"] }
 http-body-util = "0.1.5"
 ipnet = "2.12.3"
+image = { version = "0.25.10", default-features = false, features = [
+    "jpeg",
+    "png",
+    "webp",
+] }
 lofty = "0.25.5"
 opentelemetry = "0.33.1"
 opentelemetry-otlp = { version = "0.33.1", default-features = false, features = [

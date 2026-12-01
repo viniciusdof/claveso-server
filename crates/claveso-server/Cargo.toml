@@ -13,6 +13,7 @@ getrandom.workspace = true
 ferroid.workspace = true
 governor.workspace = true
 ipnet.workspace = true
+image.workspace = true
 lofty.workspace = true
 opentelemetry.workspace = true
 opentelemetry-otlp.workspace = true

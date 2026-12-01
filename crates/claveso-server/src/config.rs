@@ -144,6 +144,11 @@ impl StorageConfig {
     pub fn database_path(&self) -> PathBuf {
         self.data_dir.join(DATABASE_FILE)
     }
+
+    #[must_use]
+    pub fn covers_dir(&self) -> PathBuf {
+        self.data_dir.join("cache").join("covers")
+    }
 }
 
 impl Config {

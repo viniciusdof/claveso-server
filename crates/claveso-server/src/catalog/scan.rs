@@ -57,6 +57,7 @@ pub struct ScanReport {
 struct Walk {
     files: Vec<FoundFile>,
     unreadable: Vec<PathBuf>,
+    covers: HashMap<PathBuf, (usize, String)>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -114,7 +115,9 @@ pub async fn scan_library(
     let count = |n: usize| u64::try_from(n).unwrap_or(u64::MAX);
     let total = count(walked.files.len());
     let unreadable_dirs = count(walked.unreadable.len());
-    let plan = plan(walked, existing(db, library.id).await?);
+    let mut walked = walked;
+    let files = std::mem::take(&mut walked.files);
+    let plan = plan(files, &walked.unreadable, existing(db, library.id).await?);
     let mut report = ScanReport {
         found: total,
         unchanged: plan.unchanged,
@@ -169,7 +172,15 @@ pub async fn scan_library(
         progress(report);
     }
 
-    reconcile(db, library.id, &plan.restore, vanished, &mut report).await?;
+    reconcile(
+        db,
+        library.id,
+        &plan.restore,
+        vanished,
+        &walked,
+        &mut report,
+    )
+    .await?;
 
     progress(report);
     Ok(report)
@@ -180,6 +191,7 @@ async fn reconcile(
     library_id: i64,
     restore: &[i64],
     vanished: HashMap<String, Vec<Existing>>,
+    walked: &Walk,
     report: &mut ScanReport,
 ) -> Result<(), ScanError> {
     let now = now_ms();
@@ -204,6 +216,7 @@ async fn reconcile(
     }
     sync_album_presence(&mut tx, library_id, now).await?;
     sync_library_artists(&mut tx, library_id).await?;
+    sync_album_covers(&mut tx, library_id, walked).await?;
     search::rebuild(&mut tx).await?;
     tx.commit().await?;
     Ok(())
@@ -244,6 +257,24 @@ fn walk(root: &Path, cancel: &CancellationToken) -> Result<Walk, ScanError> {
             let path = entry.path();
             if file_type.is_dir() {
                 stack.push(path);
+            } else if let Some(rank) = file_type
+                .is_file()
+                .then(|| tags::cover_rank(&path))
+                .flatten()
+            {
+                let (Some(folder), Some(relative)) = (
+                    dir.strip_prefix(root).ok(),
+                    path.strip_prefix(root).ok().and_then(Path::to_str),
+                ) else {
+                    continue;
+                };
+                let best = walked
+                    .covers
+                    .entry(folder.to_path_buf())
+                    .or_insert((rank, relative.to_owned()));
+                if rank < best.0 {
+                    *best = (rank, relative.to_owned());
+                }
             } else if file_type.is_file() && tags::is_audio(&path) {
                 let (Ok(meta), Some(relative)) = (
                     entry.metadata(),
@@ -269,17 +300,17 @@ fn walk(root: &Path, cancel: &CancellationToken) -> Result<Walk, ScanError> {
     Ok(walked)
 }
 
-fn plan(walked: Walk, existing: Vec<Existing>) -> Plan {
+fn plan(files: Vec<FoundFile>, unreadable: &[PathBuf], existing: Vec<Existing>) -> Plan {
     let mut by_path: HashMap<String, Existing> = existing
         .into_iter()
         .filter(|row| {
             let path = Path::new(&row.relative_path);
-            !walked.unreadable.iter().any(|dir| path.starts_with(dir))
+            !unreadable.iter().any(|dir| path.starts_with(dir))
         })
         .map(|row| (row.relative_path.clone(), row))
         .collect();
     let mut plan = Plan::default();
-    for file in walked.files {
+    for file in files {
         match by_path.remove(&file.relative_path) {
             Some(row) if row.size == file.size && row.modified_ms == file.modified_ms => {
                 if row.missing {
@@ -383,7 +414,7 @@ async fn save_track_row(
                         track_number = ?, disc_number = ?, duration_ms = ?, format = ?,
                         bitrate_kbps = ?, sample_rate_hz = ?, bit_depth = ?, channels = ?,
                         file_size_bytes = ?, file_modified_at = ?, isrc = ?,
-                        musicbrainz_recording_id = ?, musicbrainz_track_id = ?, pid = ?,
+                        musicbrainz_recording_id = ?, musicbrainz_track_id = ?, has_cover = ?, pid = ?,
                         missing_at = NULL, updated_at = ?
                  WHERE id = ?",
             file.relative_path,
@@ -403,6 +434,7 @@ async fn save_track_row(
             tags.isrc,
             tags.mb_recording_id,
             tags.mb_track_id,
+            tags.has_cover,
             pid,
             now,
             id,
@@ -417,9 +449,9 @@ async fn save_track_row(
         "INSERT INTO tracks (id, library_id, album_id, relative_path, title, sort_title,
                         track_number, disc_number, duration_ms, format, bitrate_kbps,
                         sample_rate_hz, bit_depth, channels, file_size_bytes, file_modified_at,
-                        isrc, musicbrainz_recording_id, musicbrainz_track_id, pid,
+                        isrc, musicbrainz_recording_id, musicbrainz_track_id, has_cover, pid,
                         created_at, updated_at)
-                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         id,
         library_id,
         album_id,
@@ -439,6 +471,7 @@ async fn save_track_row(
         tags.isrc,
         tags.mb_recording_id,
         tags.mb_track_id,
+        tags.has_cover,
         pid,
         now,
         now,
@@ -740,13 +773,86 @@ async fn sync_library_artists(tx: &mut Tx, library_id: i64) -> Result<(), sqlx::
     Ok(())
 }
 
+async fn sync_album_covers(tx: &mut Tx, library_id: i64, walked: &Walk) -> Result<(), sqlx::Error> {
+    let rows = sqlx::query!(
+        r#"SELECT t.album_id AS "album_id!", t.relative_path, t.has_cover AS "has_cover: bool",
+                  al.cover_path
+           FROM tracks t JOIN albums al ON al.id = t.album_id
+           WHERE t.library_id = ? AND t.missing_at IS NULL
+           ORDER BY t.album_id, t.disc_number, t.track_number, t.relative_path"#,
+        library_id,
+    )
+    .with_operation("SELECT", "tracks")
+    .fetch_all(&mut *tx)
+    .await?;
+    for album in rows.chunk_by(|a, b| a.album_id == b.album_id) {
+        let tracks: Vec<(&str, bool)> = album
+            .iter()
+            .map(|row| (row.relative_path.as_str(), row.has_cover))
+            .collect();
+        let unreadable = tracks.iter().any(|(path, _)| {
+            walked
+                .unreadable
+                .iter()
+                .any(|dir| Path::new(path).starts_with(dir))
+        });
+        let cover = pick_cover(&tracks, &walked.covers);
+        if unreadable || cover.as_deref() == album[0].cover_path.as_deref() {
+            continue;
+        }
+        sqlx::query!(
+            "UPDATE albums SET cover_path = ? WHERE id = ?",
+            cover,
+            album[0].album_id,
+        )
+        .with_operation("UPDATE", "albums")
+        .execute(&mut *tx)
+        .await?;
+    }
+    Ok(())
+}
+
+fn pick_cover(
+    tracks: &[(&str, bool)],
+    covers: &HashMap<PathBuf, (usize, String)>,
+) -> Option<String> {
+    let folder_cover = |path: &str| {
+        let folder = Path::new(path).parent()?;
+        covers.get(folder).or_else(|| {
+            let name = folder.file_name()?.to_str()?;
+            is_disc_folder(name)
+                .then(|| covers.get(folder.parent()?))
+                .flatten()
+        })
+    };
+    tracks
+        .iter()
+        .find_map(|(path, _)| folder_cover(path))
+        .map(|(_, cover)| cover.clone())
+        .or_else(|| {
+            tracks
+                .iter()
+                .find(|(_, has_cover)| *has_cover)
+                .map(|(path, _)| (*path).to_owned())
+        })
+}
+
+fn is_disc_folder(name: &str) -> bool {
+    let name = name.to_ascii_lowercase();
+    let number = ["disc", "disk", "cd"]
+        .iter()
+        .find_map(|prefix| name.strip_prefix(prefix))
+        .map(|rest| rest.trim_start_matches([' ', '-', '_', '.']));
+    number.is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+}
+
 #[cfg(test)]
 mod tests {
     use lofty::prelude::*;
 
     use super::*;
     use crate::library::LibraryService;
-    use crate::testing::{TempDir, put, retag};
+    use crate::testing::{TempDir, embed_cover, jpeg, put, retag};
 
     async fn library(root: &Path) -> (Database, Library) {
         let db = Database::open_in_memory().await.unwrap();
@@ -958,6 +1064,35 @@ mod tests {
         assert!(matches!(err, ScanError::Cancelled), "{err}");
     }
 
+    #[tokio::test]
+    async fn album_cover_prefers_the_folder_image_then_an_embedded_picture() {
+        let dir = TempDir::new();
+        let root = PathBuf::from(dir.child("music"));
+        put(&root, "a/01.flac", "silence.flac", ONE);
+        std::fs::write(root.join("a/folder.png"), jpeg(4, 4)).unwrap();
+        std::fs::write(root.join("a/cover.jpg"), jpeg(4, 4)).unwrap();
+        let (db, library) = library(&root).await;
+        let cover = || async {
+            sqlx::query_scalar::<_, Option<String>>("SELECT cover_path FROM albums")
+                .fetch_one(db.pool())
+                .await
+                .unwrap()
+        };
+
+        scan(&db, &library).await;
+        assert_eq!(cover().await.as_deref(), Some("a/cover.jpg"));
+
+        embed_cover(&root.join("a/01.flac"), jpeg(4, 4));
+        std::fs::remove_file(root.join("a/cover.jpg")).unwrap();
+        std::fs::remove_file(root.join("a/folder.png")).unwrap();
+        scan(&db, &library).await;
+        assert_eq!(cover().await.as_deref(), Some("a/01.flac"));
+
+        put(&root, "a/01.flac", "silence.flac", ONE);
+        scan(&db, &library).await;
+        assert_eq!(cover().await, None);
+    }
+
     #[cfg(unix)]
     #[tokio::test]
     async fn tracks_in_unreadable_folders_are_not_marked_missing() {
@@ -1032,17 +1167,40 @@ mod tests {
     }
 
     #[test]
+    fn folder_covers_win_over_embedded_pictures() {
+        let covers = HashMap::from([(PathBuf::from("b"), (0, "b/cover.jpg".to_owned()))]);
+        let pick = |tracks: &[(&str, bool)]| pick_cover(tracks, &covers);
+        assert_eq!(
+            pick(&[("a/1.flac", true), ("b/2.flac", false)]).as_deref(),
+            Some("b/cover.jpg")
+        );
+        assert_eq!(
+            pick(&[("a/1.flac", false), ("a/2.flac", true)]).as_deref(),
+            Some("a/2.flac")
+        );
+        assert_eq!(pick(&[("a/1.flac", false)]), None);
+
+        let parent = HashMap::from([(PathBuf::from("Box"), (0, "Box/cover.jpg".to_owned()))]);
+        let pick = |path: &str| pick_cover(&[(path, false)], &parent);
+        assert_eq!(pick("Box/CD 2/1.flac").as_deref(), Some("Box/cover.jpg"));
+        assert_eq!(pick("Box/Disc-1/1.flac").as_deref(), Some("Box/cover.jpg"));
+        assert_eq!(
+            pick("Box/Bonus/1.flac"),
+            None,
+            "only disc folders reach the parent"
+        );
+    }
+
+    #[test]
     fn plan_sorts_files_into_unchanged_restored_changed_new_and_vanished() {
         let plan = plan(
-            Walk {
-                files: vec![
-                    found("same.flac", 10, 1),
-                    found("back.flac", 10, 1),
-                    found("edited.flac", 99, 1),
-                    found("new.flac", 5, 1),
-                ],
-                unreadable: vec![PathBuf::from("locked")],
-            },
+            vec![
+                found("same.flac", 10, 1),
+                found("back.flac", 10, 1),
+                found("edited.flac", 99, 1),
+                found("new.flac", 5, 1),
+            ],
+            &[PathBuf::from("locked")],
             vec![
                 row(1, "same.flac", 10, false),
                 row(2, "back.flac", 10, true),

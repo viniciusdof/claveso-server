@@ -1,0 +1,62 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT t.album_id AS \"album_id!\", t.relative_path, t.has_cover AS \"has_cover: bool\",\n                  al.cover_path\n           FROM tracks t JOIN albums al ON al.id = t.album_id\n           WHERE t.library_id = ? AND t.missing_at IS NULL\n           ORDER BY t.album_id, t.disc_number, t.track_number, t.relative_path",
+  "describe": {
+    "columns": [
+      {
+        "name": "album_id!",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "tracks",
+            "name": "album_id"
+          }
+        }
+      },
+      {
+        "name": "relative_path",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "tracks",
+            "name": "relative_path"
+          }
+        }
+      },
+      {
+        "name": "has_cover: bool",
+        "ordinal": 2,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "tracks",
+            "name": "has_cover"
+          }
+        }
+      },
+      {
+        "name": "cover_path",
+        "ordinal": 3,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "albums",
+            "name": "cover_path"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      true,
+      false,
+      false,
+      true
+    ]
+  },
+  "hash": "8d97cb846c4bd85cdc59d067013125047add4f791e8043f1bb48d2568b30c1bb"
+}

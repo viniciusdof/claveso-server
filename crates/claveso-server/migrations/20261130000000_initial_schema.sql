@@ -82,6 +82,7 @@ CREATE TABLE albums (
     is_compilation               INTEGER NOT NULL DEFAULT 0 CHECK (is_compilation IN (0, 1)),
     musicbrainz_release_id       TEXT,
     musicbrainz_release_group_id TEXT,
+    cover_path                   TEXT,
     missing_at                   INTEGER,
     created_at                   INTEGER NOT NULL,
     updated_at                   INTEGER NOT NULL
@@ -120,6 +121,7 @@ CREATE TABLE tracks (
     isrc                     TEXT,
     musicbrainz_recording_id TEXT,
     musicbrainz_track_id     TEXT,
+    has_cover                INTEGER NOT NULL DEFAULT 0 CHECK (has_cover IN (0, 1)),
     pid                      TEXT    NOT NULL,
     -- Kept on removal, so offline mounts and moves keep history.
     missing_at               INTEGER,

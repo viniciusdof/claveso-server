@@ -77,6 +77,7 @@ pub fn build_router(state: AppState) -> Result<Router, ServerError> {
         .routes(routes!(catalog::get_artist))
         .routes(routes!(catalog::list_albums))
         .routes(routes!(catalog::get_album))
+        .routes(routes!(catalog::get_album_cover))
         .routes(routes!(catalog::get_track))
         .routes(routes!(catalog::search))
         .with_state(state)

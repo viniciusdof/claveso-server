@@ -326,7 +326,12 @@ pub(super) async fn delete(
     Path(id): Path<i64>,
 ) -> Response {
     match state.libraries().delete(id).await {
-        Ok(()) => Redirect::to("/admin/libraries").into_response(),
+        Ok(()) => {
+            if let Err(err) = state.artwork().remove_orphans().await {
+                tracing::warn!(error = %err, "cannot remove cached covers");
+            }
+            Redirect::to("/admin/libraries").into_response()
+        }
         Err(err) => HttpError::from(err).into_response(),
     }
 }

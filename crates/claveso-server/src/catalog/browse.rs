@@ -235,6 +235,7 @@ impl CatalogService {
             r#"SELECT al.id AS "id!", al.library_id AS "library_id!", al.title AS "title!",
                       al.sort_title, al.release_date,
                       al.is_compilation AS "is_compilation!: bool",
+                      al.cover_path IS NOT NULL AS "has_cover!: bool",
                       al.musicbrainz_release_id, al.musicbrainz_release_group_id,
                       (SELECT json_group_array(json_object('id', CAST(ar.id AS TEXT), 'name', ar.name)
                                                ORDER BY aa.position)
@@ -265,6 +266,7 @@ impl CatalogService {
                 artists: row.artists.0,
                 release_date: row.release_date,
                 is_compilation: row.is_compilation,
+                has_cover: row.has_cover,
                 track_count: row.track_count,
                 duration_ms: row.duration_ms,
                 musicbrainz_release_id: row.musicbrainz_release_id,

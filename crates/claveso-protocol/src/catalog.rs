@@ -65,6 +65,8 @@ pub struct Album {
     pub release_date: Option<String>,
     /// Whether the album is a compilation.
     pub is_compilation: bool,
+    /// Whether `GET /api/v1/albums/{id}/cover` has an image.
+    pub has_cover: bool,
     /// Number of available tracks.
     pub track_count: i64,
     /// Total duration of the available tracks, in milliseconds.

@@ -1,0 +1,38 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT al.cover_path AS \"cover_path!\", l.root_path\n               FROM albums al\n               JOIN libraries l ON l.id = al.library_id\n               JOIN library_permissions p ON p.library_id = al.library_id AND p.user_id = ?2\n               WHERE al.id = ?1 AND al.missing_at IS NULL AND al.cover_path IS NOT NULL",
+  "describe": {
+    "columns": [
+      {
+        "name": "cover_path!",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "albums",
+            "name": "cover_path"
+          }
+        }
+      },
+      {
+        "name": "root_path",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "libraries",
+            "name": "root_path"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": [
+      true,
+      false
+    ]
+  },
+  "hash": "c6d2e3fdc6e04c083a8296dc3478699b0b3564786d66b4b6dcf88da6fa0f4c2a"
+}

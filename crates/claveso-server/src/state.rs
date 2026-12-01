@@ -6,7 +6,7 @@ use claveso_protocol::{
 };
 
 use crate::auth::AuthService;
-use crate::catalog::{CatalogService, Scanner};
+use crate::catalog::{ArtworkService, CatalogService, Scanner};
 use crate::config::Config;
 use crate::db::Database;
 use crate::http::auth::LoginLimiter;
@@ -20,6 +20,7 @@ pub struct AppState {
     auth: AuthService,
     libraries: LibraryService,
     catalog: CatalogService,
+    artwork: ArtworkService,
     scanner: Scanner,
     login_limiter: LoginLimiter,
     metrics: Metrics,
@@ -36,6 +37,7 @@ impl AppState {
             auth: AuthService::new(db.clone(), &config.auth),
             scanner: Scanner::new(db.clone(), libraries.clone(), metrics.clone()),
             catalog: CatalogService::new(db.clone()),
+            artwork: ArtworkService::new(db.clone(), config.storage.covers_dir(), metrics.clone()),
             libraries,
             config: Arc::new(config),
             db,
@@ -67,6 +69,11 @@ impl AppState {
     #[must_use]
     pub fn catalog(&self) -> &CatalogService {
         &self.catalog
+    }
+
+    #[must_use]
+    pub fn artwork(&self) -> &ArtworkService {
+        &self.artwork
     }
 
     #[must_use]

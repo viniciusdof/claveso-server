@@ -1,10 +1,13 @@
 use crate::auth::AuthUser;
 use crate::catalog::PageRequest;
 use crate::http::error::{HttpError, field_error};
+use crate::metrics::ArtworkOutcome;
 use crate::state::AppState;
 use axum::Json;
 use axum::extract::rejection::{PathRejection, QueryRejection};
 use axum::extract::{Path, Query, State};
+use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
+use axum::response::{IntoResponse as _, Response};
 use claveso_protocol::{
     Album, AlbumDetail, ApiErrorResponse, ApiResponse, Artist, ArtistDetail, Id, Page,
     SearchResults, Track,
@@ -17,6 +20,8 @@ const MAX_PAGE_LIMIT: i64 = 500;
 const DEFAULT_SEARCH_LIMIT: i64 = 20;
 const MAX_SEARCH_LIMIT: i64 = 100;
 const MAX_QUERY_CHARS: usize = 200;
+const COVER_SIZES: [u32; 2] = [256, 512];
+const COVER_CACHE_CONTROL: &str = "private, no-cache";
 
 #[derive(Debug, Deserialize, IntoParams)]
 #[into_params(parameter_in = Query)]
@@ -171,6 +176,92 @@ pub async fn get_album(
     )
 }
 
+#[derive(Debug, Deserialize, IntoParams)]
+#[into_params(parameter_in = Query)]
+pub struct CoverParams {
+    /// Longest side in pixels, 256 or 512; the original image when omitted.
+    size: Option<u32>,
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/v1/albums/{id}/cover",
+    operation_id = "getAlbumCover",
+    summary = "Get an album cover",
+    description = "The original image, or a JPEG thumbnail. Honors `If-None-Match`.",
+    tag = "catalog",
+    security(("bearer_auth" = [])),
+    params(("id" = Id, Path, description = "Album id"), CoverParams),
+    responses(
+        (status = 200, description = "The cover image", content(
+            (Vec<u8> = "image/jpeg"),
+            (Vec<u8> = "image/png"),
+            (Vec<u8> = "image/webp")
+        )),
+        (status = 304, description = "Unchanged since the `If-None-Match` ETag"),
+        (status = 400, description = "Malformed id or query string", body = ApiErrorResponse),
+        (status = 401, description = "Missing, invalid or revoked token", body = ApiErrorResponse),
+        (status = 404, description = "No such album in the user's libraries, or no cover", body = ApiErrorResponse),
+        (status = 422, description = "Unsupported size", body = ApiErrorResponse)
+    )
+)]
+pub async fn get_album_cover(
+    State(state): State<AppState>,
+    user: AuthUser,
+    id: Result<Path<Id>, PathRejection>,
+    params: Result<Query<CoverParams>, QueryRejection>,
+    headers: HeaderMap,
+) -> Result<Response, HttpError> {
+    let id = id?.0.get();
+    let Query(params) = params?;
+    if params.size.is_some_and(|size| !COVER_SIZES.contains(&size)) {
+        return Err(HttpError::validation(vec![field_error(
+            "size",
+            "unsupported",
+            "Must be 256 or 512",
+        )]));
+    }
+    let not_found = || HttpError::not_found("Cover not found");
+    let internal = |err: crate::catalog::ArtworkError| HttpError::internal(&err);
+    let artwork = state.artwork();
+    let source = artwork
+        .album_cover(user.user_id, id, params.size)
+        .await
+        .map_err(internal)?
+        .ok_or_else(not_found)?;
+    let etag = format!("\"{}\"", source.etag);
+    let cache_headers = [
+        (header::ETAG, etag.clone()),
+        (header::CACHE_CONTROL, COVER_CACHE_CONTROL.to_owned()),
+    ];
+    if headers
+        .get(header::IF_NONE_MATCH)
+        .is_some_and(|value| etag_matches(value, &etag))
+    {
+        state.metrics().artwork(ArtworkOutcome::NotModified);
+        return Ok((StatusCode::NOT_MODIFIED, cache_headers).into_response());
+    }
+    let image = artwork
+        .render(&source)
+        .await
+        .map_err(internal)?
+        .ok_or_else(not_found)?;
+    Ok((
+        cache_headers,
+        [(header::CONTENT_TYPE, image.content_type)],
+        image.bytes,
+    )
+        .into_response())
+}
+
+fn etag_matches(header: &HeaderValue, etag: &str) -> bool {
+    header.to_str().is_ok_and(|value| {
+        value.split(',').map(str::trim).any(|candidate| {
+            candidate == "*" || candidate.strip_prefix("W/").unwrap_or(candidate) == etag
+        })
+    })
+}
+
 #[utoipa::path(
     get,
     path = "/api/v1/tracks/{id}",
@@ -269,7 +360,7 @@ mod tests {
     use crate::db::Database;
     use crate::http::build_router;
     use crate::state::AppState;
-    use crate::testing::{TempDir, put};
+    use crate::testing::{TempDir, jpeg, put};
 
     async fn get(app: &axum::Router, uri: &str, token: Option<&str>) -> (StatusCode, Value) {
         let mut request = Request::get(uri);
@@ -378,5 +469,189 @@ mod tests {
                 "{path}"
             );
         }
+    }
+
+    async fn raw(
+        app: &axum::Router,
+        uri: &str,
+        token: &str,
+        if_none_match: Option<&str>,
+    ) -> axum::response::Response {
+        let mut request =
+            Request::get(uri).header(header::AUTHORIZATION, format!("Bearer {token}"));
+        if let Some(etag) = if_none_match {
+            request = request.header(header::IF_NONE_MATCH, etag);
+        }
+        app.clone()
+            .oneshot(request.body(Body::empty()).unwrap())
+            .await
+            .unwrap()
+    }
+
+    struct CoverFixture {
+        dir: TempDir,
+        app: axum::Router,
+        artwork: crate::catalog::ArtworkService,
+        alice_token: String,
+        bob_token: String,
+        original: Vec<u8>,
+        album_id: String,
+    }
+
+    async fn cover_fixture() -> CoverFixture {
+        let dir = TempDir::new();
+        let mut config = Config::default();
+        config.storage.data_dir = dir.join("data");
+        let state = AppState::new(config, Database::open_in_memory().await.unwrap());
+        let alice = state
+            .auth()
+            .create_user("alice", "password", false)
+            .await
+            .unwrap();
+        state
+            .auth()
+            .create_user("bob", "password", false)
+            .await
+            .unwrap();
+        let root = dir.child("music");
+        put(
+            std::path::Path::new(&root),
+            "a/1.flac",
+            "silence.flac",
+            &[(ItemKey::TrackTitle, "One"), (ItemKey::AlbumTitle, "Wide")],
+        );
+        let original = jpeg(800, 400);
+        std::fs::write(dir.join("music/a/cover.jpg"), &original).unwrap();
+        let id = state.libraries().create("Music", &root).await.unwrap();
+        state.libraries().set_access(id, &[alice]).await.unwrap();
+        let library = state.libraries().get(id).await.unwrap();
+        crate::catalog::scan::scan_library(
+            state.db(),
+            &library,
+            &tokio_util::sync::CancellationToken::new(),
+            |_| {},
+        )
+        .await
+        .unwrap();
+        let (alice_token, _) = state
+            .auth()
+            .login("alice", "password", "phone")
+            .await
+            .unwrap();
+        let (bob_token, _) = state
+            .auth()
+            .login("bob", "password", "phone")
+            .await
+            .unwrap();
+        let artwork = state.artwork().clone();
+        let app = build_router(state).unwrap();
+
+        let (_, albums) = get(&app, "/api/v1/albums", Some(&alice_token)).await;
+        let album = &albums["data"]["items"][0];
+        assert_eq!(album["has_cover"], true);
+        let album_id = album["id"].as_str().unwrap().to_owned();
+        CoverFixture {
+            dir,
+            app,
+            artwork,
+            alice_token,
+            bob_token,
+            original,
+            album_id,
+        }
+    }
+
+    #[tokio::test]
+    async fn album_covers_are_resized_cached_and_revalidated() {
+        let CoverFixture {
+            dir,
+            app,
+            alice_token,
+            bob_token,
+            original,
+            album_id,
+            ..
+        } = cover_fixture().await;
+        let uri = format!("/api/v1/albums/{album_id}/cover");
+
+        let response = raw(&app, &format!("{uri}?size=256"), &alice_token, None).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(response.headers()[header::CONTENT_TYPE], "image/jpeg");
+        let etag = response.headers()[header::ETAG]
+            .to_str()
+            .unwrap()
+            .to_owned();
+        let bytes = response.into_body().collect().await.unwrap().to_bytes();
+        let thumbnail = image::load_from_memory(&bytes).unwrap();
+        assert_eq!((thumbnail.width(), thumbnail.height()), (256, 128));
+        assert_eq!(
+            std::fs::read_dir(dir.join("data/cache/covers"))
+                .unwrap()
+                .count(),
+            1
+        );
+
+        let again = raw(&app, &format!("{uri}?size=256"), &alice_token, Some(&etag)).await;
+        assert_eq!(again.status(), StatusCode::NOT_MODIFIED);
+        let other_size = raw(&app, &format!("{uri}?size=512"), &alice_token, Some(&etag)).await;
+        assert_eq!(
+            other_size.status(),
+            StatusCode::OK,
+            "each size has its own ETag"
+        );
+
+        let full = raw(&app, &uri, &alice_token, None).await;
+        let bytes = full.into_body().collect().await.unwrap().to_bytes();
+        assert_eq!(bytes.as_ref(), original.as_slice());
+
+        assert_eq!(
+            raw(&app, &format!("{uri}?size=100"), &alice_token, None)
+                .await
+                .status(),
+            StatusCode::UNPROCESSABLE_ENTITY
+        );
+        assert_eq!(
+            raw(&app, &format!("{uri}?size=256"), &bob_token, None)
+                .await
+                .status(),
+            StatusCode::NOT_FOUND
+        );
+    }
+
+    #[tokio::test]
+    async fn broken_covers_are_missing_and_orphaned_caches_are_removed() {
+        let CoverFixture {
+            dir,
+            app,
+            artwork,
+            alice_token,
+            album_id,
+            ..
+        } = cover_fixture().await;
+        let uri = format!("/api/v1/albums/{album_id}/cover");
+        assert_eq!(
+            raw(&app, &format!("{uri}?size=256"), &alice_token, None)
+                .await
+                .status(),
+            StatusCode::OK
+        );
+
+        std::fs::write(dir.join("music/a/cover.jpg"), b"not an image").unwrap();
+        assert_eq!(
+            raw(&app, &format!("{uri}?size=256"), &alice_token, None)
+                .await
+                .status(),
+            StatusCode::NOT_FOUND,
+            "a broken cover is a missing cover, not a server error"
+        );
+
+        let covers = dir.join("data/cache/covers");
+        std::fs::create_dir_all(covers.join("42")).unwrap();
+        artwork.remove_orphans().await.unwrap();
+        let left: Vec<_> = std::fs::read_dir(&covers)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        assert_eq!(left, [album_id.as_str()]);
     }
 }

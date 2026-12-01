@@ -31,6 +31,14 @@ impl LoginOutcome {
 }
 
 #[derive(Debug, Clone, Copy)]
+pub enum ArtworkOutcome {
+    Original,
+    CacheHit,
+    Rendered,
+    NotModified,
+}
+
+#[derive(Debug, Clone, Copy)]
 pub enum ScanOutcome {
     Completed,
     Failed,
@@ -44,6 +52,7 @@ pub struct Metrics {
     logins: opentelemetry::metrics::Counter<u64>,
     scan_duration: opentelemetry::metrics::Histogram<f64>,
     scan_files: opentelemetry::metrics::Counter<u64>,
+    artwork: opentelemetry::metrics::Counter<u64>,
 }
 
 impl std::fmt::Debug for Metrics {
@@ -84,6 +93,10 @@ impl Metrics {
             scan_files: meter
                 .u64_counter("claveso.scan.files")
                 .with_description("Files seen by library scans, by outcome")
+                .build(),
+            artwork: meter
+                .u64_counter("claveso.artwork.requests")
+                .with_description("Cover requests served, by how they were served")
                 .build(),
         }
     }
@@ -139,6 +152,22 @@ impl Metrics {
                 );
             }
         }
+    }
+
+    pub fn artwork(&self, outcome: ArtworkOutcome) {
+        let outcome = match outcome {
+            ArtworkOutcome::Original => "original",
+            ArtworkOutcome::CacheHit => "cache_hit",
+            ArtworkOutcome::Rendered => "rendered",
+            ArtworkOutcome::NotModified => "not_modified",
+        };
+        self.artwork.add(
+            1,
+            &[opentelemetry::KeyValue::new(
+                "claveso.artwork.result",
+                outcome,
+            )],
+        );
     }
 
     pub fn login(&self, channel: LoginChannel, outcome: LoginOutcome) {

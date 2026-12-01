@@ -2,6 +2,7 @@ use std::path::Path;
 use std::str::FromStr as _;
 
 use lofty::file::FileType;
+use lofty::picture::{Picture, PictureType};
 use lofty::prelude::*;
 use lofty::tag::Tag;
 use lofty::tag::items::Timestamp;
@@ -38,6 +39,7 @@ pub struct TrackTags {
     pub sample_rate_hz: Option<u32>,
     pub bit_depth: Option<u8>,
     pub channels: Option<u8>,
+    pub has_cover: bool,
 }
 
 impl TrackTags {
@@ -69,7 +71,6 @@ pub fn is_audio(path: &Path) -> bool {
         .is_some_and(|ext| AUDIO_EXTENSIONS.contains(&ext.to_ascii_lowercase().as_str()))
 }
 
-/// Blocking: reads the file.
 pub fn read(path: &Path) -> Result<TrackTags, lofty::error::FileParseError> {
     let file = lofty::read_from_path(path)?;
     let stem = path
@@ -84,7 +85,29 @@ pub fn read(path: &Path) -> Result<TrackTags, lofty::error::FileParseError> {
     tags.sample_rate_hz = properties.sample_rate();
     tags.bit_depth = properties.bit_depth();
     tags.channels = properties.channels();
+    tags.has_cover = file.tags().iter().any(|tag| !tag.pictures().is_empty());
     Ok(tags)
+}
+
+pub fn embedded_cover(path: &Path) -> Result<Option<Vec<u8>>, lofty::error::FileParseError> {
+    let file = lofty::read_from_path(path)?;
+    let pictures: Vec<&Picture> = file.tags().iter().flat_map(Tag::pictures).collect();
+    Ok(pictures
+        .iter()
+        .find(|picture| picture.pic_type() == PictureType::CoverFront)
+        .or_else(|| pictures.first())
+        .map(|picture| picture.data().to_vec()))
+}
+
+#[must_use]
+pub fn cover_rank(path: &Path) -> Option<usize> {
+    const NAMES: [&str; 4] = ["cover", "folder", "front", "album"];
+    const EXTENSIONS: [&str; 4] = ["jpg", "jpeg", "png", "webp"];
+    let stem = path.file_stem()?.to_str()?.to_ascii_lowercase();
+    let extension = path.extension()?.to_str()?.to_ascii_lowercase();
+    let name = NAMES.iter().position(|name| *name == stem)?;
+    let extension = EXTENSIONS.iter().position(|ext| *ext == extension)?;
+    Some(name * EXTENSIONS.len() + extension)
 }
 
 fn from_tag(tag: Option<&Tag>, file_stem: &str) -> TrackTags {
@@ -193,7 +216,7 @@ fn format_name(file_type: FileType) -> &'static str {
     }
 }
 
-fn hex(bytes: &[u8]) -> String {
+pub fn hex(bytes: &[u8]) -> String {
     use std::fmt::Write as _;
 
     bytes.iter().fold(String::new(), |mut out, byte| {
@@ -207,6 +230,17 @@ mod tests {
     use lofty::tag::TagType;
 
     use super::*;
+
+    #[test]
+    fn ranks_folder_cover_names_and_ignores_others() {
+        let rank = |name: &str| cover_rank(Path::new(name));
+        assert!(rank("cover.jpg") < rank("Folder.PNG"));
+        assert!(rank("folder.png") < rank("front.jpg"));
+        assert!(rank("cover.jpg") < rank("cover.webp"));
+        assert_eq!(rank("back.jpg"), None);
+        assert_eq!(rank("cover.gif"), None);
+        assert_eq!(rank("cover"), None);
+    }
 
     fn tag(items: &[(ItemKey, &str)]) -> Tag {
         let mut tag = Tag::new(TagType::VorbisComments);
