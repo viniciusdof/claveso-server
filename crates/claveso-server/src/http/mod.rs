@@ -72,6 +72,8 @@ pub fn build_router(state: AppState) -> Result<Router, ServerError> {
         .routes(routes!(auth::login))
         .routes(routes!(auth::logout))
         .routes(routes!(auth::current_user))
+        .routes(routes!(auth::list_devices))
+        .routes(routes!(auth::revoke_device))
         .routes(routes!(libraries::list))
         .routes(routes!(catalog::list_artists))
         .routes(routes!(catalog::get_artist))

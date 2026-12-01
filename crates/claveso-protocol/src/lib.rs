@@ -10,7 +10,7 @@ pub mod library;
 
 use serde::{Deserialize, Serialize};
 
-pub use auth::{CurrentUser, LoginRequest, LoginResponse};
+pub use auth::{CurrentUser, Device, LoginRequest, LoginResponse};
 pub use catalog::{
     Album, AlbumDetail, AlbumRef, Artist, ArtistDetail, ArtistRef, Page, SearchResults, Track,
 };

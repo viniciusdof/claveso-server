@@ -47,6 +47,22 @@ impl std::fmt::Debug for LoginResponse {
     }
 }
 
+/// A device holding an active token.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct Device {
+    /// Device id.
+    pub id: Id,
+    /// Display name given at login.
+    pub name: String,
+    /// Login time, in Unix milliseconds.
+    pub created_at: i64,
+    /// Last request, in Unix milliseconds, updated at most every 5 minutes.
+    pub last_seen_at: Option<i64>,
+    /// Whether this is the device making the request.
+    pub current: bool,
+}
+
 /// The user a request is authenticated as.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]

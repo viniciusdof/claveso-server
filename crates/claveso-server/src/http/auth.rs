@@ -5,11 +5,13 @@ use std::sync::atomic::{AtomicI64, Ordering};
 use std::time::Duration;
 
 use axum::Json;
-use axum::extract::rejection::JsonRejection;
-use axum::extract::{ConnectInfo, FromRequestParts, State};
+use axum::extract::rejection::{JsonRejection, PathRejection};
+use axum::extract::{ConnectInfo, FromRequestParts, Path, State};
 use axum::http::request::Parts;
 use axum::http::{HeaderMap, StatusCode, header};
-use claveso_protocol::{ApiErrorResponse, ApiResponse, CurrentUser, LoginRequest, LoginResponse};
+use claveso_protocol::{
+    ApiErrorResponse, ApiResponse, CurrentUser, Device, Id, LoginRequest, LoginResponse,
+};
 use governor::clock::Clock as _;
 use governor::{DefaultKeyedRateLimiter, Quota, RateLimiter};
 
@@ -215,6 +217,67 @@ pub async fn login(
 }
 
 #[utoipa::path(
+    get,
+    path = "/api/v1/devices",
+    operation_id = "listDevices",
+    summary = "List the user's devices",
+    description = "Devices with an active token, most recently used first.",
+    tag = "auth",
+    security(("bearer_auth" = [])),
+    responses(
+        (status = 200, description = "Active devices", body = ApiResponse<Vec<Device>>),
+        (status = 401, description = "Missing, invalid or revoked token", body = ApiErrorResponse)
+    )
+)]
+pub async fn list_devices(
+    State(state): State<AppState>,
+    user: AuthUser,
+) -> Result<Json<ApiResponse<Vec<Device>>>, HttpError> {
+    let devices = state.auth().devices(user.user_id).await?;
+    Ok(Json(ApiResponse::new(
+        devices
+            .into_iter()
+            .map(|device| Device {
+                current: device.id == user.device_id,
+                id: device.id.into(),
+                name: device.name,
+                created_at: device.created_at,
+                last_seen_at: device.last_seen_at,
+            })
+            .collect(),
+    )))
+}
+
+#[utoipa::path(
+    delete,
+    path = "/api/v1/devices/{id}",
+    operation_id = "revokeDevice",
+    summary = "Revoke one of the user's devices",
+    description = "Its token stops working at once. Revoking the current device logs it out.",
+    tag = "auth",
+    security(("bearer_auth" = [])),
+    params(("id" = Id, Path, description = "Device id")),
+    responses(
+        (status = 204, description = "Device revoked"),
+        (status = 400, description = "Malformed id", body = ApiErrorResponse),
+        (status = 401, description = "Missing, invalid or revoked token", body = ApiErrorResponse),
+        (status = 404, description = "No such active device for this user", body = ApiErrorResponse)
+    )
+)]
+pub async fn revoke_device(
+    State(state): State<AppState>,
+    user: AuthUser,
+    id: Result<Path<Id>, PathRejection>,
+) -> Result<StatusCode, HttpError> {
+    let id = id?.0.get();
+    if state.auth().revoke_device(user.user_id, id).await? {
+        Ok(StatusCode::NO_CONTENT)
+    } else {
+        Err(HttpError::not_found("Device not found"))
+    }
+}
+
+#[utoipa::path(
     post,
     path = "/api/v1/auth/logout",
     operation_id = "logout",
@@ -403,6 +466,56 @@ mod tests {
         let (status, body) = send(&app, with_token(Request::get("/api/v1/me"), &login.token)).await;
         assert_eq!(status, StatusCode::UNAUTHORIZED);
         assert_eq!(body["error"]["code"], "unauthorized");
+    }
+
+    #[tokio::test]
+    async fn users_list_and_revoke_only_their_own_devices() {
+        let (app, state) = app().await;
+        state
+            .auth()
+            .create_user("bob", "password", false)
+            .await
+            .unwrap();
+        let login = |user: &'static str, password: &'static str, device: &'static str| {
+            let auth = state.auth().clone();
+            async move { auth.login(user, password, device).await.unwrap() }
+        };
+        let (phone, phone_user) = login("alice", "s3cret!!", "phone").await;
+        let (laptop, laptop_user) = login("alice", "s3cret!!", "laptop").await;
+        let (_, bob) = login("bob", "password", "tablet").await;
+
+        let (status, body) = send(&app, with_token(Request::get("/api/v1/devices"), &phone)).await;
+        assert_eq!(status, StatusCode::OK);
+        let devices: Vec<Device> = serde_json::from_value(body["data"].clone()).unwrap();
+        let listed: Vec<_> = devices
+            .iter()
+            .map(|d| (d.name.as_str(), d.current))
+            .collect();
+        assert_eq!(listed.len(), 2, "bob's tablet is not listed");
+        assert!(listed.contains(&("phone", true)) && listed.contains(&("laptop", false)));
+
+        let revoke = |id: String| Request::delete(format!("/api/v1/devices/{id}"));
+        let foreign = send(&app, with_token(revoke(bob.device_id.to_string()), &phone)).await;
+        assert_eq!(foreign.0, StatusCode::NOT_FOUND);
+        let bad = send(&app, with_token(revoke("abc".to_owned()), &phone)).await;
+        assert_eq!(bad.0, StatusCode::BAD_REQUEST);
+
+        let laptop_id = laptop_user.device_id.to_string();
+        let gone = send(&app, with_token(revoke(laptop_id.clone()), &phone)).await;
+        assert_eq!(gone.0, StatusCode::NO_CONTENT);
+        let again = send(&app, with_token(revoke(laptop_id), &phone)).await;
+        assert_eq!(again.0, StatusCode::NOT_FOUND);
+        let (status, _) = send(&app, with_token(Request::get("/api/v1/me"), &laptop)).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+
+        let own = send(
+            &app,
+            with_token(revoke(phone_user.device_id.to_string()), &phone),
+        )
+        .await;
+        assert_eq!(own.0, StatusCode::NO_CONTENT);
+        let (status, _) = send(&app, with_token(Request::get("/api/v1/devices"), &phone)).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
     }
 
     #[tokio::test]

@@ -75,6 +75,14 @@ pub struct AuthUser {
     pub device_id: i64,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DeviceSummary {
+    pub id: i64,
+    pub name: String,
+    pub created_at: i64,
+    pub last_seen_at: Option<i64>,
+}
+
 struct Credentials {
     id: i64,
     username: String,
@@ -282,6 +290,20 @@ impl AuthService {
             is_admin: row.is_admin,
             device_id: row.device_id,
         })
+    }
+
+    #[tracing::instrument(skip(self), err(level = "info"))]
+    pub async fn devices(&self, user_id: i64) -> Result<Vec<DeviceSummary>, AuthError> {
+        Ok(sqlx::query_as!(
+            DeviceSummary,
+            r#"SELECT id AS "id!", name, created_at, last_seen_at FROM devices
+               WHERE user_id = ? AND revoked_at IS NULL
+               ORDER BY COALESCE(last_seen_at, created_at) DESC"#,
+            user_id,
+        )
+        .with_operation("SELECT", "devices")
+        .fetch_all(self.db.pool())
+        .await?)
     }
 
     #[tracing::instrument(skip(self), err(level = "info"))]
