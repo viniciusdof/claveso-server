@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO unreadable_files (library_id, relative_path, error) VALUES (?, ?, ?)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": []
+  },
+  "hash": "49d2636a51c277708b7173d3857d2849ee954444b20ef8c327886be41fc4c25e"
+}

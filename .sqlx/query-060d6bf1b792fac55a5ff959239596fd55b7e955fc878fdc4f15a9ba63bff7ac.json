@@ -1,0 +1,33 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT relative_path, COUNT(*) OVER () AS \"total!: i64\" FROM tracks\n               WHERE library_id = ? AND missing_at IS NOT NULL\n               ORDER BY relative_path LIMIT ?",
+  "describe": {
+    "columns": [
+      {
+        "name": "relative_path",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "tracks",
+            "name": "relative_path"
+          }
+        }
+      },
+      {
+        "name": "total!: i64",
+        "ordinal": 1,
+        "type_info": "Integer",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": [
+      false,
+      false
+    ]
+  },
+  "hash": "060d6bf1b792fac55a5ff959239596fd55b7e955fc878fdc4f15a9ba63bff7ac"
+}

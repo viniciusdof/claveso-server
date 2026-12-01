@@ -8,6 +8,39 @@
 <h2>Scan</h2>
 {% include "admin/scan_status.html" %}
 
+<h2>Problems</h2>
+{% if problems.is_empty() %}
+<p>None found by the last scan.</p>
+{% else %}
+{% if problems.missing.total > 0 %}
+<details>
+  <summary>Missing files: {{ problems.missing.total }}</summary>
+  <ul class="problems">
+    {% for path in problems.missing.items %}<li><code>{{ path }}</code></li>{% endfor %}
+  </ul>
+  {% if problems.missing.more() > 0 %}<p>…and {{ problems.missing.more() }} more.</p>{% endif %}
+</details>
+{% endif %}
+{% if problems.unreadable.total > 0 %}
+<details>
+  <summary>Unreadable files: {{ problems.unreadable.total }}</summary>
+  <ul class="problems">
+    {% for (path, error) in problems.unreadable.items %}<li><code>{{ path }}</code> — {{ error }}</li>{% endfor %}
+  </ul>
+  {% if problems.unreadable.more() > 0 %}<p>…and {{ problems.unreadable.more() }} more.</p>{% endif %}
+</details>
+{% endif %}
+{% if problems.coverless.total > 0 %}
+<details>
+  <summary>Albums without a cover: {{ problems.coverless.total }}</summary>
+  <ul class="problems">
+    {% for album in problems.coverless.items %}<li>{{ album.title }}{% if !album.artists.is_empty() %} — {{ album.artists }}{% endif %}{% if let Some(folder) = album.folder %} <code>{{ folder }}</code>{% endif %}</li>{% endfor %}
+  </ul>
+  {% if problems.coverless.more() > 0 %}<p>…and {{ problems.coverless.more() }} more.</p>{% endif %}
+</details>
+{% endif %}
+{% endif %}
+
 <h2>Access</h2>
 <form method="post" action="/admin/libraries/{{ library.id }}/access">
   {% for (user, has_access) in users %}

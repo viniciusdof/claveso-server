@@ -1,0 +1,45 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT relative_path, error, COUNT(*) OVER () AS \"total!: i64\"\n               FROM unreadable_files WHERE library_id = ?\n               ORDER BY relative_path LIMIT ?",
+  "describe": {
+    "columns": [
+      {
+        "name": "relative_path",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "unreadable_files",
+            "name": "relative_path"
+          }
+        }
+      },
+      {
+        "name": "error",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "unreadable_files",
+            "name": "error"
+          }
+        }
+      },
+      {
+        "name": "total!: i64",
+        "ordinal": 2,
+        "type_info": "Integer",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": [
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "6298bde8b8253cc649747356b6aa9e21b8b84c11728901ff455d1393f82c101a"
+}

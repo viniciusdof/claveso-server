@@ -131,6 +131,7 @@ pub async fn scan_library(
     for row in plan.vanished {
         vanished.entry(row.pid.clone()).or_default().push(row);
     }
+    let mut failures = Vec::new();
     let mut cache = Cache {
         db: db.clone(),
         artists: HashMap::new(),
@@ -148,9 +149,13 @@ pub async fn scan_library(
             let mut tx = db.pool().begin().await?;
             for ((file, same_path), tags) in batch.iter().zip(read) {
                 report.pending -= 1;
-                let Ok(tags) = tags else {
-                    report.failed += 1;
-                    continue;
+                let tags = match tags {
+                    Ok(tags) => tags,
+                    Err(err) => {
+                        report.failed += 1;
+                        failures.push((file.relative_path.clone(), err.to_string()));
+                        continue;
+                    }
                 };
                 let moved_from = same_path
                     .is_none()
@@ -178,6 +183,7 @@ pub async fn scan_library(
         &plan.restore,
         vanished,
         &walked,
+        &failures,
         &mut report,
     )
     .await?;
@@ -192,6 +198,7 @@ async fn reconcile(
     restore: &[i64],
     vanished: HashMap<String, Vec<Existing>>,
     walked: &Walk,
+    failures: &[(String, String)],
     report: &mut ScanReport,
 ) -> Result<(), ScanError> {
     let now = now_ms();
@@ -217,6 +224,7 @@ async fn reconcile(
     sync_album_presence(&mut tx, library_id, now).await?;
     sync_library_artists(&mut tx, library_id).await?;
     sync_album_covers(&mut tx, library_id, walked).await?;
+    sync_unreadable_files(&mut tx, library_id, failures).await?;
     search::rebuild(&mut tx).await?;
     tx.commit().await?;
     Ok(())
@@ -806,6 +814,32 @@ async fn sync_album_covers(tx: &mut Tx, library_id: i64, walked: &Walk) -> Resul
             album[0].album_id,
         )
         .with_operation("UPDATE", "albums")
+        .execute(&mut *tx)
+        .await?;
+    }
+    Ok(())
+}
+
+async fn sync_unreadable_files(
+    tx: &mut Tx,
+    library_id: i64,
+    failures: &[(String, String)],
+) -> Result<(), sqlx::Error> {
+    sqlx::query!(
+        "DELETE FROM unreadable_files WHERE library_id = ?",
+        library_id
+    )
+    .with_operation("DELETE", "unreadable_files")
+    .execute(&mut *tx)
+    .await?;
+    for (path, error) in failures {
+        sqlx::query!(
+            "INSERT INTO unreadable_files (library_id, relative_path, error) VALUES (?, ?, ?)",
+            library_id,
+            path,
+            error,
+        )
+        .with_operation("INSERT", "unreadable_files")
         .execute(&mut *tx)
         .await?;
     }

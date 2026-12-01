@@ -60,7 +60,6 @@ CREATE TABLE artists (
 CREATE INDEX artists_name_idx ON artists (name COLLATE NOCASE);
 CREATE INDEX artists_sort_idx ON artists (COALESCE(sort_name, name) COLLATE NOCASE, id);
 
--- Derived; rebuilt by each scan.
 CREATE TABLE library_artists (
     library_id INTEGER NOT NULL REFERENCES libraries (id) ON DELETE CASCADE,
     artist_id  INTEGER NOT NULL REFERENCES artists (id) ON DELETE CASCADE,
@@ -129,6 +128,13 @@ CREATE TABLE tracks (
     updated_at               INTEGER NOT NULL,
     UNIQUE (library_id, relative_path)
 ) STRICT;
+
+CREATE TABLE unreadable_files (
+    library_id    INTEGER NOT NULL REFERENCES libraries (id) ON DELETE CASCADE,
+    relative_path TEXT    NOT NULL,
+    error         TEXT    NOT NULL,
+    PRIMARY KEY (library_id, relative_path)
+) STRICT, WITHOUT ROWID;
 
 CREATE INDEX tracks_album_id_idx ON tracks (album_id);
 CREATE INDEX tracks_pid_idx ON tracks (pid);

@@ -20,6 +20,47 @@ pub struct LibraryStats {
     pub missing: i64,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Listing<T> {
+    pub items: Vec<T>,
+    pub total: i64,
+}
+
+impl<T> Listing<T> {
+    fn new(items: Vec<T>, total: Option<i64>) -> Self {
+        Self {
+            items,
+            total: total.unwrap_or(0),
+        }
+    }
+
+    #[must_use]
+    pub fn more(&self) -> i64 {
+        self.total - i64::try_from(self.items.len()).unwrap_or(i64::MAX)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CoverlessAlbum {
+    pub title: String,
+    pub artists: String,
+    pub folder: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LibraryProblems {
+    pub missing: Listing<String>,
+    pub unreadable: Listing<(String, String)>,
+    pub coverless: Listing<CoverlessAlbum>,
+}
+
+impl LibraryProblems {
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.missing.total + self.unreadable.total + self.coverless.total == 0
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct CatalogService {
     db: Database,
@@ -51,5 +92,151 @@ impl CatalogService {
             albums: row.albums,
             missing: row.missing,
         })
+    }
+
+    #[tracing::instrument(skip(self), err(level = "info"))]
+    pub async fn library_problems(
+        &self,
+        library_id: i64,
+        limit: i64,
+    ) -> Result<LibraryProblems, sqlx::Error> {
+        let missing = sqlx::query!(
+            r#"SELECT relative_path, COUNT(*) OVER () AS "total!: i64" FROM tracks
+               WHERE library_id = ? AND missing_at IS NOT NULL
+               ORDER BY relative_path LIMIT ?"#,
+            library_id,
+            limit,
+        )
+        .with_operation("SELECT", "tracks")
+        .fetch_all(self.db.pool())
+        .await?;
+        let unreadable = sqlx::query!(
+            r#"SELECT relative_path, error, COUNT(*) OVER () AS "total!: i64"
+               FROM unreadable_files WHERE library_id = ?
+               ORDER BY relative_path LIMIT ?"#,
+            library_id,
+            limit,
+        )
+        .with_operation("SELECT", "unreadable_files")
+        .fetch_all(self.db.pool())
+        .await?;
+        let coverless = sqlx::query!(
+            r#"SELECT al.title,
+                      COALESCE((SELECT group_concat(ar.name, ', ' ORDER BY aa.position)
+                                FROM album_artists aa JOIN artists ar ON ar.id = aa.artist_id
+                                WHERE aa.album_id = al.id), '') AS "artists!: String",
+                      (SELECT t.relative_path FROM tracks t
+                       WHERE t.album_id = al.id AND t.missing_at IS NULL
+                       ORDER BY t.relative_path LIMIT 1) AS "track_path?: String",
+                      COUNT(*) OVER () AS "total!: i64"
+               FROM albums al
+               WHERE al.library_id = ? AND al.missing_at IS NULL AND al.cover_path IS NULL
+               ORDER BY al.title COLLATE NOCASE LIMIT ?"#,
+            library_id,
+            limit,
+        )
+        .with_operation("SELECT", "albums")
+        .fetch_all(self.db.pool())
+        .await?;
+        Ok(LibraryProblems {
+            missing: Listing::new(
+                missing
+                    .iter()
+                    .map(|row| row.relative_path.clone())
+                    .collect(),
+                missing.first().map(|row| row.total),
+            ),
+            unreadable: Listing::new(
+                unreadable
+                    .iter()
+                    .map(|row| (row.relative_path.clone(), row.error.clone()))
+                    .collect(),
+                unreadable.first().map(|row| row.total),
+            ),
+            coverless: Listing::new(
+                coverless
+                    .iter()
+                    .map(|row| CoverlessAlbum {
+                        title: row.title.clone(),
+                        artists: row.artists.clone(),
+                        folder: row.track_path.as_deref().and_then(|path| {
+                            std::path::Path::new(path)
+                                .parent()
+                                .and_then(std::path::Path::to_str)
+                                .map(ToOwned::to_owned)
+                        }),
+                    })
+                    .collect(),
+                coverless.first().map(|row| row.total),
+            ),
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+
+    use lofty::prelude::ItemKey;
+    use tokio_util::sync::CancellationToken;
+
+    use super::*;
+    use crate::library::LibraryService;
+    use crate::testing::{TempDir, jpeg, put};
+
+    #[tokio::test]
+    async fn library_problems_list_missing_unreadable_and_coverless() {
+        let dir = TempDir::new();
+        let root = PathBuf::from(dir.child("music"));
+        let album =
+            |title: &'static str| vec![(ItemKey::AlbumTitle, title), (ItemKey::TrackArtist, "Ann")];
+        put(&root, "a/1.flac", "silence.flac", &album("Bare"));
+        put(&root, "b/1.flac", "silence.flac", &album("Covered"));
+        std::fs::write(root.join("b/cover.jpg"), jpeg(4, 4)).unwrap();
+        put(&root, "c/1.flac", "silence.flac", &album("Gone"));
+        put(&root, "c/2.mp3", "silence.mp3", &album("Gone"));
+        std::fs::write(root.join("a/broken.flac"), b"not audio").unwrap();
+        let db = Database::open_in_memory().await.unwrap();
+        let libraries = LibraryService::new(db.clone());
+        let id = libraries
+            .create("Music", root.to_str().unwrap())
+            .await
+            .unwrap();
+        let library = libraries.get(id).await.unwrap();
+        let scan = || async {
+            scan::scan_library(&db, &library, &CancellationToken::new(), |_| {})
+                .await
+                .unwrap()
+        };
+        let catalog = CatalogService::new(db.clone());
+
+        scan().await;
+        std::fs::remove_file(root.join("c/1.flac")).unwrap();
+        std::fs::remove_file(root.join("c/2.mp3")).unwrap();
+        scan().await;
+        let problems = catalog.library_problems(id, 10).await.unwrap();
+        assert_eq!(problems.missing.items, ["c/1.flac", "c/2.mp3"]);
+        assert_eq!(problems.unreadable.items.len(), 1);
+        assert_eq!(problems.unreadable.items[0].0, "a/broken.flac");
+        let coverless: Vec<_> = problems
+            .coverless
+            .items
+            .iter()
+            .map(|a| (a.title.as_str(), a.artists.as_str(), a.folder.as_deref()))
+            .collect();
+        assert_eq!(
+            coverless,
+            [("Bare", "Ann", Some("a"))],
+            "a missing album is not listed"
+        );
+
+        let capped = catalog.library_problems(id, 1).await.unwrap();
+        assert_eq!((capped.missing.total, capped.missing.more()), (2, 1));
+
+        std::fs::remove_file(root.join("a/broken.flac")).unwrap();
+        scan().await;
+        let problems = catalog.library_problems(id, 10).await.unwrap();
+        assert_eq!(problems.unreadable.total, 0, "fixed files leave the list");
+        assert!(!problems.is_empty());
     }
 }

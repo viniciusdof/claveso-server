@@ -2,7 +2,7 @@ use std::collections::HashMap;
 
 use super::{AdminSession, capitalize, render};
 use crate::auth::UserSummary;
-use crate::catalog::{LibraryStats, ScanReport, ScanStatus};
+use crate::catalog::{LibraryProblems, LibraryStats, ScanReport, ScanStatus};
 use crate::http::error::HttpError;
 use crate::library::{self, DirListing, Library, LibraryError, LibrarySummary};
 use crate::state::AppState;
@@ -14,6 +14,8 @@ use axum::response::{IntoResponse, Redirect, Response};
 use serde::Deserialize;
 
 const USER_FIELD: &str = "user_";
+
+const PROBLEMS_SHOWN: i64 = 100;
 
 #[derive(Template)]
 #[template(path = "admin/libraries.html")]
@@ -82,6 +84,7 @@ struct LibraryPage {
     library: Library,
     users: Vec<(UserSummary, bool)>,
     scan: ScanView,
+    problems: LibraryProblems,
 }
 
 #[derive(Template)]
@@ -242,7 +245,7 @@ pub(super) async fn show(
         Ok(library) => library,
         Err(err) => return HttpError::from(err).into_response(),
     };
-    let (users, granted, scan) = match tokio::try_join!(
+    let (users, granted, scan, problems) = match tokio::try_join!(
         async { state.auth().list_users().await.map_err(HttpError::from) },
         async {
             state
@@ -252,6 +255,13 @@ pub(super) async fn show(
                 .map_err(HttpError::from)
         },
         scan_view(&state, id),
+        async {
+            state
+                .catalog()
+                .library_problems(id, PROBLEMS_SHOWN)
+                .await
+                .map_err(|err| HttpError::internal(&err))
+        },
     ) {
         Ok(found) => found,
         Err(err) => return err.into_response(),
@@ -269,6 +279,7 @@ pub(super) async fn show(
             library,
             users,
             scan,
+            problems,
         },
     )
 }
