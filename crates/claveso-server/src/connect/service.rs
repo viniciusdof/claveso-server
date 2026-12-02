@@ -173,7 +173,7 @@ impl ConnectService {
         id: u64,
         expected_seq: Option<u64>,
         command: SessionCommand,
-    ) -> Option<Utf8Bytes> {
+    ) -> Utf8Bytes {
         let name = machine::command_name(&command);
         let result = match self.check_tracks(user_id, &command).await {
             Ok(()) => session.apply(command, expected_seq),
@@ -186,13 +186,16 @@ impl ConnectService {
         };
         tracing::Span::current().record("result", outcome);
         self.0.metrics.connect_command(name, outcome);
-        let err = result.err()?;
-        Some(frame(&ServerMessage::Rejected {
-            id: Some(id),
-            code: err.code().to_owned(),
-            message: err.to_string(),
-            seq: session.seq(),
-        }))
+        let seq = session.seq();
+        frame(&match result {
+            Ok(_) => ServerMessage::Accepted { id, seq },
+            Err(err) => ServerMessage::Rejected {
+                id: Some(id),
+                code: err.code().to_owned(),
+                message: err.to_string(),
+                seq,
+            },
+        })
     }
 
     #[tracing::instrument(skip(self, session))]

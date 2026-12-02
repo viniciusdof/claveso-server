@@ -9,7 +9,7 @@ use claveso_protocol::{
 use reqwest::{Method, RequestBuilder, Response, Url, header};
 use serde::de::DeserializeOwned;
 
-use crate::SdkError;
+use crate::{Connect, SdkError};
 
 /// Builder for [`Client`].
 #[derive(Clone)]
@@ -153,6 +153,16 @@ impl Client {
     pub fn connect_ws_url(&self) -> String {
         let rest = self.base_url.strip_prefix("http").unwrap_or(&self.base_url);
         format!("ws{rest}/ws/{API_VERSION}/connect")
+    }
+
+    /// Joins the user's Connect session as a player or a remote control.
+    ///
+    /// # Errors
+    ///
+    /// [`SdkError::Unauthorized`] without a valid token, [`SdkError::WebSocket`] if the
+    /// server cannot be reached.
+    pub async fn connect(&self, player: bool) -> Result<Connect, SdkError> {
+        Connect::open(self.connect_ws_url(), self.token.clone(), player).await
     }
 
     /// Server version, protocol versions and enabled features.

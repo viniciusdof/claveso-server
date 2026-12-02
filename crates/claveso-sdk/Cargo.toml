@@ -7,14 +7,18 @@ publish = false
 [dependencies]
 bytes.workspace = true
 claveso-protocol.workspace = true
+futures-util.workspace = true
 reqwest.workspace = true
 serde.workspace = true
+serde_json.workspace = true
 thiserror.workspace = true
+tokio = { workspace = true, features = ["time"] }
+tokio-tungstenite = { workspace = true, features = ["rustls-tls-native-roots"] }
 
 [dev-dependencies]
 axum.workspace = true
 claveso-server.workspace = true
-tokio = { workspace = true, features = ["time"] }
+tokio = { workspace = true, features = ["io-util"] }
 
 [lints]
 workspace = true

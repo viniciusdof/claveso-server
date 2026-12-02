@@ -71,6 +71,21 @@ pub struct SessionState {
     pub volume: u8,
 }
 
+impl SessionState {
+    /// Applies the changes of an `update` frame.
+    pub fn apply_update(&mut self, seq: u64, changes: Vec<SessionChange>) {
+        self.seq = seq;
+        for change in changes {
+            match change {
+                SessionChange::Queue { queue } => self.queue = queue,
+                SessionChange::Playback { playback } => self.playback = playback,
+                SessionChange::Volume { volume } => self.volume = volume,
+                SessionChange::ActiveDevice { device_id } => self.active_device = device_id,
+            }
+        }
+    }
+}
+
 impl Default for SessionState {
     fn default() -> Self {
         Self {
@@ -217,6 +232,13 @@ pub enum ServerMessage {
     Devices {
         /// Devices in the session.
         devices: Vec<ConnectDevice>,
+    },
+    /// A command from this device was applied, or changed nothing.
+    Accepted {
+        /// Id of the command.
+        id: u64,
+        /// Session revision that includes it.
+        seq: u64,
     },
     /// A frame from this device was refused.
     Rejected {

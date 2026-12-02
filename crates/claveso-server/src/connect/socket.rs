@@ -54,11 +54,11 @@ pub async fn serve(connect: ConnectService, mut socket: WebSocket, user: AuthUse
                     }
                     let reply = match message {
                         Message::Text(text) => match serde_json::from_str::<ClientMessage>(&text) {
-                            Ok(ClientMessage::Command { id, expected_seq, command }) => {
+                            Ok(ClientMessage::Command { id, expected_seq, command }) => Some(
                                 connect
                                     .command(user.user_id, &session, device_id, id, expected_seq, command)
-                                    .await
-                            }
+                                    .await,
+                            ),
                             Ok(ClientMessage::Hello { .. }) => {
                                 Some(invalid(session.seq(), "already joined"))
                             }

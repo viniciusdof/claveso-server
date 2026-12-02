@@ -3,8 +3,9 @@
 use std::time::Duration;
 
 use claveso_protocol::{ApiError, ApiErrorResponse};
-use reqwest::{Response, StatusCode, header};
+use reqwest::{Response, header};
 use thiserror::Error;
+use tokio_tungstenite::tungstenite;
 
 /// SDK error.
 #[derive(Debug, Error)]
@@ -16,6 +17,23 @@ pub enum SdkError {
     /// The request did not complete or the response could not be decoded.
     #[error("request failed: {0}")]
     Transport(#[from] reqwest::Error),
+
+    /// The Connect WebSocket could not be opened.
+    #[error("connect failed: {0}")]
+    WebSocket(#[from] Box<tungstenite::Error>),
+
+    /// The Connect session is not connected right now.
+    #[error("not connected to the session")]
+    Disconnected,
+
+    /// The server refused a Connect command.
+    #[error("command rejected ({code}): {message}")]
+    Rejected {
+        /// Machine-readable reason, such as `stale_seq`.
+        code: String,
+        /// Human-readable reason.
+        message: String,
+    },
 
     /// Missing, invalid or revoked token, or wrong credentials.
     #[error("unauthorized: {}", .0.message)]
@@ -50,29 +68,41 @@ pub enum SdkError {
 
 impl SdkError {
     pub(crate) async fn from_response(response: Response) -> Self {
-        let status = response.status();
+        let status = response.status().as_u16();
         let retry_after = response
             .headers()
             .get(header::RETRY_AFTER)
             .and_then(|value| value.to_str().ok()?.parse().ok())
             .map(Duration::from_secs);
-        let error = match response.json::<ApiErrorResponse>().await {
-            Ok(body) => body.error,
-            Err(_) => ApiError {
+        let body = response.bytes().await.unwrap_or_default();
+        Self::from_status(status, &body, retry_after)
+    }
+
+    pub(crate) fn from_websocket(err: tungstenite::Error) -> Self {
+        match err {
+            tungstenite::Error::Http(response) => {
+                let body = response.body().as_deref().unwrap_or_default();
+                Self::from_status(response.status().as_u16(), body, None)
+            }
+            err => Self::WebSocket(Box::new(err)),
+        }
+    }
+
+    fn from_status(status: u16, body: &[u8], retry_after: Option<Duration>) -> Self {
+        let error = serde_json::from_slice::<ApiErrorResponse>(body).map_or_else(
+            |_| ApiError {
                 code: "http_error".to_owned(),
-                message: status.canonical_reason().unwrap_or("error").to_owned(),
+                message: format!("HTTP {status}"),
                 details: Vec::new(),
             },
-        };
+            |body| body.error,
+        );
         match status {
-            StatusCode::UNAUTHORIZED => Self::Unauthorized(error),
-            StatusCode::NOT_FOUND => Self::NotFound(error),
-            StatusCode::UNPROCESSABLE_ENTITY => Self::Validation(error),
-            StatusCode::TOO_MANY_REQUESTS => Self::RateLimited { error, retry_after },
-            _ => Self::Api {
-                status: status.as_u16(),
-                error,
-            },
+            401 => Self::Unauthorized(error),
+            404 => Self::NotFound(error),
+            422 => Self::Validation(error),
+            429 => Self::RateLimited { error, retry_after },
+            _ => Self::Api { status, error },
         }
     }
 }

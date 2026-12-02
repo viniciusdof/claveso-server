@@ -159,10 +159,19 @@ mod tests {
         }
     }
 
-    async fn recv(ws: &mut Ws) -> ServerMessage {
+    async fn recv_any(ws: &mut Ws) -> ServerMessage {
         match next(ws, Duration::from_secs(5)).await {
             Some(Message::Text(text)) => serde_json::from_str(&text).unwrap(),
             other => panic!("expected a server message, got {other:?}"),
+        }
+    }
+
+    async fn recv(ws: &mut Ws) -> ServerMessage {
+        loop {
+            match recv_any(ws).await {
+                ServerMessage::Accepted { .. } => {}
+                message => return message,
+            }
         }
     }
 
@@ -278,12 +287,25 @@ mod tests {
         );
 
         command(&mut phone, 6, Some(2), SessionCommand::Pause).await;
-        for ws in [&mut phone, &mut laptop] {
-            assert!(
-                matches!(recv(ws).await, ServerMessage::Update { seq: 3, .. }),
-                "rejections went only to the laptop"
-            );
-        }
+        let mut frames = [recv_any(&mut phone).await, recv_any(&mut phone).await];
+        frames.sort_by_key(|frame| matches!(frame, ServerMessage::Update { .. }));
+        assert!(
+            matches!(
+                frames,
+                [
+                    ServerMessage::Accepted { id: 6, seq: 3 },
+                    ServerMessage::Update { seq: 3, .. }
+                ]
+            ),
+            "{frames:?}"
+        );
+        assert!(
+            matches!(
+                recv(&mut laptop).await,
+                ServerMessage::Update { seq: 3, .. }
+            ),
+            "rejections and acceptances went only to the sender"
+        );
     }
 
     #[tokio::test]
