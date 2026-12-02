@@ -1,0 +1,206 @@
+//! Connect session state, commands and changes.
+
+use crate::Id;
+use serde::{Deserialize, Serialize};
+
+/// What the session is playing, anchored in server time.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum Playback {
+    /// Nothing loaded.
+    #[default]
+    Stopped,
+    /// Queue entry `index` paused at `position_ms`.
+    Paused {
+        /// Index into the queue.
+        index: usize,
+        /// Position in the track.
+        position_ms: u64,
+    },
+    /// Queue entry `index` was at `position_ms` at server time `anchored_at_ms` and keeps moving.
+    Playing {
+        /// Index into the queue.
+        index: usize,
+        /// Position in the track at `anchored_at_ms`.
+        position_ms: u64,
+        /// Server time in Unix milliseconds.
+        anchored_at_ms: i64,
+    },
+}
+
+impl Playback {
+    /// Queue index of the current entry; `None` when stopped.
+    #[must_use]
+    pub fn index(&self) -> Option<usize> {
+        match *self {
+            Self::Stopped => None,
+            Self::Paused { index, .. } | Self::Playing { index, .. } => Some(index),
+        }
+    }
+
+    /// Position at server time `now_ms`; `None` when stopped.
+    #[must_use]
+    pub fn position_at(&self, now_ms: i64) -> Option<u64> {
+        match *self {
+            Self::Stopped => None,
+            Self::Paused { position_ms, .. } => Some(position_ms),
+            Self::Playing {
+                position_ms,
+                anchored_at_ms,
+                ..
+            } => {
+                let elapsed = u64::try_from(now_ms.saturating_sub(anchored_at_ms)).unwrap_or(0);
+                Some(position_ms.saturating_add(elapsed))
+            }
+        }
+    }
+}
+
+/// A playback session; the server holds the authoritative copy.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SessionState {
+    /// Revision, bumped by every change.
+    pub seq: u64,
+    /// Track ids in play order.
+    pub queue: Vec<Id>,
+    /// Current entry and position.
+    pub playback: Playback,
+    /// Device that renders the audio.
+    pub active_device: Option<Id>,
+    /// Volume, 0 to 100.
+    pub volume: u8,
+}
+
+impl Default for SessionState {
+    fn default() -> Self {
+        Self {
+            seq: 0,
+            queue: Vec::new(),
+            playback: Playback::Stopped,
+            active_device: None,
+            volume: 100,
+        }
+    }
+}
+
+/// A request to change a session.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum SessionCommand {
+    /// Replaces the queue and plays entry `start_index`.
+    PlayQueue {
+        /// Track ids in play order.
+        tracks: Vec<Id>,
+        /// Index of the first entry to play.
+        start_index: usize,
+    },
+    /// Resumes, or starts the queue over when stopped.
+    Resume,
+    /// Pauses.
+    Pause,
+    /// Moves within the current track.
+    Seek {
+        /// Target position.
+        position_ms: u64,
+    },
+    /// Goes to the next entry; stops after the last.
+    Next,
+    /// Restarts the track, or goes to the previous entry near its start.
+    Previous,
+    /// Plays entry `index`; needs the session revision it was based on.
+    SkipTo {
+        /// Index into the queue.
+        index: usize,
+    },
+    /// Appends tracks to the queue.
+    Enqueue {
+        /// Track ids to append.
+        tracks: Vec<Id>,
+    },
+    /// Removes entry `index` from the queue; needs the session revision it was based on.
+    Remove {
+        /// Index into the queue.
+        index: usize,
+    },
+    /// Sets the volume, 0 to 100.
+    SetVolume {
+        /// New volume.
+        volume: u8,
+    },
+    /// Moves playback to another device, keeping the position.
+    TransferTo {
+        /// Device that should render the audio.
+        device_id: Id,
+    },
+}
+
+/// One part of a session that changed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum SessionChange {
+    /// The queue changed.
+    Queue {
+        /// New queue.
+        queue: Vec<Id>,
+    },
+    /// The current entry, position or play state changed.
+    Playback {
+        /// New playback.
+        playback: Playback,
+    },
+    /// The volume changed.
+    Volume {
+        /// New volume.
+        volume: u8,
+    },
+    /// Another device renders the audio.
+    ActiveDevice {
+        /// New active device.
+        device_id: Option<Id>,
+    },
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn playing_positions_move_with_server_time() {
+        let playing = Playback::Playing {
+            index: 2,
+            position_ms: 10_000,
+            anchored_at_ms: 1_000,
+        };
+        assert_eq!(playing.index(), Some(2));
+        assert_eq!(playing.position_at(4_000), Some(13_000));
+        assert_eq!(
+            playing.position_at(500),
+            Some(10_000),
+            "skewed clocks never rewind"
+        );
+        let paused = Playback::Paused {
+            index: 0,
+            position_ms: 7,
+        };
+        assert_eq!(paused.position_at(99_999), Some(7));
+        assert_eq!(Playback::Stopped.position_at(1), None);
+    }
+
+    #[test]
+    fn commands_and_changes_travel_as_tagged_json() {
+        let command: SessionCommand =
+            serde_json::from_str(r#"{"type":"seek","position_ms":1500}"#).unwrap();
+        assert_eq!(command, SessionCommand::Seek { position_ms: 1500 });
+
+        let change = SessionChange::Playback {
+            playback: Playback::Paused {
+                index: 1,
+                position_ms: 2,
+            },
+        };
+        assert_eq!(
+            serde_json::to_string(&change).unwrap(),
+            r#"{"type":"playback","playback":{"state":"paused","index":1,"position_ms":2}}"#
+        );
+    }
+}

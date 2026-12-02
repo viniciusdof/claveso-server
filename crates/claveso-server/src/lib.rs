@@ -7,6 +7,7 @@ pub mod admin;
 pub mod auth;
 pub mod catalog;
 pub mod config;
+pub mod connect;
 pub mod db;
 pub mod error;
 pub mod http;
