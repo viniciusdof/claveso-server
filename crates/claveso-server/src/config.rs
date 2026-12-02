@@ -28,6 +28,30 @@ pub struct Config {
     pub tags: TagsConfig,
 
     pub connect: ConnectConfig,
+
+    pub scan: ScanConfig,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(default)]
+pub struct ScanConfig {
+    /// Minutes between scans of every library, starting at boot; 0 turns them off.
+    pub interval_minutes: u32,
+}
+
+impl Default for ScanConfig {
+    fn default() -> Self {
+        Self {
+            interval_minutes: 60,
+        }
+    }
+}
+
+impl ScanConfig {
+    #[must_use]
+    pub fn interval(&self) -> Option<Duration> {
+        (self.interval_minutes > 0).then(|| Duration::from_mins(u64::from(self.interval_minutes)))
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -356,17 +380,25 @@ fn apply_env_overrides(
         }
     }
 
-    apply_connect_overrides(&mut config.connect, env)
+    apply_u32_overrides(config, env)
 }
 
-fn apply_connect_overrides(
-    connect: &mut ConnectConfig,
+fn apply_u32_overrides(
+    config: &mut Config,
     env: impl Fn(&str) -> Option<String>,
 ) -> Result<(), ConfigError> {
-    let key = "CLAVESO_CONNECT_PRESENCE_GRACE_SECS";
-    if let Some(value) = env(key) {
-        connect.presence_grace_secs =
-            value
+    for (key, target) in [
+        (
+            "CLAVESO_CONNECT_PRESENCE_GRACE_SECS",
+            &mut config.connect.presence_grace_secs,
+        ),
+        (
+            "CLAVESO_SCAN_INTERVAL_MINUTES",
+            &mut config.scan.interval_minutes,
+        ),
+    ] {
+        if let Some(value) = env(key) {
+            *target = value
                 .trim()
                 .parse()
                 .map_err(|err: std::num::ParseIntError| ConfigError::InvalidEnv {
@@ -374,6 +406,7 @@ fn apply_connect_overrides(
                     value,
                     reason: err.to_string(),
                 })?;
+        }
     }
     Ok(())
 }

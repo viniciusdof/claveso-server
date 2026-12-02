@@ -5,6 +5,7 @@ pub mod auth;
 pub mod catalog;
 pub mod connect;
 pub mod error;
+pub mod history;
 pub mod id;
 pub mod info;
 pub mod library;
@@ -23,9 +24,12 @@ pub use connect::{
     SessionState,
 };
 pub use error::{ApiError, ApiErrorResponse, FieldError};
+pub use history::{
+    HistoryEntry, HistoryQuery, HistoryReceipt, PlaybackEvent, PlaybackKind, RecordHistoryRequest,
+};
 pub use id::Id;
 pub use info::{HealthResponse, HealthStatus, ServerFeatures, ServerInfo, TranscodeProfile};
-pub use library::Library;
+pub use library::{Library, ScanReport, ScanStatus};
 
 /// HTTP API version segment.
 pub const API_VERSION: &str = "v1";

@@ -40,6 +40,7 @@ pub async fn server(name: &str) -> Result<Server, Box<dyn std::error::Error>> {
     let db = Database::open(&config.storage.database_path()).await?;
     let state = AppState::new(config, db);
     let alice = state.auth().create_user("alice", "password", false).await?;
+    state.auth().create_user("root", "password", true).await?;
     let root = std::fs::canonicalize(dir.join("music"))?;
     let root = root.to_str().ok_or("non-UTF-8 temp dir")?;
     let library = state.libraries().create("Music", root).await?;

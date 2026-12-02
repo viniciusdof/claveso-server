@@ -21,7 +21,10 @@ const MAX_QUERY_CHARS: usize = 200;
 const COVER_SIZES: [u32; 2] = [256, 512];
 const COVER_CACHE_CONTROL: &str = "private, no-cache";
 
-fn page_request(offset: Option<i64>, limit: Option<i64>) -> Result<PageRequest, HttpError> {
+pub(super) fn page_request(
+    offset: Option<i64>,
+    limit: Option<i64>,
+) -> Result<PageRequest, HttpError> {
     let offset = offset.unwrap_or(0);
     let limit = limit.unwrap_or(DEFAULT_PAGE_LIMIT);
     let mut details = Vec::new();

@@ -1,7 +1,8 @@
 use axum::Json;
-use axum::extract::State;
+use axum::extract::rejection::PathRejection;
+use axum::extract::{Path, State};
 use axum::http::StatusCode;
-use claveso_protocol::{ApiErrorResponse, ApiResponse, Library};
+use claveso_protocol::{ApiErrorResponse, ApiResponse, Id, Library, ScanStatus};
 
 use crate::auth::AuthUser;
 use crate::http::error::HttpError;
@@ -49,6 +50,77 @@ pub async fn list(
     Ok(Json(ApiResponse::new(
         state.libraries().accessible(user.user_id).await?,
     )))
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/v1/libraries/{id}/scan",
+    operation_id = "startLibraryScan",
+    summary = "Scan a library",
+    description = "Starts a scan unless one is already running, and returns its status. Admins only.",
+    tag = "library",
+    security(("bearer_auth" = [])),
+    params(("id" = Id, Path, description = "Library id")),
+    responses(
+        (status = 202, description = "Scan running", body = ApiResponse<Option<ScanStatus>>),
+        (status = 400, description = "Malformed id", body = ApiErrorResponse),
+        (status = 401, description = "Missing, invalid or revoked token", body = ApiErrorResponse),
+        (status = 403, description = "Not an admin", body = ApiErrorResponse),
+        (status = 404, description = "No such library", body = ApiErrorResponse)
+    )
+)]
+pub async fn start_scan(
+    State(state): State<AppState>,
+    user: AuthUser,
+    id: Result<Path<Id>, PathRejection>,
+) -> Result<(StatusCode, Json<ApiResponse<Option<ScanStatus>>>), HttpError> {
+    let id = admin_library(&state, &user, id).await?;
+    let _started = state.scanner().start(id);
+    let status = state.scanner().status(id);
+    Ok((StatusCode::ACCEPTED, Json(ApiResponse::new(status))))
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/v1/libraries/{id}/scan",
+    operation_id = "getLibraryScan",
+    summary = "Get the latest scan of a library",
+    description = "`null` when the library was not scanned since the server started. Admins only.",
+    tag = "library",
+    security(("bearer_auth" = [])),
+    params(("id" = Id, Path, description = "Library id")),
+    responses(
+        (status = 200, description = "Latest scan", body = ApiResponse<Option<ScanStatus>>),
+        (status = 400, description = "Malformed id", body = ApiErrorResponse),
+        (status = 401, description = "Missing, invalid or revoked token", body = ApiErrorResponse),
+        (status = 403, description = "Not an admin", body = ApiErrorResponse),
+        (status = 404, description = "No such library", body = ApiErrorResponse)
+    )
+)]
+pub async fn scan_status(
+    State(state): State<AppState>,
+    user: AuthUser,
+    id: Result<Path<Id>, PathRejection>,
+) -> Result<Json<ApiResponse<Option<ScanStatus>>>, HttpError> {
+    let id = admin_library(&state, &user, id).await?;
+    Ok(Json(ApiResponse::new(state.scanner().status(id))))
+}
+
+async fn admin_library(
+    state: &AppState,
+    user: &AuthUser,
+    id: Result<Path<Id>, PathRejection>,
+) -> Result<i64, HttpError> {
+    if !user.is_admin {
+        return Err(HttpError::new(
+            StatusCode::FORBIDDEN,
+            "forbidden",
+            "Only admins can scan libraries",
+        ));
+    }
+    let id = id?.0.get();
+    state.libraries().get(id).await?;
+    Ok(id)
 }
 
 #[cfg(test)]
@@ -110,5 +182,59 @@ mod tests {
         );
         assert_eq!(body["data"][0]["name"], "Music");
         assert!(body["data"][0].get("root_path").is_none());
+    }
+
+    #[tokio::test]
+    async fn only_admins_scan_libraries() {
+        let state = AppState::new(Config::default(), Database::open_in_memory().await.unwrap());
+        let auth = state.auth();
+        auth.create_user("root", "password", true).await.unwrap();
+        auth.create_user("bob", "password", false).await.unwrap();
+        let dir = TempDir::new();
+        let id = state
+            .libraries()
+            .create("Music", &dir.child("music"))
+            .await
+            .unwrap();
+        let (root, _) = auth.login("root", "password", "phone").await.unwrap();
+        let (bob, _) = auth.login("bob", "password", "phone").await.unwrap();
+        let app = build_router(state).unwrap();
+        let send = |method: &str, uri: String, token: &str| {
+            let request = Request::builder()
+                .method(method)
+                .uri(uri)
+                .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                .body(Body::empty())
+                .unwrap();
+            let app = app.clone();
+            async move {
+                let response = app.oneshot(request).await.unwrap();
+                let status = response.status();
+                let bytes = response.into_body().collect().await.unwrap().to_bytes();
+                (status, serde_json::from_slice::<Value>(&bytes).unwrap())
+            }
+        };
+        let scan = format!("/api/v1/libraries/{id}/scan");
+
+        assert_eq!(
+            send("GET", scan.clone(), &root).await.1["data"],
+            Value::Null
+        );
+        assert_eq!(
+            send("POST", scan.clone(), &bob).await.0,
+            axum::http::StatusCode::FORBIDDEN
+        );
+        let (status, body) = send("POST", scan.clone(), &root).await;
+        assert_eq!(status, axum::http::StatusCode::ACCEPTED);
+        assert!(body["data"]["state"].is_string(), "{body}");
+        let (status, body) = send("GET", scan, &root).await;
+        assert_eq!(status, axum::http::StatusCode::OK);
+        assert!(body["data"]["state"].is_string(), "{body}");
+        assert_eq!(
+            send("POST", "/api/v1/libraries/1/scan".to_owned(), &root)
+                .await
+                .0,
+            axum::http::StatusCode::NOT_FOUND
+        );
     }
 }

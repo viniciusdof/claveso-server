@@ -1,0 +1,256 @@
+use axum::Json;
+use axum::extract::rejection::{JsonRejection, QueryRejection};
+use axum::extract::{Query, State};
+use claveso_protocol::{
+    ApiErrorResponse, ApiResponse, HistoryEntry, HistoryQuery, HistoryReceipt, Page,
+    RecordHistoryRequest,
+};
+use uuid::Uuid;
+
+use crate::auth::AuthUser;
+use crate::history::{HistoryError, NewPlayback};
+use crate::http::catalog::page_request;
+use crate::http::error::{HttpError, field_error};
+use crate::state::AppState;
+
+const MAX_BATCH: usize = 500;
+
+impl From<HistoryError> for HttpError {
+    fn from(err: HistoryError) -> Self {
+        Self::internal(&err)
+    }
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/v1/history",
+    operation_id = "recordHistory",
+    summary = "Record playbacks",
+    description = "Stores playbacks reported by this device. Safe to resend: a `client_id` is stored once.",
+    tag = "history",
+    security(("bearer_auth" = [])),
+    request_body = RecordHistoryRequest,
+    responses(
+        (status = 200, description = "Batch handled", body = ApiResponse<HistoryReceipt>),
+        (status = 400, description = "Malformed body", body = ApiErrorResponse),
+        (status = 401, description = "Missing, invalid or revoked token", body = ApiErrorResponse),
+        (status = 422, description = "Empty or too large batch, or a bad `client_id` or duration", body = ApiErrorResponse)
+    )
+)]
+pub async fn record(
+    State(state): State<AppState>,
+    user: AuthUser,
+    body: Result<Json<RecordHistoryRequest>, JsonRejection>,
+) -> Result<Json<ApiResponse<HistoryReceipt>>, HttpError> {
+    let Json(request) = body?;
+    if !(1..=MAX_BATCH).contains(&request.events.len()) {
+        return Err(HttpError::validation(vec![field_error(
+            "events",
+            "out_of_range",
+            "Must hold 1 to 500 playbacks",
+        )]));
+    }
+    let mut details = Vec::new();
+    let mut playbacks = Vec::with_capacity(request.events.len());
+    for (index, event) in request.events.into_iter().enumerate() {
+        let client_id = Uuid::parse_str(&event.client_id);
+        let listened_ms = i64::try_from(event.listened_ms);
+        if client_id.is_err() {
+            let field = format!("events[{index}].client_id");
+            details.push(field_error(&field, "invalid", "Must be a UUID"));
+        }
+        if listened_ms.is_err() {
+            let field = format!("events[{index}].listened_ms");
+            details.push(field_error(&field, "out_of_range", "Too large"));
+        }
+        if let (Ok(client_id), Ok(listened_ms)) = (client_id, listened_ms) {
+            playbacks.push(NewPlayback {
+                client_id,
+                track_id: event.track_id.get(),
+                kind: event.kind,
+                started_at: event.started_at,
+                listened_ms,
+            });
+        }
+    }
+    if !details.is_empty() {
+        return Err(HttpError::validation(details));
+    }
+    let recorded = state
+        .history()
+        .record(user.user_id, user.device_id, &playbacks)
+        .await?;
+    let skipped = playbacks.len() - recorded;
+    state.metrics().history(recorded as u64, skipped as u64);
+    Ok(Json(ApiResponse::new(HistoryReceipt {
+        recorded: u32::try_from(recorded).unwrap_or(u32::MAX),
+        skipped: u32::try_from(skipped).unwrap_or(u32::MAX),
+    })))
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/v1/history",
+    operation_id = "listHistory",
+    summary = "List the user's playbacks",
+    description = "Newest first.",
+    tag = "history",
+    security(("bearer_auth" = [])),
+    params(HistoryQuery),
+    responses(
+        (status = 200, description = "One page of playbacks", body = ApiResponse<Page<HistoryEntry>>),
+        (status = 400, description = "Malformed query string", body = ApiErrorResponse),
+        (status = 401, description = "Missing, invalid or revoked token", body = ApiErrorResponse),
+        (status = 422, description = "Invalid paging", body = ApiErrorResponse)
+    )
+)]
+pub async fn list(
+    State(state): State<AppState>,
+    user: AuthUser,
+    query: Result<Query<HistoryQuery>, QueryRejection>,
+) -> Result<Json<ApiResponse<Page<HistoryEntry>>>, HttpError> {
+    let Query(query) = query?;
+    let page = page_request(query.offset, query.limit)?;
+    Ok(Json(ApiResponse::new(
+        state.history().list(user.user_id, page).await?,
+    )))
+}
+
+#[cfg(test)]
+mod tests {
+    use axum::body::Body;
+    use axum::http::{Method, Request, StatusCode, header};
+    use http_body_util::BodyExt as _;
+    use lofty::prelude::ItemKey;
+    use serde_json::{Value, json};
+    use tower::ServiceExt as _;
+
+    use crate::config::Config;
+    use crate::db::Database;
+    use crate::http::build_router;
+    use crate::state::AppState;
+    use crate::testing::{TempDir, put, scan};
+
+    async fn call(
+        app: &axum::Router,
+        method: Method,
+        token: &str,
+        body: Option<Value>,
+    ) -> (StatusCode, Value) {
+        let uri = if body.is_some() {
+            "/api/v1/history"
+        } else {
+            "/api/v1/history?limit=10"
+        };
+        let request = Request::builder()
+            .method(method)
+            .uri(uri)
+            .header(header::AUTHORIZATION, format!("Bearer {token}"))
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(body.map_or_else(Body::empty, |body| Body::from(body.to_string())))
+            .unwrap();
+        let response = app.clone().oneshot(request).await.unwrap();
+        let status = response.status();
+        let bytes = response.into_body().collect().await.unwrap().to_bytes();
+        (status, serde_json::from_slice(&bytes).unwrap())
+    }
+
+    fn event(client_id: &str, track_id: &str, started_at: i64) -> Value {
+        json!({
+            "client_id": client_id,
+            "track_id": track_id,
+            "kind": "play",
+            "started_at": started_at,
+            "listened_ms": 1_000,
+        })
+    }
+
+    #[tokio::test]
+    async fn playbacks_are_recorded_once_and_listed_newest_first() {
+        let state = AppState::new(Config::default(), Database::open_in_memory().await.unwrap());
+        let alice = state
+            .auth()
+            .create_user("alice", "password", false)
+            .await
+            .unwrap();
+        state
+            .auth()
+            .create_user("bob", "password", false)
+            .await
+            .unwrap();
+        let dir = TempDir::new();
+        let root = dir.child("music");
+        put(
+            std::path::Path::new(&root),
+            "a.flac",
+            "silence.flac",
+            &[(ItemKey::TrackTitle, "One")],
+        );
+        let library = state.libraries().create("Music", &root).await.unwrap();
+        state
+            .libraries()
+            .set_access(library, &[alice])
+            .await
+            .unwrap();
+        scan(state.db(), &state.libraries().get(library).await.unwrap()).await;
+        let track: i64 = sqlx::query_scalar("SELECT id FROM tracks")
+            .fetch_one(state.db().pool())
+            .await
+            .unwrap();
+        let track = track.to_string();
+        let (alice_token, alice_device) = state
+            .auth()
+            .login("alice", "password", "phone")
+            .await
+            .unwrap();
+        let (bob_token, _) = state
+            .auth()
+            .login("bob", "password", "phone")
+            .await
+            .unwrap();
+        let app = build_router(state).unwrap();
+
+        let first = "6f1c1f0e-0000-4000-8000-000000000001";
+        let second = "6f1c1f0e-0000-4000-8000-000000000002";
+        let batch = json!({ "events": [
+            event(first, &track, 1_000),
+            event(second, &track, 2_000),
+            event("6f1c1f0e-0000-4000-8000-000000000003", "42", 3_000),
+        ]});
+        let (status, body) = call(&app, Method::POST, &alice_token, Some(batch.clone())).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["data"], json!({ "recorded": 2, "skipped": 1 }));
+        let (_, body) = call(&app, Method::POST, &alice_token, Some(batch)).await;
+        assert_eq!(
+            body["data"],
+            json!({ "recorded": 0, "skipped": 3 }),
+            "resending stores nothing twice"
+        );
+        let foreign =
+            json!({ "events": [event("6f1c1f0e-0000-4000-8000-000000000004", &track, 4_000)] });
+        let (_, body) = call(&app, Method::POST, &bob_token, Some(foreign)).await;
+        assert_eq!(
+            body["data"]["recorded"], 0,
+            "tracks outside the user's libraries are skipped"
+        );
+
+        let (_, body) = call(&app, Method::GET, &alice_token, None).await;
+        assert_eq!(body["data"]["total"], 2);
+        let items = body["data"]["items"].as_array().unwrap();
+        assert_eq!(items[0]["started_at"], 2_000);
+        assert_eq!(items[0]["device_id"], alice_device.device_id.to_string());
+        assert_eq!(items[1]["track_id"], track);
+        let (_, body) = call(&app, Method::GET, &bob_token, None).await;
+        assert_eq!(body["data"]["total"], 0);
+
+        let invalid = json!({ "events": [event("not-a-uuid", &track, 1)] });
+        let (status, body) = call(&app, Method::POST, &alice_token, Some(invalid)).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(body["error"]["details"][0]["field"], "events[0].client_id");
+        let empty = json!({ "events": [] });
+        assert_eq!(
+            call(&app, Method::POST, &alice_token, Some(empty)).await.0,
+            StatusCode::UNPROCESSABLE_ENTITY
+        );
+    }
+}

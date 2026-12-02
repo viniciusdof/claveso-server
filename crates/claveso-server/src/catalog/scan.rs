@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::UNIX_EPOCH;
 
-use claveso_protocol::Role;
+use claveso_protocol::{Role, ScanReport};
 use ignore::WalkBuilder;
 use sqlx_otel::QueryAnnotateExt as _;
 use thiserror::Error;
@@ -43,21 +43,6 @@ pub enum ScanError {
 
     #[error("scan task failed: {0}")]
     Task(#[from] tokio::task::JoinError),
-}
-
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct ScanReport {
-    pub found: u64,
-    pub unchanged: u64,
-    pub added: u64,
-    pub updated: u64,
-    pub moved: u64,
-    pub restored: u64,
-    pub missing: u64,
-    pub failed: u64,
-    /// Folders that could not be read; their tracks are left untouched.
-    pub unreadable_dirs: u64,
-    pub pending: u64,
 }
 
 #[derive(Debug, Default)]

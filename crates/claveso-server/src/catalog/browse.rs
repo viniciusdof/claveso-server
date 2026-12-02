@@ -13,7 +13,7 @@ pub struct PageRequest {
 }
 
 impl PageRequest {
-    fn page<T>(self, items: Vec<T>, total: i64) -> Page<T> {
+    pub(crate) fn page<T>(self, items: Vec<T>, total: i64) -> Page<T> {
         Page {
             items,
             total,

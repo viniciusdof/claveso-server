@@ -10,6 +10,7 @@ pub mod config;
 pub mod connect;
 pub mod db;
 pub mod error;
+pub mod history;
 pub mod http;
 pub mod library;
 pub mod metrics;
@@ -30,7 +31,11 @@ use crate::state::AppState;
 pub async fn run(config: Config) -> Result<(), ServerError> {
     let addr = config.server.socket_addr();
     let db = Database::open(&config.storage.database_path()).await?;
+    let scan_interval = config.scan.interval();
     let state = AppState::new(config, db.clone());
+    if let Some(interval) = scan_interval {
+        state.scanner().schedule(interval);
+    }
     let result = serve(addr, state.clone()).await;
     state.connect().shutdown().await;
     state.scanner().shutdown().await;

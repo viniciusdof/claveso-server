@@ -3,8 +3,10 @@
 use bytes::Bytes;
 use claveso_protocol::{
     API_VERSION, Album, AlbumDetail, ApiResponse, Artist, ArtistDetail, ArtistListQuery,
-    ChangePasswordRequest, CoverQuery, CurrentUser, Device, Id, Library, ListQuery, LoginRequest,
-    LoginResponse, Page, SearchQuery, SearchResults, ServerInfo, Track, UpdateProfileRequest,
+    ChangePasswordRequest, CoverQuery, CurrentUser, Device, HistoryEntry, HistoryQuery,
+    HistoryReceipt, Id, Library, ListQuery, LoginRequest, LoginResponse, Page, PlaybackEvent,
+    RecordHistoryRequest, ScanStatus, SearchQuery, SearchResults, ServerInfo, Track,
+    UpdateProfileRequest,
 };
 use reqwest::{Method, RequestBuilder, Response, Url, header};
 use serde::de::DeserializeOwned;
@@ -276,6 +278,52 @@ impl Client {
     /// See [`SdkError`].
     pub async fn libraries(&self) -> Result<Vec<Library>, SdkError> {
         self.data(self.request(Method::GET, "/libraries")).await
+    }
+
+    /// Starts scanning a library unless a scan is running; admins only.
+    ///
+    /// # Errors
+    ///
+    /// [`SdkError::Api`] with status 403 for non-admins, [`SdkError::NotFound`] for unknown libraries.
+    pub async fn start_scan(&self, library_id: Id) -> Result<Option<ScanStatus>, SdkError> {
+        let path = format!("/libraries/{library_id}/scan");
+        self.data(self.request(Method::POST, &path)).await
+    }
+
+    /// The latest scan of a library, `None` if none ran since the server started; admins only.
+    ///
+    /// # Errors
+    ///
+    /// [`SdkError::Api`] with status 403 for non-admins, [`SdkError::NotFound`] for unknown libraries.
+    pub async fn library_scan(&self, library_id: Id) -> Result<Option<ScanStatus>, SdkError> {
+        let path = format!("/libraries/{library_id}/scan");
+        self.data(self.request(Method::GET, &path)).await
+    }
+
+    /// Reports playbacks from this device; resending the same `client_id` is ignored.
+    ///
+    /// # Errors
+    ///
+    /// [`SdkError::Validation`] for an empty or oversized batch, or a bad `client_id`.
+    pub async fn record_history(
+        &self,
+        events: &[PlaybackEvent],
+    ) -> Result<HistoryReceipt, SdkError> {
+        let body = RecordHistoryRequest {
+            events: events.to_vec(),
+        };
+        self.data(self.request(Method::POST, "/history").json(&body))
+            .await
+    }
+
+    /// One page of the user's playbacks, newest first.
+    ///
+    /// # Errors
+    ///
+    /// See [`SdkError`].
+    pub async fn history(&self, query: &HistoryQuery) -> Result<Page<HistoryEntry>, SdkError> {
+        self.data(self.request(Method::GET, "/history").query(query))
+            .await
     }
 
     /// One page of artists.

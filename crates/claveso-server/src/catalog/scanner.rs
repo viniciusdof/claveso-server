@@ -1,31 +1,18 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
-use super::scan::{ScanError, ScanReport, scan_library};
+use claveso_protocol::{ScanReport, ScanStatus};
+
+use super::scan::{ScanError, scan_library};
 use crate::config::TagsConfig;
 use crate::db::{Database, now_ms};
 use crate::library::LibraryService;
 use crate::metrics::{Metrics, ScanOutcome};
+use tokio::time::MissedTickBehavior;
 use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum ScanStatus {
-    Running {
-        report: ScanReport,
-        started_at: i64,
-    },
-    Finished {
-        report: ScanReport,
-        finished_at: i64,
-        duration_ms: i64,
-    },
-    Failed {
-        error: String,
-        finished_at: i64,
-    },
-}
+use tracing::Instrument as _;
 
 #[derive(Clone)]
 pub struct Scanner(Arc<Inner>);
@@ -82,15 +69,43 @@ impl Scanner {
             );
         }
         let scanner = self.clone();
+        let scan = async move { scanner.run(library_id).await };
         self.0
             .tasks
-            .spawn(async move { scanner.run(library_id).await });
+            .spawn(scan.instrument(tracing::Span::current()));
         true
     }
 
     #[must_use]
     pub fn status(&self, library_id: i64) -> Option<ScanStatus> {
         self.statuses().get(&library_id).cloned()
+    }
+
+    /// Scans every library now and then every `interval`, until shutdown.
+    pub fn schedule(&self, interval: Duration) {
+        let scanner = self.clone();
+        self.0.tasks.spawn(async move {
+            let mut ticks = tokio::time::interval(interval);
+            ticks.set_missed_tick_behavior(MissedTickBehavior::Delay);
+            loop {
+                tokio::select! {
+                    _ = ticks.tick() => scanner.scan_all().await,
+                    () = scanner.0.cancel.cancelled() => return,
+                }
+            }
+        });
+    }
+
+    #[tracing::instrument(name = "scan.scheduled", skip(self))]
+    async fn scan_all(&self) {
+        match self.0.libraries.list().await {
+            Ok(libraries) => {
+                for library in libraries {
+                    let _started = self.start(library.id);
+                }
+            }
+            Err(err) => tracing::error!(error = %err, "cannot list libraries to scan"),
+        }
     }
 
     /// Cancels running scans and waits for them, so the database can close safely.
@@ -219,5 +234,35 @@ mod tests {
             finished(&scanner, 0).await,
             ScanStatus::Failed { .. }
         ));
+    }
+
+    #[tokio::test]
+    async fn scheduled_scans_run_at_once_then_on_every_tick_until_shutdown() {
+        let (scanner, id, dir) = scanner_with_library().await;
+        scanner.schedule(Duration::from_millis(20));
+        match finished(&scanner, id).await {
+            ScanStatus::Finished { report, .. } => assert_eq!(report.added, 1, "{report:?}"),
+            other => panic!("{other:?}"),
+        }
+
+        std::fs::copy(fixture("silence.mp3"), dir.join("b.mp3")).unwrap();
+        let picked_up = async {
+            loop {
+                if let Some(ScanStatus::Finished { report, .. }) = scanner.status(id)
+                    && report.found == 2
+                {
+                    return report;
+                }
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        };
+        let report = tokio::time::timeout(Duration::from_secs(5), picked_up)
+            .await
+            .unwrap();
+        assert_eq!((report.unchanged, report.added), (1, 1));
+
+        tokio::time::timeout(Duration::from_secs(5), scanner.shutdown())
+            .await
+            .unwrap();
     }
 }

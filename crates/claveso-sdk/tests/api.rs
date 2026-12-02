@@ -1,6 +1,8 @@
 mod common;
 
-use claveso_sdk::protocol::{ArtistListQuery, ListQuery, SearchQuery};
+use claveso_sdk::protocol::{
+    ArtistListQuery, HistoryQuery, ListQuery, PlaybackEvent, PlaybackKind, ScanStatus, SearchQuery,
+};
 use claveso_sdk::{Client, SdkError};
 use common::{server, testdata};
 
@@ -113,4 +115,45 @@ async fn manages_the_account_and_devices() {
         .login("alicia", "a-new-password", "laptop")
         .await
         .unwrap();
+}
+
+#[tokio::test]
+async fn records_history_and_lets_admins_scan() {
+    let server = server("history").await.unwrap();
+    let mut alice = Client::builder(&server.url).build().unwrap();
+    alice.login("alice", "password", "phone").await.unwrap();
+    let library = alice.libraries().await.unwrap()[0].id;
+    let albums = alice.albums(&ListQuery::default()).await.unwrap();
+    let track = alice.album(albums.items[0].id).await.unwrap().tracks[0].id;
+
+    let event = PlaybackEvent {
+        client_id: "0b7f6e9c-1d2a-4c3b-8e4f-5a6b7c8d9e0f".to_owned(),
+        track_id: track,
+        kind: PlaybackKind::Skip,
+        started_at: 1_000,
+        listened_ms: 12_000,
+    };
+    let receipt = alice
+        .record_history(std::slice::from_ref(&event))
+        .await
+        .unwrap();
+    assert_eq!((receipt.recorded, receipt.skipped), (1, 0));
+    let again = alice.record_history(&[event]).await.unwrap();
+    assert_eq!((again.recorded, again.skipped), (0, 1));
+    let history = alice.history(&HistoryQuery::default()).await.unwrap();
+    assert_eq!(history.total, 1);
+    assert_eq!(history.items[0].kind, PlaybackKind::Skip);
+    assert_eq!(history.items[0].track_id, Some(track));
+
+    assert!(matches!(
+        alice.start_scan(library).await,
+        Err(SdkError::Api { status: 403, .. })
+    ));
+    let mut root = Client::builder(&server.url).build().unwrap();
+    root.login("root", "password", "laptop").await.unwrap();
+    assert!(matches!(
+        root.library_scan(library).await.unwrap(),
+        Some(ScanStatus::Finished { .. })
+    ));
+    assert!(root.start_scan(library).await.unwrap().is_some());
 }

@@ -5,7 +5,7 @@ use std::str::FromStr;
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
-/// A Snowflake id (Twitter layout); a decimal string on the wire because it exceeds 2^53.
+/// A Snowflake id; a decimal string on the wire because it exceeds 2^53.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[cfg_attr(
     feature = "openapi",

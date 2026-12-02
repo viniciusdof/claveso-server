@@ -6,7 +6,8 @@ use lofty::tag::{ItemValue, Tag, TagItem};
 
 use tokio_util::sync::CancellationToken;
 
-use crate::catalog::scan::{ScanReport, scan_library};
+use crate::catalog::ScanReport;
+use crate::catalog::scan::scan_library;
 use crate::config::TagsConfig;
 use crate::db::Database;
 use crate::library::Library;

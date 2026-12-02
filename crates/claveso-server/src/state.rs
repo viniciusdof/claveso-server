@@ -10,6 +10,7 @@ use crate::catalog::{ArtworkService, CatalogService, Scanner};
 use crate::config::Config;
 use crate::connect::ConnectService;
 use crate::db::Database;
+use crate::history::HistoryService;
 use crate::http::auth::LoginLimiter;
 use crate::library::LibraryService;
 use crate::metrics::Metrics;
@@ -25,6 +26,7 @@ pub struct AppState {
     artwork: ArtworkService,
     streaming: StreamingService,
     connect: ConnectService,
+    history: HistoryService,
     scanner: Scanner,
     login_limiter: LoginLimiter,
     metrics: Metrics,
@@ -56,6 +58,7 @@ impl AppState {
             auth,
             artwork: ArtworkService::new(db.clone(), config.storage.covers_dir(), metrics.clone()),
             streaming: StreamingService::new(db.clone()),
+            history: HistoryService::new(db.clone()),
             libraries,
             config: Arc::new(config),
             db,
@@ -102,6 +105,11 @@ impl AppState {
     #[must_use]
     pub fn connect(&self) -> &ConnectService {
         &self.connect
+    }
+
+    #[must_use]
+    pub fn history(&self) -> &HistoryService {
+        &self.history
     }
 
     #[must_use]

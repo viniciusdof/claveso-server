@@ -206,6 +206,8 @@ CREATE TABLE playback_events (
     UNIQUE (user_id, client_id)
 ) STRICT;
 
+CREATE INDEX playback_events_user_started_idx ON playback_events (user_id, started_at);
+
 CREATE INDEX playback_events_user_id_started_at_idx ON playback_events (user_id, started_at);
 CREATE INDEX playback_events_track_id_idx ON playback_events (track_id);
 CREATE INDEX playback_events_device_id_idx ON playback_events (device_id);

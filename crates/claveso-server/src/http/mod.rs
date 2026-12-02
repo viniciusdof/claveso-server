@@ -4,6 +4,7 @@ pub mod client_ip;
 pub mod connect;
 pub mod error;
 pub mod health;
+pub mod history;
 pub mod info;
 pub mod libraries;
 pub mod observe;
@@ -59,7 +60,8 @@ impl Modify for SecurityAddon {
         (name = "library", description = "Music libraries"),
         (name = "catalog", description = "Artists, albums, tracks and search"),
         (name = "streaming", description = "Audio delivery"),
-        (name = "connect", description = "Real-time playback sessions")
+        (name = "connect", description = "Real-time playback sessions"),
+        (name = "history", description = "Listening history")
     )
 )]
 pub struct ApiDoc;
@@ -81,6 +83,7 @@ pub fn build_router(state: AppState) -> Result<Router, ServerError> {
         .routes(routes!(auth::list_devices))
         .routes(routes!(auth::revoke_device))
         .routes(routes!(libraries::list))
+        .routes(routes!(libraries::start_scan, libraries::scan_status))
         .routes(routes!(catalog::list_artists))
         .routes(routes!(catalog::get_artist))
         .routes(routes!(catalog::list_albums))
@@ -89,6 +92,7 @@ pub fn build_router(state: AppState) -> Result<Router, ServerError> {
         .routes(routes!(catalog::get_track))
         .routes(routes!(streaming::stream_track))
         .routes(routes!(connect::connect))
+        .routes(routes!(history::record, history::list))
         .routes(routes!(catalog::search))
         .with_state(state)
         .split_for_parts();

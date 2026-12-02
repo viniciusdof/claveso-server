@@ -56,6 +56,7 @@ pub struct Metrics {
     streams: opentelemetry::metrics::Counter<u64>,
     connect_sockets: opentelemetry::metrics::UpDownCounter<i64>,
     connect_commands: opentelemetry::metrics::Counter<u64>,
+    history: opentelemetry::metrics::Counter<u64>,
 }
 
 impl std::fmt::Debug for Metrics {
@@ -112,6 +113,10 @@ impl Metrics {
             connect_commands: meter
                 .u64_counter("claveso.connect.commands")
                 .with_description("Connect commands, by command and result")
+                .build(),
+            history: meter
+                .u64_counter("claveso.history.playbacks")
+                .with_description("Reported playbacks, by whether they were stored")
                 .build(),
         }
     }
@@ -216,6 +221,20 @@ impl Metrics {
                 KeyValue::new("claveso.connect.result", result),
             ],
         );
+    }
+
+    pub fn history(&self, recorded: u64, skipped: u64) {
+        for (result, count) in [("recorded", recorded), ("skipped", skipped)] {
+            if count > 0 {
+                self.history.add(
+                    count,
+                    &[opentelemetry::KeyValue::new(
+                        "claveso.history.result",
+                        result,
+                    )],
+                );
+            }
+        }
     }
 
     pub fn login(&self, channel: LoginChannel, outcome: LoginOutcome) {
