@@ -26,6 +26,30 @@ pub struct Config {
     pub auth: AuthConfig,
 
     pub tags: TagsConfig,
+
+    pub connect: ConnectConfig,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(default)]
+pub struct ConnectConfig {
+    /// How long a disconnected device stays in its session before it is dropped.
+    pub presence_grace_secs: u32,
+}
+
+impl Default for ConnectConfig {
+    fn default() -> Self {
+        Self {
+            presence_grace_secs: 30,
+        }
+    }
+}
+
+impl ConnectConfig {
+    #[must_use]
+    pub fn presence_grace(&self) -> Duration {
+        Duration::from_secs(u64::from(self.presence_grace_secs))
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -332,6 +356,25 @@ fn apply_env_overrides(
         }
     }
 
+    apply_connect_overrides(&mut config.connect, env)
+}
+
+fn apply_connect_overrides(
+    connect: &mut ConnectConfig,
+    env: impl Fn(&str) -> Option<String>,
+) -> Result<(), ConfigError> {
+    let key = "CLAVESO_CONNECT_PRESENCE_GRACE_SECS";
+    if let Some(value) = env(key) {
+        connect.presence_grace_secs =
+            value
+                .trim()
+                .parse()
+                .map_err(|err: std::num::ParseIntError| ConfigError::InvalidEnv {
+                    key,
+                    value,
+                    reason: err.to_string(),
+                })?;
+    }
     Ok(())
 }
 

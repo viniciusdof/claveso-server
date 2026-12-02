@@ -32,6 +32,7 @@ pub async fn run(config: Config) -> Result<(), ServerError> {
     let db = Database::open(&config.storage.database_path()).await?;
     let state = AppState::new(config, db.clone());
     let result = serve(addr, state.clone()).await;
+    state.connect().shutdown().await;
     state.scanner().shutdown().await;
     db.close().await;
     result?;

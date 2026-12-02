@@ -172,6 +172,23 @@ impl CatalogService {
             ),
         })
     }
+
+    #[tracing::instrument(skip(self, track_ids), fields(tracks = track_ids.len()), err(level = "info"))]
+    pub async fn can_play_all(&self, user_id: i64, track_ids: &[i64]) -> Result<bool, sqlx::Error> {
+        let distinct: std::collections::BTreeSet<_> = track_ids.iter().collect();
+        let ids = serde_json::Value::from(track_ids.to_vec()).to_string();
+        let found = sqlx::query_scalar!(
+            r#"SELECT COUNT(*) AS "n!: i64" FROM tracks t
+               JOIN library_permissions p ON p.library_id = t.library_id AND p.user_id = ?1
+               WHERE t.missing_at IS NULL AND t.id IN (SELECT value FROM json_each(?2))"#,
+            user_id,
+            ids,
+        )
+        .with_operation("SELECT", "tracks")
+        .fetch_one(self.db.pool())
+        .await?;
+        Ok(usize::try_from(found).is_ok_and(|found| found == distinct.len()))
+    }
 }
 
 #[cfg(test)]

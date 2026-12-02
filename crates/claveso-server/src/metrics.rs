@@ -54,6 +54,8 @@ pub struct Metrics {
     scan_files: opentelemetry::metrics::Counter<u64>,
     artwork: opentelemetry::metrics::Counter<u64>,
     streams: opentelemetry::metrics::Counter<u64>,
+    connect_sockets: opentelemetry::metrics::UpDownCounter<i64>,
+    connect_commands: opentelemetry::metrics::Counter<u64>,
 }
 
 impl std::fmt::Debug for Metrics {
@@ -102,6 +104,14 @@ impl Metrics {
             streams: meter
                 .u64_counter("claveso.streaming.requests")
                 .with_description("Direct track stream requests, by response kind")
+                .build(),
+            connect_sockets: meter
+                .i64_up_down_counter("claveso.connect.sockets")
+                .with_description("Open Connect WebSockets")
+                .build(),
+            connect_commands: meter
+                .u64_counter("claveso.connect.commands")
+                .with_description("Connect commands, by command and result")
                 .build(),
         }
     }
@@ -189,6 +199,22 @@ impl Metrics {
                 "claveso.streaming.result",
                 outcome,
             )],
+        );
+    }
+
+    pub fn connect_socket(&self, delta: i64) {
+        self.connect_sockets.add(delta, &[]);
+    }
+
+    pub fn connect_command(&self, command: &'static str, result: &'static str) {
+        use opentelemetry::KeyValue;
+
+        self.connect_commands.add(
+            1,
+            &[
+                KeyValue::new("claveso.connect.command", command),
+                KeyValue::new("claveso.connect.result", result),
+            ],
         );
     }
 

@@ -38,7 +38,9 @@ utoipa-axum.workspace = true
 utoipa-scalar.workspace = true
 
 [dev-dependencies]
+futures-util.workspace = true
 http-body-util.workspace = true
+tokio-tungstenite.workspace = true
 tower.workspace = true
 
 [lints]

@@ -336,6 +336,18 @@ impl AuthService {
         Ok(result.rows_affected() == 1)
     }
 
+    #[tracing::instrument(skip(self), err(level = "info"))]
+    pub async fn device_active(&self, device_id: i64) -> Result<bool, AuthError> {
+        Ok(sqlx::query_scalar!(
+            r#"SELECT EXISTS (SELECT 1 FROM devices WHERE id = ? AND revoked_at IS NULL)
+               AS "active!: bool""#,
+            device_id,
+        )
+        .with_operation("SELECT", "devices")
+        .fetch_one(self.db.pool())
+        .await?)
+    }
+
     #[tracing::instrument(name = "argon2", skip_all, fields(queue_wait_ms))]
     async fn hashing<T: Send + 'static>(
         &self,

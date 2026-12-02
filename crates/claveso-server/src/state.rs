@@ -8,6 +8,7 @@ use claveso_protocol::{
 use crate::auth::AuthService;
 use crate::catalog::{ArtworkService, CatalogService, Scanner};
 use crate::config::Config;
+use crate::connect::ConnectService;
 use crate::db::Database;
 use crate::http::auth::LoginLimiter;
 use crate::library::LibraryService;
@@ -23,6 +24,7 @@ pub struct AppState {
     catalog: CatalogService,
     artwork: ArtworkService,
     streaming: StreamingService,
+    connect: ConnectService,
     scanner: Scanner,
     login_limiter: LoginLimiter,
     metrics: Metrics,
@@ -34,16 +36,24 @@ impl AppState {
     pub fn new(config: Config, db: Database) -> Self {
         let libraries = LibraryService::new(db.clone());
         let metrics = Metrics::new();
+        let catalog = CatalogService::new(db.clone());
+        let auth = AuthService::new(db.clone(), &config.auth);
         Self {
             login_limiter: LoginLimiter::new(config.auth.login_attempts_per_minute),
-            auth: AuthService::new(db.clone(), &config.auth),
             scanner: Scanner::new(
                 db.clone(),
                 libraries.clone(),
                 config.tags.clone(),
                 metrics.clone(),
             ),
-            catalog: CatalogService::new(db.clone()),
+            connect: ConnectService::new(
+                auth.clone(),
+                catalog.clone(),
+                metrics.clone(),
+                config.connect.presence_grace(),
+            ),
+            catalog,
+            auth,
             artwork: ArtworkService::new(db.clone(), config.storage.covers_dir(), metrics.clone()),
             streaming: StreamingService::new(db.clone()),
             libraries,
@@ -90,6 +100,11 @@ impl AppState {
     }
 
     #[must_use]
+    pub fn connect(&self) -> &ConnectService {
+        &self.connect
+    }
+
+    #[must_use]
     pub fn scanner(&self) -> &Scanner {
         &self.scanner
     }
@@ -122,7 +137,7 @@ impl AppState {
             connect_protocol_version: CONNECT_PROTOCOL_VERSION,
             transcode_profiles: Vec::<TranscodeProfile>::new(),
             features: ServerFeatures {
-                connect: false,
+                connect: true,
                 transcoding: false,
                 openapi: self.config.openapi.enabled,
             },

@@ -16,9 +16,12 @@ askama = { version = "0.16.1", default-features = false, features = [
     "std",
     "urlencode",
 ] }
-axum = "0.8.9"
+axum = { version = "0.8.9", features = ["ws"] }
 bytes = "1.12.2"
 getrandom = "0.4.3"
+futures-util = { version = "0.3.34", default-features = false, features = [
+    "sink",
+] }
 ferroid = { version = "3.1.1", default-features = false, features = [
     "atomic",
     "snowflake",
@@ -69,6 +72,7 @@ tokio = { version = "1.54.1", features = [
     "sync",
 ] }
 toml = "1.2.3"
+tokio-tungstenite = "0.29.0"
 tokio-util = { version = "0.7.20", features = ["rt"] }
 tower = { version = "0.5.3", features = ["util"] }
 tower-http = { version = "0.7.1", features = [

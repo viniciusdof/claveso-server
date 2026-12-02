@@ -1,0 +1,342 @@
+use std::collections::{BTreeMap, HashMap};
+use std::future::Future;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
+
+use axum::extract::ws::Utf8Bytes;
+use claveso_protocol::{ConnectDevice, Id, ServerMessage, SessionCommand, SessionState};
+use tokio::sync::broadcast;
+use tokio_util::sync::{CancellationToken, WaitForCancellationFuture};
+use tokio_util::task::TaskTracker;
+use tokio_util::task::task_tracker::TrackedFuture;
+
+use super::machine::{self, CommandError, Context, MAX_QUEUE_LEN};
+use crate::auth::AuthService;
+use crate::catalog::CatalogService;
+use crate::db::now_ms;
+use crate::metrics::Metrics;
+
+const UPDATE_BUFFER: usize = 64;
+
+#[derive(Clone)]
+pub struct ConnectService(Arc<Inner>);
+
+struct Inner {
+    sessions: Mutex<HashMap<i64, Arc<Session>>>,
+    auth: AuthService,
+    catalog: CatalogService,
+    metrics: Metrics,
+    grace: Duration,
+    cancel: CancellationToken,
+    tasks: TaskTracker,
+}
+
+impl std::fmt::Debug for ConnectService {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ConnectService").finish_non_exhaustive()
+    }
+}
+
+pub struct Session {
+    shared: Mutex<Shared>,
+    updates: broadcast::Sender<Utf8Bytes>,
+}
+
+struct Shared {
+    state: SessionState,
+    devices: BTreeMap<Id, Presence>,
+    next_epoch: u64,
+}
+
+struct Presence {
+    device: ConnectDevice,
+    link: Link,
+}
+
+enum Link {
+    Connected { sockets: usize },
+    Grace { epoch: u64 },
+}
+
+pub struct Joined {
+    pub session: Arc<Session>,
+    pub welcome: Utf8Bytes,
+    pub updates: broadcast::Receiver<Utf8Bytes>,
+}
+
+impl ConnectService {
+    #[must_use]
+    pub fn new(
+        auth: AuthService,
+        catalog: CatalogService,
+        metrics: Metrics,
+        grace: Duration,
+    ) -> Self {
+        Self(Arc::new(Inner {
+            sessions: Mutex::new(HashMap::new()),
+            auth,
+            catalog,
+            metrics,
+            grace,
+            cancel: CancellationToken::new(),
+            tasks: TaskTracker::new(),
+        }))
+    }
+
+    #[must_use]
+    pub fn metrics(&self) -> &Metrics {
+        &self.0.metrics
+    }
+
+    /// A failed check counts as active, so a database hiccup does not drop players.
+    pub async fn revoked(&self, device_id: i64) -> bool {
+        match self.0.auth.device_active(device_id).await {
+            Ok(active) => !active,
+            Err(err) => {
+                tracing::warn!(error = %err, "cannot check device");
+                false
+            }
+        }
+    }
+
+    pub fn track<F: Future>(&self, future: F) -> TrackedFuture<F> {
+        self.0.tasks.track_future(future)
+    }
+
+    pub fn cancelled(&self) -> WaitForCancellationFuture<'_> {
+        self.0.cancel.cancelled()
+    }
+
+    /// Closes every socket and waits for them and pending presence timers.
+    pub async fn shutdown(&self) {
+        self.0.cancel.cancel();
+        self.0.tasks.close();
+        self.0.tasks.wait().await;
+    }
+
+    #[tracing::instrument(skip(self, device), fields(device_id = %device.id))]
+    pub fn join(&self, user_id: i64, device: ConnectDevice) -> Joined {
+        let session = Arc::clone(
+            lock(&self.0.sessions)
+                .entry(user_id)
+                .or_insert_with(|| Arc::new(Session::new())),
+        );
+        let mut shared = lock(&session.shared);
+        let device_id = device.id;
+        if let Some(Presence {
+            link: Link::Connected { sockets },
+            ..
+        }) = shared.devices.get_mut(&device_id)
+        {
+            *sockets += 1;
+        } else {
+            let changed = shared
+                .devices
+                .get(&device_id)
+                .is_none_or(|previous| previous.device != device);
+            let presence = Presence {
+                device,
+                link: Link::Connected { sockets: 1 },
+            };
+            shared.devices.insert(device_id, presence);
+            if changed {
+                session.send(&ServerMessage::Devices {
+                    devices: shared.device_list(),
+                });
+            }
+        }
+        let updates = session.updates.subscribe();
+        let welcome = frame(&ServerMessage::Welcome {
+            device_id,
+            server_time_ms: now_ms(),
+            session: shared.state.clone(),
+            devices: shared.device_list(),
+        });
+        drop(shared);
+        Joined {
+            session,
+            welcome,
+            updates,
+        }
+    }
+
+    #[tracing::instrument(
+        name = "connect.command",
+        skip(self, session, expected_seq, command),
+        fields(device_id = %device_id, command = machine::command_name(&command), result)
+    )]
+    pub async fn command(
+        &self,
+        user_id: i64,
+        session: &Session,
+        device_id: Id,
+        id: u64,
+        expected_seq: Option<u64>,
+        command: SessionCommand,
+    ) -> Option<Utf8Bytes> {
+        let name = machine::command_name(&command);
+        let result = match self.check_tracks(user_id, &command).await {
+            Ok(()) => session.apply(command, expected_seq),
+            Err(err) => Err(err),
+        };
+        let outcome = match &result {
+            Ok(true) => "applied",
+            Ok(false) => "unchanged",
+            Err(err) => err.code(),
+        };
+        tracing::Span::current().record("result", outcome);
+        self.0.metrics.connect_command(name, outcome);
+        let err = result.err()?;
+        Some(frame(&ServerMessage::Rejected {
+            id: Some(id),
+            code: err.code().to_owned(),
+            message: err.to_string(),
+            seq: session.seq(),
+        }))
+    }
+
+    #[tracing::instrument(skip(self, session))]
+    pub fn leave(&self, session: &Arc<Session>, device_id: Id) {
+        let epoch = {
+            let mut shared = lock(&session.shared);
+            let epoch = shared.next_epoch;
+            let Some(presence) = shared.devices.get_mut(&device_id) else {
+                return;
+            };
+            match &mut presence.link {
+                Link::Connected { sockets } if *sockets > 1 => {
+                    *sockets -= 1;
+                    return;
+                }
+                link => *link = Link::Grace { epoch },
+            }
+            shared.next_epoch += 1;
+            epoch
+        };
+        let service = self.clone();
+        let session = Arc::clone(session);
+        self.0.tasks.spawn(async move {
+            tokio::select! {
+                () = tokio::time::sleep(service.0.grace) => session.expire(device_id, epoch),
+                () = service.0.cancel.cancelled() => {}
+            }
+        });
+    }
+
+    async fn check_tracks(
+        &self,
+        user_id: i64,
+        command: &SessionCommand,
+    ) -> Result<(), CommandError> {
+        let (SessionCommand::PlayQueue { tracks, .. } | SessionCommand::Enqueue { tracks }) =
+            command
+        else {
+            return Ok(());
+        };
+        if tracks.len() > MAX_QUEUE_LEN {
+            return Err(CommandError::QueueTooLong);
+        }
+        let ids: Vec<i64> = tracks.iter().map(|id| id.get()).collect();
+        match self.0.catalog.can_play_all(user_id, &ids).await {
+            Ok(true) => Ok(()),
+            Ok(false) => Err(CommandError::UnknownTrack),
+            Err(err) => {
+                tracing::error!(error = %err, "cannot check queued tracks");
+                Err(CommandError::Internal)
+            }
+        }
+    }
+}
+
+impl Session {
+    fn new() -> Self {
+        Self {
+            shared: Mutex::new(Shared {
+                state: SessionState::default(),
+                devices: BTreeMap::new(),
+                next_epoch: 0,
+            }),
+            updates: broadcast::channel(UPDATE_BUFFER).0,
+        }
+    }
+
+    pub(super) fn seq(&self) -> u64 {
+        lock(&self.shared).state.seq
+    }
+
+    fn apply(
+        &self,
+        command: SessionCommand,
+        expected_seq: Option<u64>,
+    ) -> Result<bool, CommandError> {
+        let mut shared = lock(&self.shared);
+        let players = shared.players();
+        let ctx = Context {
+            now_ms: now_ms(),
+            players: &players,
+        };
+        let (state, changes) = machine::apply(&shared.state, command, expected_seq, ctx)?;
+        if changes.is_empty() {
+            return Ok(false);
+        }
+        shared.state = state;
+        self.send(&ServerMessage::Update {
+            seq: shared.state.seq,
+            changes,
+        });
+        Ok(true)
+    }
+
+    fn expire(&self, device_id: Id, epoch: u64) {
+        let mut shared = lock(&self.shared);
+        let still_away = matches!(
+            shared.devices.get(&device_id),
+            Some(Presence { link: Link::Grace { epoch: current }, .. }) if *current == epoch
+        );
+        if !still_away {
+            return;
+        }
+        shared.devices.remove(&device_id);
+        tracing::info!(%device_id, "device left its session");
+        let (state, changes) = machine::device_left(&shared.state, device_id, now_ms());
+        if !changes.is_empty() {
+            shared.state = state;
+            self.send(&ServerMessage::Update {
+                seq: shared.state.seq,
+                changes,
+            });
+        }
+        self.send(&ServerMessage::Devices {
+            devices: shared.device_list(),
+        });
+    }
+
+    fn send(&self, message: &ServerMessage) {
+        let _ = self.updates.send(frame(message));
+    }
+}
+
+impl Shared {
+    fn device_list(&self) -> Vec<ConnectDevice> {
+        self.devices
+            .values()
+            .map(|presence| presence.device.clone())
+            .collect()
+    }
+
+    fn players(&self) -> Vec<Id> {
+        self.devices
+            .values()
+            .filter(|p| p.device.player && matches!(p.link, Link::Connected { .. }))
+            .map(|p| p.device.id)
+            .collect()
+    }
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+pub(super) fn frame(message: &ServerMessage) -> Utf8Bytes {
+    Utf8Bytes::from(serde_json::to_string(message).unwrap_or_default())
+}

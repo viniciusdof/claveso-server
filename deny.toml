@@ -38,6 +38,10 @@ skip = [
     { crate = "syn@2", reason = "utoipa-gen and tracing-attributes use syn 2 while serde/tokio use syn 3" },
     { crate = "miniz_oxide@0.8", reason = "png 0.18 pins miniz_oxide 0.8 while lofty and tower-http use 0.9" },
     { crate = "tower-http@0.6", reason = "reqwest 0.13 uses tower-http 0.6 while claveso-server uses 0.7" },
+    { crate = "digest@0.10", reason = "axum 0.8 WebSocket handshake uses sha1 0.10 while sha2 0.11 uses digest 0.11" },
+    { crate = "block-buffer@0.10", reason = "pulled by digest 0.10 (sha1 via axum ws) alongside block-buffer 0.12" },
+    { crate = "crypto-common@0.1", reason = "pulled by digest 0.10 (sha1 via axum ws) alongside crypto-common 0.2" },
+    { crate = "cpufeatures@0.2", reason = "sha1 0.10 (via axum ws) uses cpufeatures 0.2 while sha2 0.11 uses 0.3" },
 ]
 skip-tree = []
 

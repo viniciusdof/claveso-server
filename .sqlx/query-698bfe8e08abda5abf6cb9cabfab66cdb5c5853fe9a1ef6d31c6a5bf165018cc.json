@@ -1,0 +1,21 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT COUNT(*) AS \"n!: i64\" FROM tracks t\n               JOIN library_permissions p ON p.library_id = t.library_id AND p.user_id = ?1\n               WHERE t.missing_at IS NULL AND t.id IN (SELECT value FROM json_each(?2))",
+  "describe": {
+    "columns": [
+      {
+        "name": "n!: i64",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "698bfe8e08abda5abf6cb9cabfab66cdb5c5853fe9a1ef6d31c6a5bf165018cc"
+}

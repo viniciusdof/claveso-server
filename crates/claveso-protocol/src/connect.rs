@@ -160,6 +160,77 @@ pub enum SessionChange {
     },
 }
 
+/// A device present in a session.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ConnectDevice {
+    /// Device id, as issued at login.
+    pub id: Id,
+    /// Name given at login.
+    pub name: String,
+    /// Whether it can render audio.
+    pub player: bool,
+}
+
+/// A frame a device sends over the Connect WebSocket.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum ClientMessage {
+    /// First frame: joins the session.
+    Hello {
+        /// Whether this device can render audio.
+        player: bool,
+    },
+    /// Asks to change the session.
+    Command {
+        /// Chosen by the client and echoed in a rejection.
+        id: u64,
+        /// Session revision the command was based on.
+        expected_seq: Option<u64>,
+        /// The change.
+        command: SessionCommand,
+    },
+}
+
+/// A frame the server sends over the Connect WebSocket.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum ServerMessage {
+    /// Reply to `hello`; `server_time_ms` lets the client estimate its clock offset.
+    Welcome {
+        /// This connection's device.
+        device_id: Id,
+        /// Server time in Unix milliseconds when this frame was sent.
+        server_time_ms: i64,
+        /// Current session.
+        session: SessionState,
+        /// Devices in the session.
+        devices: Vec<ConnectDevice>,
+    },
+    /// The session changed.
+    Update {
+        /// Session revision after the changes.
+        seq: u64,
+        /// What changed.
+        changes: Vec<SessionChange>,
+    },
+    /// A device joined or left.
+    Devices {
+        /// Devices in the session.
+        devices: Vec<ConnectDevice>,
+    },
+    /// A frame from this device was refused.
+    Rejected {
+        /// Id of the refused command; `None` for unreadable frames.
+        id: Option<u64>,
+        /// Machine-readable reason, such as `stale_seq`.
+        code: String,
+        /// Human-readable reason.
+        message: String,
+        /// Current session revision.
+        seq: u64,
+    },
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

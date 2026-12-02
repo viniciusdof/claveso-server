@@ -18,7 +18,10 @@ pub use catalog::{
     Album, AlbumDetail, AlbumRef, Artist, ArtistDetail, ArtistListQuery, ArtistRef, CoverQuery,
     Credit, ListQuery, Page, Role, SearchQuery, SearchResults, Track,
 };
-pub use connect::{Playback, SessionChange, SessionCommand, SessionState};
+pub use connect::{
+    ClientMessage, ConnectDevice, Playback, ServerMessage, SessionChange, SessionCommand,
+    SessionState,
+};
 pub use error::{ApiError, ApiErrorResponse, FieldError};
 pub use id::Id;
 pub use info::{HealthResponse, HealthStatus, ServerFeatures, ServerInfo, TranscodeProfile};
