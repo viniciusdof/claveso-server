@@ -1,14 +1,30 @@
 //! SDK client and builder.
 
-use claveso_protocol::API_VERSION;
+use bytes::Bytes;
+use claveso_protocol::{
+    API_VERSION, Album, AlbumDetail, ApiResponse, Artist, ArtistDetail, ArtistListQuery,
+    ChangePasswordRequest, CoverQuery, CurrentUser, Device, Id, Library, ListQuery, LoginRequest,
+    LoginResponse, Page, SearchQuery, SearchResults, ServerInfo, Track, UpdateProfileRequest,
+};
+use reqwest::{Method, RequestBuilder, Response, Url, header};
+use serde::de::DeserializeOwned;
 
 use crate::SdkError;
 
 /// Builder for [`Client`].
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct ClientBuilder {
     base_url: String,
     token: Option<String>,
+}
+
+impl std::fmt::Debug for ClientBuilder {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ClientBuilder")
+            .field("base_url", &self.base_url)
+            .field("has_token", &self.token.is_some())
+            .finish()
+    }
 }
 
 impl ClientBuilder {
@@ -32,41 +48,85 @@ impl ClientBuilder {
     ///
     /// # Errors
     ///
-    /// Returns [`SdkError::InvalidBaseUrl`] if `base_url` is invalid.
+    /// [`SdkError::InvalidBaseUrl`] unless `base_url` is an `http` or `https` URL with a host.
     pub fn build(self) -> Result<Client, SdkError> {
-        let trimmed = self.base_url.trim().trim_end_matches('/');
-        let (scheme, rest) = if trimmed
-            .as_bytes()
-            .get(..8)
-            .is_some_and(|b| b.eq_ignore_ascii_case(b"https://"))
+        let invalid = || SdkError::InvalidBaseUrl(self.base_url.clone());
+        let url = Url::parse(self.base_url.trim()).map_err(|_| invalid())?;
+        if !matches!(url.scheme(), "http" | "https")
+            || !url.has_host()
+            || url.query().is_some()
+            || url.fragment().is_some()
         {
-            ("https://", &trimmed[8..])
-        } else if trimmed
-            .as_bytes()
-            .get(..7)
-            .is_some_and(|b| b.eq_ignore_ascii_case(b"http://"))
-        {
-            ("http://", &trimmed[7..])
-        } else {
-            return Err(SdkError::InvalidBaseUrl(self.base_url));
-        };
-
-        if rest.is_empty() || rest.starts_with('/') || rest.chars().any(char::is_whitespace) {
-            return Err(SdkError::InvalidBaseUrl(self.base_url));
+            return Err(invalid());
         }
-
+        let http = reqwest::Client::builder()
+            .user_agent(concat!("claveso-sdk/", env!("CARGO_PKG_VERSION")))
+            .build()?;
         Ok(Client {
-            base_url: format!("{scheme}{rest}"),
+            http,
+            base_url: url.as_str().trim_end_matches('/').to_owned(),
             token: self.token,
         })
     }
 }
 
-/// Claveso API and Connect client.
-#[derive(Debug, Clone)]
+/// Claveso API client.
+#[derive(Clone)]
 pub struct Client {
+    http: reqwest::Client,
     base_url: String,
     token: Option<String>,
+}
+
+impl std::fmt::Debug for Client {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Client")
+            .field("base_url", &self.base_url)
+            .field("has_token", &self.token.is_some())
+            .finish_non_exhaustive()
+    }
+}
+
+/// An album cover image.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Cover {
+    /// MIME type, such as `image/jpeg`.
+    pub content_type: String,
+    /// Image bytes.
+    pub bytes: Bytes,
+}
+
+/// An open audio stream.
+#[derive(Debug)]
+pub struct TrackStream {
+    response: Response,
+}
+
+impl TrackStream {
+    /// MIME type of the audio, such as `audio/flac`.
+    #[must_use]
+    pub fn content_type(&self) -> Option<&str> {
+        self.response
+            .headers()
+            .get(header::CONTENT_TYPE)?
+            .to_str()
+            .ok()
+    }
+
+    /// Bytes this stream will deliver, from the requested offset to the end.
+    #[must_use]
+    pub fn content_length(&self) -> Option<u64> {
+        self.response.content_length()
+    }
+
+    /// Next chunk of audio; `None` at the end.
+    ///
+    /// # Errors
+    ///
+    /// [`SdkError::Transport`] if the connection fails.
+    pub async fn chunk(&mut self) -> Result<Option<Bytes>, SdkError> {
+        Ok(self.response.chunk().await?)
+    }
 }
 
 impl Client {
@@ -82,29 +142,269 @@ impl Client {
         &self.base_url
     }
 
-    /// Returns `true` if a token is set.
+    /// Bearer token, for players that fetch [`Client::stream_url`] themselves.
     #[must_use]
-    pub fn has_token(&self) -> bool {
-        self.token.is_some()
-    }
-
-    /// Returns the `/api/v1/info` URL.
-    #[must_use]
-    pub fn info_url(&self) -> String {
-        format!("{}/api/{API_VERSION}/info", self.base_url)
+    pub fn token(&self) -> Option<&str> {
+        self.token.as_deref()
     }
 
     /// Returns the `/ws/v1/connect` URL.
     #[must_use]
     pub fn connect_ws_url(&self) -> String {
-        let ws_base = if let Some(rest) = self.base_url.strip_prefix("https://") {
-            format!("wss://{rest}")
-        } else if let Some(rest) = self.base_url.strip_prefix("http://") {
-            format!("ws://{rest}")
-        } else {
-            self.base_url.clone()
+        let rest = self.base_url.strip_prefix("http").unwrap_or(&self.base_url);
+        format!("ws{rest}/ws/{API_VERSION}/connect")
+    }
+
+    /// Server version, protocol versions and enabled features.
+    ///
+    /// # Errors
+    ///
+    /// See [`SdkError`].
+    pub async fn info(&self) -> Result<ServerInfo, SdkError> {
+        self.data(self.request(Method::GET, "/info")).await
+    }
+
+    /// Logs in as a new device and keeps its token for later calls.
+    ///
+    /// # Errors
+    ///
+    /// [`SdkError::Unauthorized`] for wrong credentials, [`SdkError::RateLimited`] after too many tries.
+    pub async fn login(
+        &mut self,
+        username: &str,
+        password: &str,
+        device_name: &str,
+    ) -> Result<LoginResponse, SdkError> {
+        let body = LoginRequest {
+            username: username.to_owned(),
+            password: password.to_owned(),
+            device_name: device_name.to_owned(),
         };
-        format!("{ws_base}/ws/{API_VERSION}/connect")
+        let login: LoginResponse = self
+            .data(self.request(Method::POST, "/auth/login").json(&body))
+            .await?;
+        self.token = Some(login.token.clone());
+        Ok(login)
+    }
+
+    /// Revokes this device's token; the token is forgotten even if that fails.
+    ///
+    /// # Errors
+    ///
+    /// See [`SdkError`].
+    pub async fn logout(&mut self) -> Result<(), SdkError> {
+        let result = self.send(self.request(Method::POST, "/auth/logout")).await;
+        self.token = None;
+        result.map(drop)
+    }
+
+    /// The logged-in user.
+    ///
+    /// # Errors
+    ///
+    /// See [`SdkError`].
+    pub async fn me(&self) -> Result<CurrentUser, SdkError> {
+        self.data(self.request(Method::GET, "/me")).await
+    }
+
+    /// Renames the logged-in user.
+    ///
+    /// # Errors
+    ///
+    /// See [`SdkError`].
+    pub async fn update_profile(&self, username: &str) -> Result<CurrentUser, SdkError> {
+        let body = UpdateProfileRequest {
+            username: username.to_owned(),
+        };
+        self.data(self.request(Method::PATCH, "/me").json(&body))
+            .await
+    }
+
+    /// Changes the password and signs out every other device.
+    ///
+    /// # Errors
+    ///
+    /// See [`SdkError`].
+    pub async fn change_password(
+        &self,
+        current_password: &str,
+        new_password: &str,
+    ) -> Result<(), SdkError> {
+        let body = ChangePasswordRequest {
+            current_password: current_password.to_owned(),
+            new_password: new_password.to_owned(),
+        };
+        self.send(self.request(Method::PUT, "/me/password").json(&body))
+            .await?;
+        Ok(())
+    }
+
+    /// The user's active devices.
+    ///
+    /// # Errors
+    ///
+    /// See [`SdkError`].
+    pub async fn devices(&self) -> Result<Vec<Device>, SdkError> {
+        self.data(self.request(Method::GET, "/devices")).await
+    }
+
+    /// Revokes one of the user's devices.
+    ///
+    /// # Errors
+    ///
+    /// See [`SdkError`].
+    pub async fn revoke_device(&self, id: Id) -> Result<(), SdkError> {
+        self.send(self.request(Method::DELETE, &format!("/devices/{id}")))
+            .await?;
+        Ok(())
+    }
+
+    /// Libraries the user can access.
+    ///
+    /// # Errors
+    ///
+    /// See [`SdkError`].
+    pub async fn libraries(&self) -> Result<Vec<Library>, SdkError> {
+        self.data(self.request(Method::GET, "/libraries")).await
+    }
+
+    /// One page of artists.
+    ///
+    /// # Errors
+    ///
+    /// See [`SdkError`].
+    pub async fn artists(&self, query: &ArtistListQuery) -> Result<Page<Artist>, SdkError> {
+        self.data(self.request(Method::GET, "/artists").query(query))
+            .await
+    }
+
+    /// An artist and their albums.
+    ///
+    /// # Errors
+    ///
+    /// See [`SdkError`].
+    pub async fn artist(&self, id: Id) -> Result<ArtistDetail, SdkError> {
+        self.data(self.request(Method::GET, &format!("/artists/{id}")))
+            .await
+    }
+
+    /// One page of albums.
+    ///
+    /// # Errors
+    ///
+    /// See [`SdkError`].
+    pub async fn albums(&self, query: &ListQuery) -> Result<Page<Album>, SdkError> {
+        self.data(self.request(Method::GET, "/albums").query(query))
+            .await
+    }
+
+    /// An album and its tracks.
+    ///
+    /// # Errors
+    ///
+    /// See [`SdkError`].
+    pub async fn album(&self, id: Id) -> Result<AlbumDetail, SdkError> {
+        self.data(self.request(Method::GET, &format!("/albums/{id}")))
+            .await
+    }
+
+    /// A track.
+    ///
+    /// # Errors
+    ///
+    /// See [`SdkError`].
+    pub async fn track(&self, id: Id) -> Result<Track, SdkError> {
+        self.data(self.request(Method::GET, &format!("/tracks/{id}")))
+            .await
+    }
+
+    /// Best matching artists, albums and tracks.
+    ///
+    /// # Errors
+    ///
+    /// See [`SdkError`].
+    pub async fn search(&self, query: &SearchQuery) -> Result<SearchResults, SdkError> {
+        self.data(self.request(Method::GET, "/search").query(query))
+            .await
+    }
+
+    /// Album cover URL; needs the Bearer token.
+    #[must_use]
+    pub fn cover_url(&self, album_id: Id, size: Option<u32>) -> String {
+        let url = self.url(&format!("/albums/{album_id}/cover"));
+        match size {
+            Some(size) => format!("{url}?size={size}"),
+            None => url,
+        }
+    }
+
+    /// An album cover, as a 256 or 512 pixel JPEG or the original image.
+    ///
+    /// # Errors
+    ///
+    /// [`SdkError::NotFound`] if the album has no cover.
+    pub async fn album_cover(&self, album_id: Id, size: Option<u32>) -> Result<Cover, SdkError> {
+        let request = self
+            .request(Method::GET, &format!("/albums/{album_id}/cover"))
+            .query(&CoverQuery { size });
+        let response = self.send(request).await?;
+        let content_type = response
+            .headers()
+            .get(header::CONTENT_TYPE)
+            .and_then(|value| value.to_str().ok())
+            .unwrap_or("application/octet-stream")
+            .to_owned();
+        Ok(Cover {
+            content_type,
+            bytes: response.bytes().await?,
+        })
+    }
+
+    /// Original audio file URL; needs the Bearer token and honors `Range`.
+    #[must_use]
+    pub fn stream_url(&self, track_id: Id) -> String {
+        self.url(&format!("/tracks/{track_id}/stream"))
+    }
+
+    /// Opens a track's original file, starting `offset` bytes in.
+    ///
+    /// # Errors
+    ///
+    /// [`SdkError::Api`] with status 416 if `offset` is past the end.
+    pub async fn stream(&self, track_id: Id, offset: u64) -> Result<TrackStream, SdkError> {
+        let mut request = self.request(Method::GET, &format!("/tracks/{track_id}/stream"));
+        if offset > 0 {
+            request = request.header(header::RANGE, format!("bytes={offset}-"));
+        }
+        Ok(TrackStream {
+            response: self.send(request).await?,
+        })
+    }
+
+    fn url(&self, path: &str) -> String {
+        format!("{}/api/{API_VERSION}{path}", self.base_url)
+    }
+
+    fn request(&self, method: Method, path: &str) -> RequestBuilder {
+        let request = self.http.request(method, self.url(path));
+        match &self.token {
+            Some(token) => request.bearer_auth(token),
+            None => request,
+        }
+    }
+
+    async fn send(&self, request: RequestBuilder) -> Result<Response, SdkError> {
+        let response = request.send().await?;
+        if response.status().is_success() {
+            Ok(response)
+        } else {
+            Err(SdkError::from_response(response).await)
+        }
+    }
+
+    async fn data<T: DeserializeOwned>(&self, request: RequestBuilder) -> Result<T, SdkError> {
+        let response = self.send(request).await?;
+        Ok(response.json::<ApiResponse<T>>().await?.data)
     }
 }
 
@@ -114,52 +414,58 @@ mod tests {
 
     #[test]
     fn builds_and_normalizes_urls() {
-        let client = Client::builder("https://music.example.com/")
+        let client = Client::builder("HTTPS://music.example.com/claveso/")
             .with_token("secret-token")
             .build()
             .unwrap();
 
-        assert_eq!(client.base_url(), "https://music.example.com");
-        assert!(client.has_token());
-        assert_eq!(client.info_url(), "https://music.example.com/api/v1/info");
+        assert_eq!(client.base_url(), "https://music.example.com/claveso");
+        assert_eq!(client.token(), Some("secret-token"));
+        assert_eq!(
+            client.stream_url(Id::from(7)),
+            "https://music.example.com/claveso/api/v1/tracks/7/stream"
+        );
+        assert_eq!(
+            client.cover_url(Id::from(7), Some(256)),
+            "https://music.example.com/claveso/api/v1/albums/7/cover?size=256"
+        );
         assert_eq!(
             client.connect_ws_url(),
-            "wss://music.example.com/ws/v1/connect"
+            "wss://music.example.com/claveso/ws/v1/connect"
         );
+    }
+
+    #[test]
+    fn debug_output_never_contains_the_token() {
+        let builder = Client::builder("https://music.example.com").with_token("secret-token");
+        assert!(!format!("{builder:?}").contains("secret-token"));
+        let client = builder.build().unwrap();
+        assert!(!format!("{client:?}").contains("secret-token"));
     }
 
     #[test]
     fn converts_http_to_ws_for_connect() {
         let client = Client::builder("http://localhost:8080").build().unwrap();
-        assert!(!client.has_token());
+        assert_eq!(client.token(), None);
         assert_eq!(client.connect_ws_url(), "ws://localhost:8080/ws/v1/connect");
     }
 
     #[test]
     fn rejects_invalid_base_urls() {
-        assert!(matches!(
-            Client::builder("ftp://example.com").build(),
-            Err(SdkError::InvalidBaseUrl(_))
-        ));
-        assert!(matches!(
-            Client::builder("https://").build(),
-            Err(SdkError::InvalidBaseUrl(_))
-        ));
-        assert!(matches!(
-            Client::builder("https://music example.com").build(),
-            Err(SdkError::InvalidBaseUrl(_))
-        ));
-    }
-
-    #[test]
-    fn normalizes_uppercase_scheme() {
-        let client = Client::builder("HTTPS://music.example.com/")
-            .build()
-            .unwrap();
-        assert_eq!(client.base_url(), "https://music.example.com");
-        assert_eq!(
-            client.connect_ws_url(),
-            "wss://music.example.com/ws/v1/connect"
-        );
+        for url in [
+            "ftp://example.com",
+            "https://",
+            "https://music example.com",
+            "music.example.com",
+            "https://music.example.com/?a=1",
+        ] {
+            assert!(
+                matches!(
+                    Client::builder(url).build(),
+                    Err(SdkError::InvalidBaseUrl(_))
+                ),
+                "{url}"
+            );
+        }
     }
 }

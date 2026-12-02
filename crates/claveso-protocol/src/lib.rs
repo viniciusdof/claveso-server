@@ -14,8 +14,8 @@ pub use auth::{
     ChangePasswordRequest, CurrentUser, Device, LoginRequest, LoginResponse, UpdateProfileRequest,
 };
 pub use catalog::{
-    Album, AlbumDetail, AlbumRef, Artist, ArtistDetail, ArtistRef, Credit, Page, Role,
-    SearchResults, Track,
+    Album, AlbumDetail, AlbumRef, Artist, ArtistDetail, ArtistListQuery, ArtistRef, CoverQuery,
+    Credit, ListQuery, Page, Role, SearchQuery, SearchResults, Track,
 };
 pub use error::{ApiError, ApiErrorResponse, FieldError};
 pub use id::Id;

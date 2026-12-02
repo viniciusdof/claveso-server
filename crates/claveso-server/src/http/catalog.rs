@@ -9,11 +9,9 @@ use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse as _, Response};
 use claveso_protocol::{
-    Album, AlbumDetail, ApiErrorResponse, ApiResponse, Artist, ArtistDetail, Id, Page, Role,
-    SearchResults, Track,
+    Album, AlbumDetail, ApiErrorResponse, ApiResponse, Artist, ArtistDetail, ArtistListQuery,
+    CoverQuery, Id, ListQuery, Page, SearchQuery, SearchResults, Track,
 };
-use serde::Deserialize;
-use utoipa::IntoParams;
 
 const DEFAULT_PAGE_LIMIT: i64 = 50;
 const MAX_PAGE_LIMIT: i64 = 500;
@@ -22,36 +20,6 @@ const MAX_SEARCH_LIMIT: i64 = 100;
 const MAX_QUERY_CHARS: usize = 200;
 const COVER_SIZES: [u32; 2] = [256, 512];
 const COVER_CACHE_CONTROL: &str = "private, no-cache";
-
-#[derive(Debug, Deserialize, IntoParams)]
-#[into_params(parameter_in = Query)]
-pub struct ListParams {
-    /// Only items from this library.
-    library_id: Option<Id>,
-    /// Index of the first item; defaults to 0.
-    offset: Option<i64>,
-    /// Items per page, 1 to 500; defaults to 50.
-    limit: Option<i64>,
-}
-
-impl ListParams {
-    fn page(&self) -> Result<PageRequest, HttpError> {
-        page_request(self.offset, self.limit)
-    }
-}
-
-#[derive(Debug, Deserialize, IntoParams)]
-#[into_params(parameter_in = Query)]
-pub struct ArtistListParams {
-    /// Only artists credited with this role; artists and album artists when omitted.
-    role: Option<Role>,
-    /// Only items from this library.
-    library_id: Option<Id>,
-    /// Index of the first item; defaults to 0.
-    offset: Option<i64>,
-    /// Items per page, 1 to 500; defaults to 50.
-    limit: Option<i64>,
-}
 
 fn page_request(offset: Option<i64>, limit: Option<i64>) -> Result<PageRequest, HttpError> {
     let offset = offset.unwrap_or(0);
@@ -70,17 +38,6 @@ fn page_request(offset: Option<i64>, limit: Option<i64>) -> Result<PageRequest, 
     }
 }
 
-#[derive(Debug, Deserialize, IntoParams)]
-#[into_params(parameter_in = Query)]
-pub struct SearchParams {
-    /// Words to look for in names and titles; each matches as a prefix.
-    q: String,
-    /// Only items from this library.
-    library_id: Option<Id>,
-    /// Maximum results per kind, 1 to 100; defaults to 20.
-    limit: Option<i64>,
-}
-
 #[utoipa::path(
     get,
     path = "/api/v1/artists",
@@ -89,7 +46,7 @@ pub struct SearchParams {
     description = "Artists with an available track or album in a library the user can access, by sort name.",
     tag = "catalog",
     security(("bearer_auth" = [])),
-    params(ArtistListParams),
+    params(ArtistListQuery),
     responses(
         (status = 200, description = "One page of artists", body = ApiResponse<Page<Artist>>),
         (status = 400, description = "Malformed query string", body = ApiErrorResponse),
@@ -100,7 +57,7 @@ pub struct SearchParams {
 pub async fn list_artists(
     State(state): State<AppState>,
     user: AuthUser,
-    params: Result<Query<ArtistListParams>, QueryRejection>,
+    params: Result<Query<ArtistListQuery>, QueryRejection>,
 ) -> Result<Json<ApiResponse<Page<Artist>>>, HttpError> {
     let Query(params) = params?;
     let page = state
@@ -150,7 +107,7 @@ pub async fn get_artist(
     description = "Available albums in the libraries the user can access, by sort title.",
     tag = "catalog",
     security(("bearer_auth" = [])),
-    params(ListParams),
+    params(ListQuery),
     responses(
         (status = 200, description = "One page of albums", body = ApiResponse<Page<Album>>),
         (status = 400, description = "Malformed query string", body = ApiErrorResponse),
@@ -161,12 +118,16 @@ pub async fn get_artist(
 pub async fn list_albums(
     State(state): State<AppState>,
     user: AuthUser,
-    params: Result<Query<ListParams>, QueryRejection>,
+    params: Result<Query<ListQuery>, QueryRejection>,
 ) -> Result<Json<ApiResponse<Page<Album>>>, HttpError> {
     let Query(params) = params?;
     let page = state
         .catalog()
-        .albums(user.user_id, params.library_id.map(Id::get), params.page()?)
+        .albums(
+            user.user_id,
+            params.library_id.map(Id::get),
+            page_request(params.offset, params.limit)?,
+        )
         .await
         .map_err(|err| HttpError::internal(&err))?;
     Ok(Json(ApiResponse::new(page)))
@@ -198,13 +159,6 @@ pub async fn get_album(
     )
 }
 
-#[derive(Debug, Deserialize, IntoParams)]
-#[into_params(parameter_in = Query)]
-pub struct CoverParams {
-    /// Longest side in pixels, 256 or 512; the original image when omitted.
-    size: Option<u32>,
-}
-
 #[utoipa::path(
     get,
     path = "/api/v1/albums/{id}/cover",
@@ -213,7 +167,7 @@ pub struct CoverParams {
     description = "The original image, or a JPEG thumbnail. Honors `If-None-Match`.",
     tag = "catalog",
     security(("bearer_auth" = [])),
-    params(("id" = Id, Path, description = "Album id"), CoverParams),
+    params(("id" = Id, Path, description = "Album id"), CoverQuery),
     responses(
         (status = 200, description = "The cover image", content(
             (Vec<u8> = "image/jpeg"),
@@ -231,7 +185,7 @@ pub async fn get_album_cover(
     State(state): State<AppState>,
     user: AuthUser,
     id: Result<Path<Id>, PathRejection>,
-    params: Result<Query<CoverParams>, QueryRejection>,
+    params: Result<Query<CoverQuery>, QueryRejection>,
     headers: HeaderMap,
 ) -> Result<Response, HttpError> {
     let id = id?.0.get();
@@ -318,7 +272,7 @@ pub async fn get_track(
     description = "Full-text search over artist names, album titles and artists, and track titles, artists and albums, best matches first. Accents and case are ignored.",
     tag = "catalog",
     security(("bearer_auth" = [])),
-    params(SearchParams),
+    params(SearchQuery),
     responses(
         (status = 200, description = "Best matches per kind", body = ApiResponse<SearchResults>),
         (status = 400, description = "Malformed query string", body = ApiErrorResponse),
@@ -329,7 +283,7 @@ pub async fn get_track(
 pub async fn search(
     State(state): State<AppState>,
     user: AuthUser,
-    params: Result<Query<SearchParams>, QueryRejection>,
+    params: Result<Query<SearchQuery>, QueryRejection>,
 ) -> Result<Json<ApiResponse<SearchResults>>, HttpError> {
     let Query(params) = params?;
     let query = params.q.trim();

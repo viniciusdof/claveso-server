@@ -8,6 +8,7 @@ edition = "2024"
 
 [workspace.dependencies]
 claveso-protocol = { path = "crates/claveso-protocol" }
+claveso-server = { path = "crates/claveso-server" }
 
 argon2 = "0.6.0"
 askama = { version = "0.16.1", default-features = false, features = [
@@ -16,6 +17,7 @@ askama = { version = "0.16.1", default-features = false, features = [
     "urlencode",
 ] }
 axum = "0.8.9"
+bytes = "1.12.2"
 getrandom = "0.4.3"
 ferroid = { version = "3.1.1", default-features = false, features = [
     "atomic",
@@ -39,6 +41,13 @@ opentelemetry-otlp = { version = "0.33.1", default-features = false, features = 
     "reqwest-rustls",
 ] }
 opentelemetry_sdk = "0.33.1"
+reqwest = { version = "0.13.5", default-features = false, features = [
+    "gzip",
+    "json",
+    "query",
+    "rustls",
+    "zstd",
+] }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
 sha2 = "0.11.3"

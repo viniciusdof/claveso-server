@@ -221,3 +221,65 @@ pub struct SearchResults {
     /// Matching tracks.
     pub tracks: Vec<Track>,
 }
+
+/// Paging and library filter for album lists.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(
+    feature = "openapi",
+    derive(utoipa::IntoParams),
+    into_params(parameter_in = Query)
+)]
+pub struct ListQuery {
+    /// Only items from this library.
+    pub library_id: Option<Id>,
+    /// Index of the first item; defaults to 0.
+    pub offset: Option<i64>,
+    /// Items per page, 1 to 500; defaults to 50.
+    pub limit: Option<i64>,
+}
+
+/// Paging and filters for artist lists.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(
+    feature = "openapi",
+    derive(utoipa::IntoParams),
+    into_params(parameter_in = Query)
+)]
+pub struct ArtistListQuery {
+    /// Only artists credited with this role; artists and album artists when omitted.
+    pub role: Option<Role>,
+    /// Only items from this library.
+    pub library_id: Option<Id>,
+    /// Index of the first item; defaults to 0.
+    pub offset: Option<i64>,
+    /// Items per page, 1 to 500; defaults to 50.
+    pub limit: Option<i64>,
+}
+
+/// Full-text search query.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(
+    feature = "openapi",
+    derive(utoipa::IntoParams),
+    into_params(parameter_in = Query)
+)]
+pub struct SearchQuery {
+    /// Words to look for in names and titles; each matches as a prefix.
+    pub q: String,
+    /// Only items from this library.
+    pub library_id: Option<Id>,
+    /// Maximum results per kind, 1 to 100; defaults to 20.
+    pub limit: Option<i64>,
+}
+
+/// Album cover size.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(
+    feature = "openapi",
+    derive(utoipa::IntoParams),
+    into_params(parameter_in = Query)
+)]
+pub struct CoverQuery {
+    /// Longest side in pixels, 256 or 512; the original image when omitted.
+    pub size: Option<u32>,
+}

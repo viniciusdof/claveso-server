@@ -5,8 +5,16 @@ edition.workspace = true
 publish = false
 
 [dependencies]
+bytes.workspace = true
 claveso-protocol.workspace = true
+reqwest.workspace = true
+serde.workspace = true
 thiserror.workspace = true
+
+[dev-dependencies]
+axum.workspace = true
+claveso-server.workspace = true
+tokio = { workspace = true, features = ["time"] }
 
 [lints]
 workspace = true
