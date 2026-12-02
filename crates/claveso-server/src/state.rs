@@ -35,7 +35,12 @@ impl AppState {
         Self {
             login_limiter: LoginLimiter::new(config.auth.login_attempts_per_minute),
             auth: AuthService::new(db.clone(), &config.auth),
-            scanner: Scanner::new(db.clone(), libraries.clone(), metrics.clone()),
+            scanner: Scanner::new(
+                db.clone(),
+                libraries.clone(),
+                config.tags.clone(),
+                metrics.clone(),
+            ),
             catalog: CatalogService::new(db.clone()),
             artwork: ArtworkService::new(db.clone(), config.storage.covers_dir(), metrics.clone()),
             libraries,

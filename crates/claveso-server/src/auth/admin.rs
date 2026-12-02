@@ -93,15 +93,27 @@ impl AuthService {
         if !user.is_admin {
             return Err(AuthError::InvalidCredentials);
         }
+        let token = self
+            .open_admin_session(user.id, Some(&user.password_hash))
+            .await?;
         let user = AdminUser {
             user_id: user.id,
             username: user.username,
         };
-        Ok((self.start_admin_session(&user).await?, user))
+        Ok((token, user))
     }
 
-    #[tracing::instrument(skip_all, fields(user_id = %user.user_id))]
     pub async fn start_admin_session(&self, user: &AdminUser) -> Result<String, AuthError> {
+        self.open_admin_session(user.user_id, None).await
+    }
+
+    /// With `verified_hash`, fails if the password changed since it was checked.
+    #[tracing::instrument(skip(self, verified_hash))]
+    async fn open_admin_session(
+        &self,
+        user_id: i64,
+        verified_hash: Option<&str>,
+    ) -> Result<String, AuthError> {
         let now = now_ms();
         sqlx::query!("DELETE FROM admin_sessions WHERE expires_at <= ?", now)
             .with_operation("DELETE", "admin_sessions")
@@ -114,18 +126,24 @@ impl AuthService {
         let id = self.db.new_id()?;
         let limits = self.admin_sessions;
         let expires_at = now.saturating_add(AdminSessionLimits::ms(limits.idle.min(limits.max)));
-        sqlx::query!(
+        let inserted = sqlx::query!(
             "INSERT INTO admin_sessions (id, user_id, token_hash, created_at, expires_at)
-             VALUES (?, ?, ?, ?, ?)",
+             SELECT ?1, id, ?2, ?3, ?4 FROM users
+             WHERE id = ?5 AND (?6 IS NULL OR password_hash = ?6)",
             id,
-            user.user_id,
             token_hash,
             now,
             expires_at,
+            user_id,
+            verified_hash,
         )
         .with_operation("INSERT", "admin_sessions")
         .execute(self.db.pool())
-        .await?;
+        .await?
+        .rows_affected();
+        if inserted == 0 {
+            return Err(AuthError::InvalidCredentials);
+        }
         Ok(token)
     }
 

@@ -1,6 +1,6 @@
 {
   "db_name": "SQLite",
-  "query": "SELECT ar.id AS \"id!\", ar.name, ar.sort_name, ar.musicbrainz_id FROM artists ar\n               WHERE EXISTS (SELECT 1 FROM library_artists la\n                             JOIN library_permissions p ON p.library_id = la.library_id\n                             WHERE la.artist_id = ar.id AND p.user_id = ?1\n                               AND (?2 IS NULL OR la.library_id = ?2))\n               ORDER BY COALESCE(ar.sort_name, ar.name) COLLATE NOCASE, ar.id\n               LIMIT ?3 OFFSET ?4",
+  "query": "SELECT ar.id AS \"id!\", ar.name, ar.sort_name, ar.musicbrainz_id FROM artists ar\n               WHERE EXISTS (SELECT 1 FROM library_artists la\n                             JOIN library_permissions p ON p.library_id = la.library_id\n                             WHERE la.artist_id = ar.id AND p.user_id = ?1\n                               AND (?2 IS NULL OR la.library_id = ?2)\n                               AND (la.role = ?5\n                                    OR ?5 IS NULL AND la.role IN ('artist', 'album_artist')))\n               ORDER BY COALESCE(ar.sort_name, ar.name) COLLATE NOCASE, ar.id\n               LIMIT ?3 OFFSET ?4",
   "describe": {
     "columns": [
       {
@@ -49,7 +49,7 @@
       }
     ],
     "parameters": {
-      "Right": 4
+      "Right": 5
     },
     "nullable": [
       false,
@@ -58,5 +58,5 @@
       true
     ]
   },
-  "hash": "57f6ee76bc251e3acdf544db1a6d30c55d899e1ae27cf372779ba42b03256b35"
+  "hash": "d24956c9d6f48d99a93c74f26f49ae1b32afff3407c27243e87939d079aa96ac"
 }

@@ -204,9 +204,15 @@ mod tests {
             .unwrap();
         let library = libraries.get(id).await.unwrap();
         let scan = || async {
-            scan::scan_library(&db, &library, &CancellationToken::new(), |_| {})
-                .await
-                .unwrap()
+            scan::scan_library(
+                &db,
+                &library,
+                &crate::config::TagsConfig::default(),
+                &CancellationToken::new(),
+                |_| {},
+            )
+            .await
+            .unwrap()
         };
         let catalog = CatalogService::new(db.clone());
 

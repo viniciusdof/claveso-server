@@ -83,10 +83,19 @@ pub struct DeviceSummary {
     pub last_seen_at: Option<i64>,
 }
 
+fn valid_username(username: &str) -> Result<&str, AuthError> {
+    let username = username.trim();
+    if username.is_empty() {
+        return Err(AuthError::EmptyUsername);
+    }
+    Ok(username)
+}
+
 struct Credentials {
     id: i64,
     username: String,
     is_admin: bool,
+    password_hash: String,
 }
 
 #[derive(Debug, Clone)]
@@ -156,19 +165,18 @@ impl AuthService {
         username: &'a str,
         password: &str,
     ) -> Result<(&'a str, String), AuthError> {
-        let username = username.trim();
-        if username.is_empty() {
-            return Err(AuthError::EmptyUsername);
-        }
+        let username = valid_username(username)?;
+        Ok((username, self.hash_new_password(password).await?))
+    }
+
+    async fn hash_new_password(&self, password: &str) -> Result<String, AuthError> {
         if password.chars().count() < self.min_password_chars {
             return Err(AuthError::PasswordTooShort(self.min_password_chars));
         }
         let password = password.to_owned();
-        let password_hash = self
-            .hashing(move || password::hash(&password))
+        self.hashing(move || password::hash(&password))
             .await?
-            .map_err(|err| AuthError::Hashing(err.to_string()))?;
-        Ok((username, password_hash))
+            .map_err(|err| AuthError::Hashing(err.to_string()))
     }
 
     /// Unknown users cost the same Argon2 run as wrong passwords.
@@ -200,6 +208,7 @@ impl AuthService {
                 id: user.id,
                 username: user.username,
                 is_admin: user.is_admin,
+                password_hash: user.password_hash,
             }),
             _ => Err(AuthError::InvalidCredentials),
         }
@@ -218,19 +227,24 @@ impl AuthService {
         let token_hash = token_hash.as_slice();
         let device_id = self.db.new_id()?;
         let now = now_ms();
-        sqlx::query!(
+        // A password change during the Argon2 run must not leave this token alive.
+        let inserted = sqlx::query!(
             "INSERT INTO devices (id, user_id, name, token_hash, created_at, last_seen_at)
-             VALUES (?, ?, ?, ?, ?, ?)",
+             SELECT ?1, id, ?2, ?3, ?4, ?4 FROM users WHERE id = ?5 AND password_hash = ?6",
             device_id,
-            user.id,
             device_name,
             token_hash,
             now,
-            now,
+            user.id,
+            user.password_hash,
         )
         .with_operation("INSERT", "devices")
         .execute(self.db.pool())
-        .await?;
+        .await?
+        .rows_affected();
+        if inserted == 0 {
+            return Err(AuthError::InvalidCredentials);
+        }
 
         tracing::info!(user_id = %user.id, %device_id, "device token issued");
         Ok((

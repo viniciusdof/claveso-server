@@ -1,12 +1,15 @@
 use std::path::Path;
 use std::str::FromStr as _;
 
+use claveso_protocol::Role;
 use lofty::file::FileType;
 use lofty::picture::{Picture, PictureType};
 use lofty::prelude::*;
 use lofty::tag::Tag;
 use lofty::tag::items::Timestamp;
 use sha2::{Digest as _, Sha256};
+
+use crate::config::TagsConfig;
 
 pub const AUDIO_EXTENSIONS: [&str; 15] = [
     "aac", "aif", "aiff", "ape", "flac", "m4a", "m4b", "mp3", "mp4", "mpc", "ogg", "opus", "spx",
@@ -40,6 +43,38 @@ pub struct TrackTags {
     pub bit_depth: Option<u8>,
     pub channels: Option<u8>,
     pub has_cover: bool,
+    pub credits: Vec<TagCredit>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TagCredit {
+    pub role: Role,
+    pub name: String,
+    pub instrument: Option<String>,
+}
+
+const ROLE_KEYS: [(Role, ItemKey); 12] = [
+    (Role::Composer, ItemKey::Composer),
+    (Role::Composer, ItemKey::Writer),
+    (Role::Lyricist, ItemKey::Lyricist),
+    (Role::Conductor, ItemKey::Conductor),
+    (Role::Arranger, ItemKey::Arranger),
+    (Role::Producer, ItemKey::Producer),
+    (Role::Engineer, ItemKey::Engineer),
+    (Role::Mixer, ItemKey::MixEngineer),
+    (Role::DjMixer, ItemKey::MixDj),
+    (Role::Remixer, ItemKey::Remixer),
+    (Role::Director, ItemKey::Director),
+    (Role::Performer, ItemKey::Performer),
+];
+
+/// Changes whenever tag parsing changes, so the next scan re-reads every file.
+const PARSER_VERSION: u32 = 1;
+
+#[must_use]
+pub fn fingerprint(rules: &TagsConfig) -> String {
+    let key = format!("{PARSER_VERSION}\u{1f}{rules:?}");
+    hex(&Sha256::digest(key.as_bytes())[..16])
 }
 
 impl TrackTags {
@@ -71,12 +106,16 @@ pub fn is_audio(path: &Path) -> bool {
         .is_some_and(|ext| AUDIO_EXTENSIONS.contains(&ext.to_ascii_lowercase().as_str()))
 }
 
-pub fn read(path: &Path) -> Result<TrackTags, lofty::error::FileParseError> {
+pub fn read(path: &Path, rules: &TagsConfig) -> Result<TrackTags, lofty::error::FileParseError> {
     let file = lofty::read_from_path(path)?;
     let stem = path
         .file_stem()
         .map_or_else(String::new, |stem| stem.to_string_lossy().into_owned());
-    let mut tags = from_tag(file.primary_tag().or_else(|| file.first_tag()), &stem);
+    let mut tags = from_tag(
+        file.primary_tag().or_else(|| file.first_tag()),
+        &stem,
+        rules,
+    );
 
     let properties = file.properties();
     tags.format = format_name(file.file_type());
@@ -110,7 +149,7 @@ pub fn cover_rank(path: &Path) -> Option<usize> {
     Some(name * EXTENSIONS.len() + extension)
 }
 
-fn from_tag(tag: Option<&Tag>, file_stem: &str) -> TrackTags {
+fn from_tag(tag: Option<&Tag>, file_stem: &str, rules: &TagsConfig) -> TrackTags {
     let Some(tag) = tag else {
         return TrackTags {
             title: file_stem.to_owned(),
@@ -124,11 +163,21 @@ fn from_tag(tag: Option<&Tag>, file_stem: &str) -> TrackTags {
             .map(ToOwned::to_owned)
     };
 
-    let mut artists = values(tag, ItemKey::TrackArtists);
-    if artists.is_empty() {
-        artists = values(tag, ItemKey::TrackArtist);
-    }
-    let mut album_artists = values(tag, ItemKey::AlbumArtist);
+    let split = |key: ItemKey, separators: &[String]| {
+        split_values(tag.get_strings(key), separators, &rules.split_exceptions)
+    };
+    let artists_of = |multi: ItemKey, single: ItemKey| {
+        let multi = split(multi, &[]);
+        if multi.is_empty() {
+            split(single, &rules.artist_separators)
+        } else {
+            multi
+        }
+    };
+    let ids = |key: ItemKey| split(key, &[";".to_owned()]);
+
+    let artists = artists_of(ItemKey::TrackArtists, ItemKey::TrackArtist);
+    let mut album_artists = artists_of(ItemKey::AlbumArtists, ItemKey::AlbumArtist);
     if album_artists.is_empty() {
         album_artists.clone_from(&artists);
     }
@@ -149,19 +198,20 @@ fn from_tag(tag: Option<&Tag>, file_stem: &str) -> TrackTags {
             .unwrap_or_else(|| file_stem.to_owned()),
         sort_title: text(ItemKey::TrackTitleSortOrder),
         artists,
-        artist_mbids: values(tag, ItemKey::MusicBrainzArtistId),
+        artist_mbids: ids(ItemKey::MusicBrainzArtistId),
         album: tag
             .album()
             .map(|album| album.trim().to_owned())
             .filter(|album| !album.is_empty()),
         sort_album: text(ItemKey::AlbumTitleSortOrder),
         album_artists,
-        album_artist_mbids: values(tag, ItemKey::MusicBrainzReleaseArtistId),
+        album_artist_mbids: ids(ItemKey::MusicBrainzReleaseArtistId),
         track_number: tag.track(),
         disc_number: tag.disk(),
         release_date,
         is_compilation: text(ItemKey::FlagCompilation).is_some_and(|flag| flag == "1"),
-        genres: values(tag, ItemKey::Genre),
+        genres: split(ItemKey::Genre, &rules.genre_separators),
+        credits: credits(tag, rules),
         isrc: text(ItemKey::Isrc),
         mb_recording_id: text(ItemKey::MusicBrainzRecordingId),
         mb_track_id: text(ItemKey::MusicBrainzTrackId),
@@ -171,16 +221,99 @@ fn from_tag(tag: Option<&Tag>, file_stem: &str) -> TrackTags {
     }
 }
 
-/// All values of a multi-value item, also splitting `;`-joined single values.
-fn values(tag: &Tag, key: ItemKey) -> Vec<String> {
+fn credits(tag: &Tag, rules: &TagsConfig) -> Vec<TagCredit> {
+    let mut credits: Vec<TagCredit> = Vec::new();
+    for (role, key) in ROLE_KEYS {
+        let names = split_values(
+            tag.get_strings(key),
+            &rules.role_separators,
+            &rules.split_exceptions,
+        );
+        for value in names {
+            let (name, instrument) = match role {
+                Role::Performer => performer(&value),
+                _ => (value.as_str(), None),
+            };
+            let credit = TagCredit {
+                role,
+                name: name.to_owned(),
+                instrument: instrument.map(ToOwned::to_owned),
+            };
+            let duplicate = credits.iter().any(|seen| {
+                seen.role == credit.role
+                    && seen.instrument == credit.instrument
+                    && seen.name.eq_ignore_ascii_case(&credit.name)
+            });
+            if !duplicate {
+                credits.push(credit);
+            }
+        }
+    }
+    credits
+}
+
+fn performer(value: &str) -> (&str, Option<&str>) {
+    value
+        .strip_suffix(')')
+        .and_then(|rest| rest.rsplit_once(" ("))
+        .map_or((value, None), |(name, instrument)| {
+            (name.trim(), Some(instrument.trim()))
+        })
+}
+
+fn split_values<'a>(
+    values: impl Iterator<Item = &'a str>,
+    separators: &[String],
+    exceptions: &[String],
+) -> Vec<String> {
     let mut found: Vec<String> = Vec::new();
-    for value in tag.get_strings(key).flat_map(|value| value.split(';')) {
-        let value = value.trim();
-        if !value.is_empty() && !found.iter().any(|seen| seen.eq_ignore_ascii_case(value)) {
-            found.push(value.to_owned());
+    for value in values.flat_map(|value| split_value(value, separators, exceptions)) {
+        if !found.iter().any(|seen| seen.eq_ignore_ascii_case(&value)) {
+            found.push(value);
         }
     }
     found
+}
+
+fn split_value(value: &str, separators: &[String], exceptions: &[String]) -> Vec<String> {
+    let lower = value.to_ascii_lowercase();
+    let protected: Vec<std::ops::Range<usize>> = exceptions
+        .iter()
+        .filter(|exception| !exception.is_empty())
+        .flat_map(|exception| {
+            let exception = exception.to_ascii_lowercase();
+            lower
+                .match_indices(&exception)
+                .map(|(start, matched)| start..start + matched.len())
+                .collect::<Vec<_>>()
+        })
+        .collect();
+    let mut parts = Vec::new();
+    let mut start = 0;
+    let mut chars = lower.char_indices();
+    while let Some((at, _)) = chars.next() {
+        let separator = separators.iter().find(|separator| {
+            !separator.is_empty()
+                && lower[at..].starts_with(&separator.to_ascii_lowercase())
+                && !protected
+                    .iter()
+                    .any(|range| range.start < at + separator.len() && at < range.end)
+        });
+        if let Some(separator) = separator {
+            parts.push(&value[start..at]);
+            start = at + separator.len();
+            while chars.clone().next().is_some_and(|(next, _)| next < start) {
+                chars.next();
+            }
+        }
+    }
+    parts.push(&value[start..]);
+    parts
+        .into_iter()
+        .map(str::trim)
+        .filter(|part| !part.is_empty())
+        .map(ToOwned::to_owned)
+        .collect()
 }
 
 /// Keeps the tag's precision: `2024`, `2024-05` or `2024-05-03`.
@@ -282,7 +415,7 @@ mod tests {
             (ItemKey::MusicBrainzTrackId, "mb-track"),
             (ItemKey::FlagCompilation, "1"),
         ]);
-        let tags = from_tag(Some(&tag), "file");
+        let tags = from_tag(Some(&tag), "file", &TagsConfig::default());
 
         assert_eq!(tags.title, "Song");
         assert_eq!(
@@ -303,8 +436,102 @@ mod tests {
     }
 
     #[test]
+    fn separators_respect_exceptions_and_case() {
+        let seps = |list: &[&str]| list.iter().map(|&s| s.to_owned()).collect::<Vec<_>>();
+        let artists = seps(&[" / ", " feat. ", "; "]);
+        assert_eq!(
+            split_value("Alice FEAT. Bob / Carol", &artists, &[]),
+            ["Alice", "Bob", "Carol"]
+        );
+        assert_eq!(
+            split_value(
+                "Simon / Garfunkel feat. Ann",
+                &artists,
+                &seps(&["simon / garfunkel"])
+            ),
+            ["Simon / Garfunkel", "Ann"]
+        );
+        assert_eq!(
+            split_value("AC/DC", &seps(&["/"]), &seps(&["AC/DC"])),
+            ["AC/DC"]
+        );
+        assert_eq!(split_value("Björk;", &seps(&[";"]), &[]), ["Björk"]);
+    }
+
+    #[test]
+    fn single_artist_tags_are_split_but_multi_valued_ones_are_not() {
+        let rules = TagsConfig::default();
+        let single = tag(&[(ItemKey::TrackArtist, "Alice feat. Bob")]);
+        assert_eq!(
+            from_tag(Some(&single), "f", &rules).artists,
+            ["Alice", "Bob"]
+        );
+        let multi = tag(&[
+            (ItemKey::TrackArtists, "Alice feat. Bob"),
+            (ItemKey::TrackArtist, "ignored"),
+        ]);
+        assert_eq!(
+            from_tag(Some(&multi), "f", &rules).artists,
+            ["Alice feat. Bob"]
+        );
+
+        let none = TagsConfig {
+            artist_separators: Vec::new(),
+            ..rules
+        };
+        assert_eq!(
+            from_tag(Some(&single), "f", &none).artists,
+            ["Alice feat. Bob"]
+        );
+    }
+
+    #[test]
+    fn maps_participant_roles_and_performer_instruments() {
+        let tags = from_tag(
+            Some(&tag(&[
+                (ItemKey::Composer, "Bach/Vivaldi"),
+                (ItemKey::Writer, "bach"),
+                (ItemKey::Producer, "Rick"),
+                (ItemKey::Performer, "Yo-Yo Ma (cello)"),
+                (ItemKey::Performer, "Choir"),
+                (ItemKey::Genre, "Baroque, Classical"),
+            ])),
+            "f",
+            &TagsConfig::default(),
+        );
+        let credits: Vec<_> = tags
+            .credits
+            .iter()
+            .map(|c| (c.role, c.name.as_str(), c.instrument.as_deref()))
+            .collect();
+        assert_eq!(
+            credits,
+            [
+                (Role::Composer, "Bach", None),
+                (Role::Composer, "Vivaldi", None),
+                (Role::Producer, "Rick", None),
+                (Role::Performer, "Yo-Yo Ma", Some("cello")),
+                (Role::Performer, "Choir", None),
+            ],
+            "writer duplicates of a composer are dropped"
+        );
+        assert_eq!(tags.genres, ["Baroque", "Classical"]);
+    }
+
+    #[test]
+    fn fingerprint_changes_with_the_rules() {
+        let rules = TagsConfig::default();
+        let other = TagsConfig {
+            genre_separators: Vec::new(),
+            ..rules.clone()
+        };
+        assert_eq!(fingerprint(&rules), fingerprint(&rules.clone()));
+        assert_ne!(fingerprint(&rules), fingerprint(&other));
+    }
+
+    #[test]
     fn untagged_files_use_the_file_name() {
-        let tags = from_tag(None, "01 - Intro");
+        let tags = from_tag(None, "01 - Intro", &TagsConfig::default());
         assert_eq!(tags.title, "01 - Intro");
         assert!(tags.artists.is_empty() && tags.album.is_none());
     }
@@ -342,7 +569,7 @@ mod tests {
             let path = Path::new(env!("CARGO_MANIFEST_DIR"))
                 .join("testdata")
                 .join(file);
-            let tags = read(&path).unwrap();
+            let tags = read(&path, &TagsConfig::default()).unwrap();
             assert_eq!(tags.format, format);
             assert_eq!(tags.title, "silence");
             // Short MP3s get a bitrate-based estimate, so allow slack.

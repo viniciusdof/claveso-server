@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO devices (id, user_id, name, token_hash, created_at, last_seen_at)\n             SELECT ?1, id, ?2, ?3, ?4, ?4 FROM users WHERE id = ?5 AND password_hash = ?6",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 6
+    },
+    "nullable": []
+  },
+  "hash": "199b7eedde1c9c15fa461dd545725a069e7a8d5f59dff4a46ea2c5cb97cfdf8a"
+}

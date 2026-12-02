@@ -9,7 +9,7 @@ use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse as _, Response};
 use claveso_protocol::{
-    Album, AlbumDetail, ApiErrorResponse, ApiResponse, Artist, ArtistDetail, Id, Page,
+    Album, AlbumDetail, ApiErrorResponse, ApiResponse, Artist, ArtistDetail, Id, Page, Role,
     SearchResults, Track,
 };
 use serde::Deserialize;
@@ -36,20 +36,37 @@ pub struct ListParams {
 
 impl ListParams {
     fn page(&self) -> Result<PageRequest, HttpError> {
-        let offset = self.offset.unwrap_or(0);
-        let limit = self.limit.unwrap_or(DEFAULT_PAGE_LIMIT);
-        let mut details = Vec::new();
-        if offset < 0 {
-            details.push(field_error("offset", "out_of_range", "Must be at least 0"));
-        }
-        if !(1..=MAX_PAGE_LIMIT).contains(&limit) {
-            details.push(field_error("limit", "out_of_range", "Must be 1 to 500"));
-        }
-        if details.is_empty() {
-            Ok(PageRequest { offset, limit })
-        } else {
-            Err(HttpError::validation(details))
-        }
+        page_request(self.offset, self.limit)
+    }
+}
+
+#[derive(Debug, Deserialize, IntoParams)]
+#[into_params(parameter_in = Query)]
+pub struct ArtistListParams {
+    /// Only artists credited with this role; artists and album artists when omitted.
+    role: Option<Role>,
+    /// Only items from this library.
+    library_id: Option<Id>,
+    /// Index of the first item; defaults to 0.
+    offset: Option<i64>,
+    /// Items per page, 1 to 500; defaults to 50.
+    limit: Option<i64>,
+}
+
+fn page_request(offset: Option<i64>, limit: Option<i64>) -> Result<PageRequest, HttpError> {
+    let offset = offset.unwrap_or(0);
+    let limit = limit.unwrap_or(DEFAULT_PAGE_LIMIT);
+    let mut details = Vec::new();
+    if offset < 0 {
+        details.push(field_error("offset", "out_of_range", "Must be at least 0"));
+    }
+    if !(1..=MAX_PAGE_LIMIT).contains(&limit) {
+        details.push(field_error("limit", "out_of_range", "Must be 1 to 500"));
+    }
+    if details.is_empty() {
+        Ok(PageRequest { offset, limit })
+    } else {
+        Err(HttpError::validation(details))
     }
 }
 
@@ -72,7 +89,7 @@ pub struct SearchParams {
     description = "Artists with an available track or album in a library the user can access, by sort name.",
     tag = "catalog",
     security(("bearer_auth" = [])),
-    params(ListParams),
+    params(ArtistListParams),
     responses(
         (status = 200, description = "One page of artists", body = ApiResponse<Page<Artist>>),
         (status = 400, description = "Malformed query string", body = ApiErrorResponse),
@@ -83,12 +100,17 @@ pub struct SearchParams {
 pub async fn list_artists(
     State(state): State<AppState>,
     user: AuthUser,
-    params: Result<Query<ListParams>, QueryRejection>,
+    params: Result<Query<ArtistListParams>, QueryRejection>,
 ) -> Result<Json<ApiResponse<Page<Artist>>>, HttpError> {
     let Query(params) = params?;
     let page = state
         .catalog()
-        .artists(user.user_id, params.library_id.map(Id::get), params.page()?)
+        .artists(
+            user.user_id,
+            params.library_id.map(Id::get),
+            params.role,
+            page_request(params.offset, params.limit)?,
+        )
         .await
         .map_err(|err| HttpError::internal(&err))?;
     Ok(Json(ApiResponse::new(page)))
@@ -402,6 +424,7 @@ mod tests {
         crate::catalog::scan::scan_library(
             state.db(),
             &library,
+            &crate::config::TagsConfig::default(),
             &tokio_util::sync::CancellationToken::new(),
             |_| {},
         )
@@ -528,6 +551,7 @@ mod tests {
         crate::catalog::scan::scan_library(
             state.db(),
             &library,
+            &crate::config::TagsConfig::default(),
             &tokio_util::sync::CancellationToken::new(),
             |_| {},
         )

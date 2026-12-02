@@ -1,6 +1,6 @@
 {
   "db_name": "SQLite",
-  "query": "SELECT t.id AS \"id!\", t.library_id AS \"library_id!\", t.title AS \"title!\",\n                      t.album_id AS \"album_id\", al.title AS \"album_title?\",\n                      t.track_number, t.disc_number, t.duration_ms AS \"duration_ms!\",\n                      t.format AS \"format!\", t.bitrate_kbps, t.sample_rate_hz, t.bit_depth,\n                      t.channels, t.isrc, t.musicbrainz_recording_id, t.musicbrainz_track_id,\n                      (SELECT json_group_array(json_object('id', CAST(ar.id AS TEXT), 'name', ar.name)\n                                               ORDER BY ta.position)\n                       FROM track_artists ta JOIN artists ar ON ar.id = ta.artist_id\n                       WHERE ta.track_id = t.id) AS \"artists!: Json<Vec<ArtistRef>>\",\n                      (SELECT json_group_array(g.name ORDER BY g.name)\n                       FROM track_genres tg JOIN genres g ON g.id = tg.genre_id\n                       WHERE tg.track_id = t.id) AS \"genres!: Json<Vec<String>>\"\n               FROM json_each(?1) ids\n               JOIN tracks t ON t.id = ids.value\n               JOIN library_permissions p ON p.library_id = t.library_id AND p.user_id = ?2\n               LEFT JOIN albums al ON al.id = t.album_id\n               WHERE t.missing_at IS NULL\n               ORDER BY ids.key",
+  "query": "SELECT t.id AS \"id!\", t.library_id AS \"library_id!\", t.title AS \"title!\",\n                      t.album_id AS \"album_id\", al.title AS \"album_title?\",\n                      t.track_number, t.disc_number, t.duration_ms AS \"duration_ms!\",\n                      t.format AS \"format!\", t.bitrate_kbps, t.sample_rate_hz, t.bit_depth,\n                      t.channels, t.isrc, t.musicbrainz_recording_id, t.musicbrainz_track_id,\n                      (SELECT json_group_array(json_object('id', CAST(ar.id AS TEXT), 'name', ar.name)\n                                               ORDER BY ta.position)\n                       FROM track_artists ta JOIN artists ar ON ar.id = ta.artist_id\n                       WHERE ta.track_id = t.id AND ta.role = 'artist')\n                        AS \"artists!: Json<Vec<ArtistRef>>\",\n                      (SELECT json_group_array(json_object(\n                                  'role', ta.role,\n                                  'instrument', NULLIF(ta.instrument, ''),\n                                  'artist', json_object('id', CAST(ar.id AS TEXT), 'name', ar.name))\n                              ORDER BY ta.position)\n                       FROM track_artists ta JOIN artists ar ON ar.id = ta.artist_id\n                       WHERE ta.track_id = t.id AND ta.role != 'artist')\n                        AS \"credits!: Json<Vec<Credit>>\",\n                      (SELECT json_group_array(g.name ORDER BY g.name)\n                       FROM track_genres tg JOIN genres g ON g.id = tg.genre_id\n                       WHERE tg.track_id = t.id) AS \"genres!: Json<Vec<String>>\"\n               FROM json_each(?1) ids\n               JOIN tracks t ON t.id = ids.value\n               JOIN library_permissions p ON p.library_id = t.library_id AND p.user_id = ?2\n               LEFT JOIN albums al ON al.id = t.album_id\n               WHERE t.missing_at IS NULL\n               ORDER BY ids.key",
   "describe": {
     "columns": [
       {
@@ -186,8 +186,14 @@
         "origin": "Expression"
       },
       {
-        "name": "genres!: Json<Vec<String>>",
+        "name": "credits!: Json<Vec<Credit>>",
         "ordinal": 17,
+        "type_info": "Null",
+        "origin": "Expression"
+      },
+      {
+        "name": "genres!: Json<Vec<String>>",
+        "ordinal": 18,
         "type_info": "Text",
         "origin": "Expression"
       }
@@ -213,8 +219,9 @@
       true,
       true,
       true,
+      true,
       true
     ]
   },
-  "hash": "2a68ea90f835aaa818bcc7ac18b7b49748001e50e9abf63f6c324f0232e1a988"
+  "hash": "14b58e78f70068e20a38d4eef4fe454df848c455b3dc86c131f88a6993954ae2"
 }

@@ -13,6 +13,73 @@ pub struct ArtistRef {
     pub name: String,
 }
 
+/// How an artist took part in a track.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum Role {
+    /// Track artist.
+    Artist,
+    /// Album artist.
+    AlbumArtist,
+    /// Composer or writer.
+    Composer,
+    /// Lyricist.
+    Lyricist,
+    /// Conductor.
+    Conductor,
+    /// Arranger.
+    Arranger,
+    /// Producer.
+    Producer,
+    /// Recording engineer.
+    Engineer,
+    /// Mix engineer.
+    Mixer,
+    /// DJ mixer.
+    DjMixer,
+    /// Remixer.
+    Remixer,
+    /// Director.
+    Director,
+    /// Performer, usually with an instrument.
+    Performer,
+}
+
+impl Role {
+    /// The `snake_case` name used on the wire.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Artist => "artist",
+            Self::AlbumArtist => "album_artist",
+            Self::Composer => "composer",
+            Self::Lyricist => "lyricist",
+            Self::Conductor => "conductor",
+            Self::Arranger => "arranger",
+            Self::Producer => "producer",
+            Self::Engineer => "engineer",
+            Self::Mixer => "mixer",
+            Self::DjMixer => "dj_mixer",
+            Self::Remixer => "remixer",
+            Self::Director => "director",
+            Self::Performer => "performer",
+        }
+    }
+}
+
+/// A credited participant other than the track artists.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct Credit {
+    /// Role in the track.
+    pub role: Role,
+    /// Instrument or voice, for performers.
+    pub instrument: Option<String>,
+    /// The credited artist.
+    pub artist: ArtistRef,
+}
+
 /// An album reference inside a track.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
@@ -99,6 +166,8 @@ pub struct Track {
     pub title: String,
     /// Track artists, in tag order.
     pub artists: Vec<ArtistRef>,
+    /// Composers, producers, performers and other credits, by role.
+    pub credits: Vec<Credit>,
     /// Album, when tagged.
     pub album: Option<AlbumRef>,
     /// Track number on its disc.

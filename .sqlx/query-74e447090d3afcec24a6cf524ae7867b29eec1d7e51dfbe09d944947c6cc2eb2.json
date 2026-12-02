@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT tags_fingerprint FROM scan_state WHERE library_id = ?",
+  "describe": {
+    "columns": [
+      {
+        "name": "tags_fingerprint",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "scan_state",
+            "name": "tags_fingerprint"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "74e447090d3afcec24a6cf524ae7867b29eec1d7e51dfbe09d944947c6cc2eb2"
+}

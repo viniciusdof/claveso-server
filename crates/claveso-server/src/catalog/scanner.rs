@@ -3,6 +3,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Instant;
 
 use super::scan::{ScanError, ScanReport, scan_library};
+use crate::config::TagsConfig;
 use crate::db::{Database, now_ms};
 use crate::library::LibraryService;
 use crate::metrics::{Metrics, ScanOutcome};
@@ -32,6 +33,7 @@ pub struct Scanner(Arc<Inner>);
 struct Inner {
     db: Database,
     libraries: LibraryService,
+    rules: TagsConfig,
     metrics: Metrics,
     status: Mutex<HashMap<i64, ScanStatus>>,
     cancel: CancellationToken,
@@ -46,10 +48,16 @@ impl std::fmt::Debug for Scanner {
 
 impl Scanner {
     #[must_use]
-    pub fn new(db: Database, libraries: LibraryService, metrics: Metrics) -> Self {
+    pub fn new(
+        db: Database,
+        libraries: LibraryService,
+        rules: TagsConfig,
+        metrics: Metrics,
+    ) -> Self {
         Self(Arc::new(Inner {
             db,
             libraries,
+            rules,
             metrics,
             status: Mutex::new(HashMap::new()),
             cancel: CancellationToken::new(),
@@ -97,14 +105,20 @@ impl Scanner {
         let started = Instant::now();
         let result = match self.0.libraries.get(library_id).await {
             Ok(library) => {
-                scan_library(&self.0.db, &library, &self.0.cancel, |report| {
-                    if let Some(ScanStatus::Running {
-                        report: current, ..
-                    }) = self.statuses().get_mut(&library_id)
-                    {
-                        *current = report;
-                    }
-                })
+                scan_library(
+                    &self.0.db,
+                    &library,
+                    &self.0.rules,
+                    &self.0.cancel,
+                    |report| {
+                        if let Some(ScanStatus::Running {
+                            report: current, ..
+                        }) = self.statuses().get_mut(&library_id)
+                        {
+                            *current = report;
+                        }
+                    },
+                )
                 .await
             }
             Err(err) => {
@@ -164,7 +178,11 @@ mod tests {
         let db = Database::open_in_memory().await.unwrap();
         let libraries = LibraryService::new(db.clone());
         let id = libraries.create("Music", dir.path()).await.unwrap();
-        (Scanner::new(db, libraries, Metrics::new()), id, dir)
+        (
+            Scanner::new(db, libraries, TagsConfig::default(), Metrics::new()),
+            id,
+            dir,
+        )
     }
 
     async fn finished(scanner: &Scanner, library_id: i64) -> ScanStatus {

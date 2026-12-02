@@ -13,12 +13,14 @@ getrandom.workspace = true
 ferroid.workspace = true
 governor.workspace = true
 ipnet.workspace = true
+ignore.workspace = true
 image.workspace = true
 lofty.workspace = true
 opentelemetry.workspace = true
 opentelemetry-otlp.workspace = true
 opentelemetry_sdk.workspace = true
 serde.workspace = true
+serde_json.workspace = true
 sha2.workspace = true
 sqlx.workspace = true
 sqlx-otel.workspace = true
@@ -37,7 +39,6 @@ utoipa-scalar.workspace = true
 
 [dev-dependencies]
 http-body-util.workspace = true
-serde_json.workspace = true
 tower.workspace = true
 
 [lints]

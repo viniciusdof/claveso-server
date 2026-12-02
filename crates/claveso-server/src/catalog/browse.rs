@@ -1,6 +1,7 @@
 use super::{CatalogService, search};
 use claveso_protocol::{
-    Album, AlbumDetail, AlbumRef, Artist, ArtistDetail, ArtistRef, Page, SearchResults, Track,
+    Album, AlbumDetail, AlbumRef, Artist, ArtistDetail, ArtistRef, Credit, Page, Role,
+    SearchResults, Track,
 };
 use sqlx::types::Json;
 use sqlx_otel::QueryAnnotateExt as _;
@@ -28,16 +29,21 @@ impl CatalogService {
         &self,
         user_id: i64,
         library_id: Option<i64>,
+        role: Option<Role>,
         page: PageRequest,
     ) -> Result<Page<Artist>, sqlx::Error> {
+        let role = role.map(Role::as_str);
         let total = sqlx::query_scalar!(
             r#"SELECT COUNT(*) AS "n!: i64" FROM artists ar
                WHERE EXISTS (SELECT 1 FROM library_artists la
                              JOIN library_permissions p ON p.library_id = la.library_id
                              WHERE la.artist_id = ar.id AND p.user_id = ?1
-                               AND (?2 IS NULL OR la.library_id = ?2))"#,
+                               AND (?2 IS NULL OR la.library_id = ?2)
+                               AND (la.role = ?3
+                                    OR ?3 IS NULL AND la.role IN ('artist', 'album_artist')))"#,
             user_id,
             library_id,
+            role,
         )
         .with_operation("SELECT", "artists")
         .fetch_one(self.db.pool())
@@ -48,13 +54,16 @@ impl CatalogService {
                WHERE EXISTS (SELECT 1 FROM library_artists la
                              JOIN library_permissions p ON p.library_id = la.library_id
                              WHERE la.artist_id = ar.id AND p.user_id = ?1
-                               AND (?2 IS NULL OR la.library_id = ?2))
+                               AND (?2 IS NULL OR la.library_id = ?2)
+                               AND (la.role = ?5
+                                    OR ?5 IS NULL AND la.role IN ('artist', 'album_artist')))
                ORDER BY COALESCE(ar.sort_name, ar.name) COLLATE NOCASE, ar.id
                LIMIT ?3 OFFSET ?4"#,
             user_id,
             library_id,
             page.limit,
             page.offset,
+            role,
         )
         .with_operation("SELECT", "artists")
         .fetch_all(self.db.pool())
@@ -286,7 +295,16 @@ impl CatalogService {
                       (SELECT json_group_array(json_object('id', CAST(ar.id AS TEXT), 'name', ar.name)
                                                ORDER BY ta.position)
                        FROM track_artists ta JOIN artists ar ON ar.id = ta.artist_id
-                       WHERE ta.track_id = t.id) AS "artists!: Json<Vec<ArtistRef>>",
+                       WHERE ta.track_id = t.id AND ta.role = 'artist')
+                        AS "artists!: Json<Vec<ArtistRef>>",
+                      (SELECT json_group_array(json_object(
+                                  'role', ta.role,
+                                  'instrument', NULLIF(ta.instrument, ''),
+                                  'artist', json_object('id', CAST(ar.id AS TEXT), 'name', ar.name))
+                              ORDER BY ta.position)
+                       FROM track_artists ta JOIN artists ar ON ar.id = ta.artist_id
+                       WHERE ta.track_id = t.id AND ta.role != 'artist')
+                        AS "credits!: Json<Vec<Credit>>",
                       (SELECT json_group_array(g.name ORDER BY g.name)
                        FROM track_genres tg JOIN genres g ON g.id = tg.genre_id
                        WHERE tg.track_id = t.id) AS "genres!: Json<Vec<String>>"
@@ -316,6 +334,7 @@ impl CatalogService {
                 library_id: row.library_id.into(),
                 title: row.title,
                 artists: row.artists.0,
+                credits: row.credits.0,
                 track_number: row.track_number,
                 disc_number: row.disc_number,
                 duration_ms: row.duration_ms,
@@ -340,6 +359,7 @@ mod tests {
 
     use super::*;
     use crate::catalog::scan::scan_library;
+    use crate::config::TagsConfig;
     use crate::db::Database;
     use crate::library::LibraryService;
     use crate::testing::{TempDir, put, user};
@@ -417,9 +437,15 @@ mod tests {
                 .unwrap();
             libraries.set_access(id, &[user]).await.unwrap();
             let library = libraries.get(id).await.unwrap();
-            scan_library(&db, &library, &CancellationToken::new(), |_| {})
-                .await
-                .unwrap();
+            scan_library(
+                &db,
+                &library,
+                &crate::config::TagsConfig::default(),
+                &CancellationToken::new(),
+                |_| {},
+            )
+            .await
+            .unwrap();
             ids.push(id);
         }
         let [music, books] = ids.try_into().unwrap();
@@ -477,7 +503,7 @@ mod tests {
     #[tokio::test]
     async fn lists_and_details_only_cover_granted_libraries() {
         let f = fixture().await;
-        let artists = f.catalog.artists(f.alice, None, ALL).await.unwrap();
+        let artists = f.catalog.artists(f.alice, None, None, ALL).await.unwrap();
         let names: Vec<_> = artists.items.iter().map(|a| a.name.as_str()).collect();
         assert_eq!((names, artists.total), (vec!["Beyoncé", "Radiohead"], 2));
 
@@ -553,9 +579,15 @@ mod tests {
             .tracks;
         std::fs::remove_file(f.dir.join("music/b/halo.mp3")).unwrap();
         let library = f.libraries.get(f.music).await.unwrap();
-        scan_library(&f.db, &library, &CancellationToken::new(), |_| {})
-            .await
-            .unwrap();
+        scan_library(
+            &f.db,
+            &library,
+            &crate::config::TagsConfig::default(),
+            &CancellationToken::new(),
+            |_| {},
+        )
+        .await
+        .unwrap();
 
         let after = f.catalog.search(f.alice, None, "halo", 20).await.unwrap();
         assert_eq!(titles(&after.tracks), NONE);
@@ -566,8 +598,77 @@ mod tests {
                 .unwrap()
                 .is_none()
         );
-        let artists = f.catalog.artists(f.alice, None, ALL).await.unwrap();
+        let artists = f.catalog.artists(f.alice, None, None, ALL).await.unwrap();
         assert_eq!(artists.total, 1, "Beyoncé has nothing left");
         assert_eq!(f.catalog.albums(f.alice, None, ALL).await.unwrap().total, 1);
+    }
+
+    #[tokio::test]
+    async fn credits_are_listed_filtered_by_role_and_searchable() {
+        let dir = TempDir::new();
+        let root = std::path::PathBuf::from(dir.child("music"));
+        put(
+            &root,
+            "a/1.flac",
+            "silence.flac",
+            &[
+                (ItemKey::TrackTitle, "Air"),
+                (ItemKey::TrackArtist, "Orchestra"),
+                (ItemKey::Composer, "Bach"),
+                (ItemKey::Performer, "Yo-Yo Ma (cello)"),
+            ],
+        );
+        let db = Database::open_in_memory().await.unwrap();
+        let alice = user(&db, "alice").await;
+        let libraries = LibraryService::new(db.clone());
+        let id = libraries
+            .create("Music", root.to_str().unwrap())
+            .await
+            .unwrap();
+        libraries.set_access(id, &[alice]).await.unwrap();
+        let library = libraries.get(id).await.unwrap();
+        scan_library(
+            &db,
+            &library,
+            &TagsConfig::default(),
+            &CancellationToken::new(),
+            |_| {},
+        )
+        .await
+        .unwrap();
+        let catalog = CatalogService::new(db);
+        let names = |page: Page<Artist>| page.items.into_iter().map(|a| a.name).collect::<Vec<_>>();
+
+        assert_eq!(
+            names(catalog.artists(alice, None, None, ALL).await.unwrap()),
+            ["Orchestra"]
+        );
+        let composers = catalog
+            .artists(alice, None, Some(Role::Composer), ALL)
+            .await
+            .unwrap();
+        assert_eq!(names(composers), ["Bach"]);
+
+        let found = catalog.search(alice, None, "bach", 20).await.unwrap();
+        assert_eq!(titles(&found.tracks), ["Air"], "composers are searchable");
+        let credits: Vec<_> = found.tracks[0]
+            .credits
+            .iter()
+            .map(|c| (c.role, c.artist.name.as_str(), c.instrument.as_deref()))
+            .collect();
+        assert_eq!(
+            credits,
+            [
+                (Role::Composer, "Bach", None),
+                (Role::Performer, "Yo-Yo Ma", Some("cello"))
+            ]
+        );
+        assert_eq!(found.tracks[0].artists[0].name, "Orchestra");
+        let bach = catalog
+            .artist(alice, found.artists[0].id.get())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(bach.artist.name, "Bach");
     }
 }

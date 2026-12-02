@@ -13,6 +13,10 @@
       <td>{% if user.is_admin %}Admin{% else %}User{% endif %}</td>
       <td>{{ user.active_devices }}</td>
       <td>
+        <form method="post" action="/admin/users/{{ user.id }}/password" class="inline"{% if user.id == me %} onsubmit="return confirm('This signs you out everywhere.')"{% endif %}>
+          <input name="password" type="password" autocomplete="new-password" minlength="{{ min_password_chars }}" placeholder="New password" aria-label="New password for {{ user.username }}" required>
+          <button type="submit">Set password</button>
+        </form>
       {% if user.id != me %}
         <form method="post" action="/admin/users/{{ user.id }}/role" class="inline">
           <input type="hidden" name="is_admin" value="{{ !user.is_admin }}">

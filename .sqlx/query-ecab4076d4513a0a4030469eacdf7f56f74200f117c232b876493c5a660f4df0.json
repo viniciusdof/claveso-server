@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO scan_state (library_id, tags_fingerprint) VALUES (?1, ?2)\n         ON CONFLICT (library_id) DO UPDATE SET tags_fingerprint = ?2",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": []
+  },
+  "hash": "ecab4076d4513a0a4030469eacdf7f56f74200f117c232b876493c5a660f4df0"
+}

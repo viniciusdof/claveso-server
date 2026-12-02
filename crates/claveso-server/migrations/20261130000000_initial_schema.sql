@@ -63,8 +63,17 @@ CREATE INDEX artists_sort_idx ON artists (COALESCE(sort_name, name) COLLATE NOCA
 CREATE TABLE library_artists (
     library_id INTEGER NOT NULL REFERENCES libraries (id) ON DELETE CASCADE,
     artist_id  INTEGER NOT NULL REFERENCES artists (id) ON DELETE CASCADE,
-    PRIMARY KEY (library_id, artist_id)
+    role       TEXT    NOT NULL CHECK (role IN (
+        'artist', 'album_artist', 'composer', 'lyricist', 'conductor', 'arranger', 'producer',
+        'engineer', 'mixer', 'dj_mixer', 'remixer', 'director', 'performer'
+    )),
+    PRIMARY KEY (library_id, artist_id, role)
 ) STRICT, WITHOUT ROWID;
+
+CREATE TABLE scan_state (
+    library_id       INTEGER PRIMARY KEY REFERENCES libraries (id) ON DELETE CASCADE,
+    tags_fingerprint TEXT    NOT NULL
+) STRICT;
 
 CREATE INDEX library_artists_artist_id_idx ON library_artists (artist_id);
 
@@ -142,10 +151,15 @@ CREATE INDEX tracks_isrc_idx ON tracks (isrc);
 CREATE INDEX tracks_musicbrainz_recording_id_idx ON tracks (musicbrainz_recording_id);
 
 CREATE TABLE track_artists (
-    track_id  INTEGER NOT NULL REFERENCES tracks (id) ON DELETE CASCADE,
-    artist_id INTEGER NOT NULL REFERENCES artists (id) ON DELETE CASCADE,
-    position  INTEGER NOT NULL,
-    PRIMARY KEY (track_id, artist_id)
+    track_id   INTEGER NOT NULL REFERENCES tracks (id) ON DELETE CASCADE,
+    artist_id  INTEGER NOT NULL REFERENCES artists (id) ON DELETE CASCADE,
+    role       TEXT    NOT NULL CHECK (role IN (
+        'artist', 'composer', 'lyricist', 'conductor', 'arranger', 'producer',
+        'engineer', 'mixer', 'dj_mixer', 'remixer', 'director', 'performer'
+    )),
+    instrument TEXT    NOT NULL DEFAULT '',
+    position   INTEGER NOT NULL,
+    PRIMARY KEY (track_id, role, instrument, artist_id)
 ) STRICT, WITHOUT ROWID;
 
 CREATE INDEX track_artists_artist_id_idx ON track_artists (artist_id);

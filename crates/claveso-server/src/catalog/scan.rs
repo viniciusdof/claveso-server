@@ -1,19 +1,26 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::UNIX_EPOCH;
 
-use super::search;
-use super::tags::{self, TrackTags};
-use crate::db::{Database, Tx, now_ms};
-use crate::library::Library;
+use claveso_protocol::Role;
+use ignore::WalkBuilder;
 use sqlx_otel::QueryAnnotateExt as _;
 use thiserror::Error;
 use tokio::task::JoinSet;
 use tokio_util::sync::CancellationToken;
 use tracing::Instrument as _;
 
+use super::search;
+use super::tags::{self, TrackTags};
+use crate::config::TagsConfig;
+use crate::db::{Database, Tx, now_ms};
+use crate::library::Library;
+
 /// Files read in parallel and written in one transaction.
 const BATCH: usize = 32;
+const IGNORE_FILE: &str = ".clavesoignore";
+const NO_MEDIA_FILE: &str = ".nomedia";
 
 #[derive(Debug, Error)]
 pub enum ScanError {
@@ -91,23 +98,14 @@ struct Plan {
 pub async fn scan_library(
     db: &Database,
     library: &Library,
+    rules: &TagsConfig,
     cancel: &CancellationToken,
     progress: impl Fn(ScanReport),
 ) -> Result<ScanReport, ScanError> {
-    let root = PathBuf::from(&library.root_path);
-    let walk_span = tracing::info_span!("scan.walk", files = tracing::field::Empty);
-    let walk_cancel = cancel.clone();
-    let walked = tokio::task::spawn_blocking(move || {
-        let span = walk_span.clone();
-        walk_span.in_scope(|| {
-            let walked = walk(&root, &walk_cancel);
-            if let Ok(walked) = &walked {
-                span.record("files", walked.files.len());
-            }
-            walked
-        })
-    })
-    .await??;
+    let fingerprint = tags::fingerprint(rules);
+    let reread_all = stored_fingerprint(db, library.id).await? != Some(fingerprint.clone());
+    let rules = Arc::new(rules.clone());
+    let walked = walk_in_background(PathBuf::from(&library.root_path), cancel.clone()).await?;
     if cancel.is_cancelled() {
         return Err(ScanError::Cancelled);
     }
@@ -117,7 +115,12 @@ pub async fn scan_library(
     let unreadable_dirs = count(walked.unreadable.len());
     let mut walked = walked;
     let files = std::mem::take(&mut walked.files);
-    let plan = plan(files, &walked.unreadable, existing(db, library.id).await?);
+    let plan = plan(
+        files,
+        &walked.unreadable,
+        existing(db, library.id).await?,
+        reread_all,
+    );
     let mut report = ScanReport {
         found: total,
         unchanged: plan.unchanged,
@@ -145,7 +148,7 @@ pub async fn scan_library(
         }
         let batch_span = tracing::info_span!("scan.batch", files = batch.len());
         async {
-            let read = read_batch(batch).await?;
+            let read = read_batch(batch, &rules).await?;
             let mut tx = db.pool().begin().await?;
             for ((file, same_path), tags) in batch.iter().zip(read) {
                 report.pending -= 1;
@@ -188,8 +191,51 @@ pub async fn scan_library(
     )
     .await?;
 
+    save_fingerprint(db, library.id, &fingerprint).await?;
+
     progress(report);
     Ok(report)
+}
+
+async fn walk_in_background(root: PathBuf, cancel: CancellationToken) -> Result<Walk, ScanError> {
+    let span = tracing::info_span!("scan.walk", files = tracing::field::Empty);
+    tokio::task::spawn_blocking(move || {
+        span.in_scope(|| {
+            let walked = walk(&root, &cancel);
+            if let Ok(walked) = &walked {
+                tracing::Span::current().record("files", walked.files.len());
+            }
+            walked
+        })
+    })
+    .await?
+}
+
+async fn stored_fingerprint(db: &Database, library_id: i64) -> Result<Option<String>, sqlx::Error> {
+    sqlx::query_scalar!(
+        "SELECT tags_fingerprint FROM scan_state WHERE library_id = ?",
+        library_id
+    )
+    .with_operation("SELECT", "scan_state")
+    .fetch_optional(db.pool())
+    .await
+}
+
+async fn save_fingerprint(
+    db: &Database,
+    library_id: i64,
+    fingerprint: &str,
+) -> Result<(), sqlx::Error> {
+    sqlx::query!(
+        "INSERT INTO scan_state (library_id, tags_fingerprint) VALUES (?1, ?2)
+         ON CONFLICT (library_id) DO UPDATE SET tags_fingerprint = ?2",
+        library_id,
+        fingerprint,
+    )
+    .with_operation("INSERT", "scan_state")
+    .execute(db.pool())
+    .await?;
+    Ok(())
 }
 
 async fn reconcile(
@@ -232,83 +278,97 @@ async fn reconcile(
 
 // shortcut: symlinks are skipped: inside the root they duplicate files, outside they escape it.
 fn walk(root: &Path, cancel: &CancellationToken) -> Result<Walk, ScanError> {
+    if let Err(source) = std::fs::read_dir(root) {
+        return Err(ScanError::Unreadable {
+            path: root.display().to_string(),
+            source,
+        });
+    }
     let mut walked = Walk::default();
-    // Paths, not open handles: one folder is open at a time, whatever the fan-out.
-    let mut stack = vec![root.to_path_buf()];
-    while let Some(dir) = stack.pop() {
+    let entries = WalkBuilder::new(root)
+        .standard_filters(false)
+        .hidden(true)
+        .add_custom_ignore_filename(IGNORE_FILE)
+        .filter_entry(|entry| {
+            !(entry.file_type().is_some_and(|kind| kind.is_dir())
+                && entry.path().join(NO_MEDIA_FILE).exists())
+        })
+        .build();
+    for entry in entries {
         if cancel.is_cancelled() {
             return Err(ScanError::Cancelled);
         }
-        let entries = match std::fs::read_dir(&dir) {
-            Ok(entries) => entries,
-            Err(source) if dir == root => {
-                return Err(ScanError::Unreadable {
-                    path: root.display().to_string(),
-                    source,
-                });
-            }
+        let entry = match entry {
+            Ok(entry) => entry,
             Err(err) => {
-                tracing::warn!(dir = %dir.display(), error = %err, "skipping unreadable folder");
-                if let Ok(relative) = dir.strip_prefix(root) {
+                tracing::warn!(error = %err, "skipping unreadable folder");
+                if let Some(relative) =
+                    error_path(&err).and_then(|path| path.strip_prefix(root).ok())
+                {
                     walked.unreadable.push(relative.to_path_buf());
                 }
                 continue;
             }
         };
-        for entry in entries.flatten() {
-            if entry.file_name().to_string_lossy().starts_with('.') {
-                continue;
+        if let Some(err) = entry.error() {
+            tracing::warn!(error = %err, path = %entry.path().display(), "invalid ignore file");
+        }
+        if !entry.file_type().is_some_and(|kind| kind.is_file()) {
+            continue;
+        }
+        let path = entry.path();
+        let (Some(folder), Some(relative)) = (
+            path.parent()
+                .and_then(|parent| parent.strip_prefix(root).ok()),
+            path.strip_prefix(root).ok().and_then(Path::to_str),
+        ) else {
+            continue;
+        };
+        if let Some(rank) = tags::cover_rank(path) {
+            let best = walked
+                .covers
+                .entry(folder.to_path_buf())
+                .or_insert((rank, relative.to_owned()));
+            if rank < best.0 {
+                *best = (rank, relative.to_owned());
             }
-            let Ok(file_type) = entry.file_type() else {
+        } else if tags::is_audio(path) {
+            let Ok(meta) = entry.metadata() else {
                 continue;
             };
-            let path = entry.path();
-            if file_type.is_dir() {
-                stack.push(path);
-            } else if let Some(rank) = file_type
-                .is_file()
-                .then(|| tags::cover_rank(&path))
-                .flatten()
-            {
-                let (Some(folder), Some(relative)) = (
-                    dir.strip_prefix(root).ok(),
-                    path.strip_prefix(root).ok().and_then(Path::to_str),
-                ) else {
-                    continue;
-                };
-                let best = walked
-                    .covers
-                    .entry(folder.to_path_buf())
-                    .or_insert((rank, relative.to_owned()));
-                if rank < best.0 {
-                    *best = (rank, relative.to_owned());
-                }
-            } else if file_type.is_file() && tags::is_audio(&path) {
-                let (Ok(meta), Some(relative)) = (
-                    entry.metadata(),
-                    path.strip_prefix(root).ok().and_then(Path::to_str),
-                ) else {
-                    continue;
-                };
-                walked.files.push(FoundFile {
-                    relative_path: relative.to_owned(),
-                    size: i64::try_from(meta.len()).unwrap_or(i64::MAX),
-                    modified_ms: meta
-                        .modified()
-                        .ok()
-                        .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
-                        .map_or(0, |since| {
-                            i64::try_from(since.as_millis()).unwrap_or(i64::MAX)
-                        }),
-                    absolute: path,
-                });
-            }
+            walked.files.push(FoundFile {
+                relative_path: relative.to_owned(),
+                size: i64::try_from(meta.len()).unwrap_or(i64::MAX),
+                modified_ms: meta
+                    .modified()
+                    .ok()
+                    .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
+                    .map_or(0, |since| {
+                        i64::try_from(since.as_millis()).unwrap_or(i64::MAX)
+                    }),
+                absolute: path.to_path_buf(),
+            });
         }
     }
     Ok(walked)
 }
 
-fn plan(files: Vec<FoundFile>, unreadable: &[PathBuf], existing: Vec<Existing>) -> Plan {
+fn error_path(err: &ignore::Error) -> Option<&Path> {
+    match err {
+        ignore::Error::WithPath { path, .. } => Some(path),
+        ignore::Error::WithDepth { err, .. } | ignore::Error::WithLineNumber { err, .. } => {
+            error_path(err)
+        }
+        _ => None,
+    }
+}
+
+fn plan(
+    files: Vec<FoundFile>,
+    unreadable: &[PathBuf],
+    existing: Vec<Existing>,
+    reread_all: bool,
+) -> Plan {
     let mut by_path: HashMap<String, Existing> = existing
         .into_iter()
         .filter(|row| {
@@ -320,7 +380,9 @@ fn plan(files: Vec<FoundFile>, unreadable: &[PathBuf], existing: Vec<Existing>) 
     let mut plan = Plan::default();
     for file in files {
         match by_path.remove(&file.relative_path) {
-            Some(row) if row.size == file.size && row.modified_ms == file.modified_ms => {
+            Some(row)
+                if !reread_all && row.size == file.size && row.modified_ms == file.modified_ms =>
+            {
                 if row.missing {
                     plan.restore.push(row.id);
                 } else {
@@ -364,11 +426,13 @@ async fn existing(db: &Database, library_id: i64) -> Result<Vec<Existing>, sqlx:
 
 async fn read_batch(
     batch: &[(FoundFile, Option<i64>)],
+    rules: &Arc<TagsConfig>,
 ) -> Result<Vec<Result<TrackTags, lofty::error::FileParseError>>, ScanError> {
     let mut set = JoinSet::new();
     for (index, (file, _)) in batch.iter().enumerate() {
         let path = file.absolute.clone();
-        set.spawn_blocking(move || (index, tags::read(&path)));
+        let rules = Arc::clone(rules);
+        set.spawn_blocking(move || (index, tags::read(&path, &rules)));
     }
     let mut results = Vec::with_capacity(batch.len());
     while let Some(joined) = set.join_next().await {
@@ -503,20 +567,30 @@ async fn link_artists(
             .execute(&mut *tx)
             .await?;
     }
-    for (position, name) in (0_i64..).zip(&tags.artists) {
+    let artists = tags.artists.iter().map(|name| {
         let mbid = aligned(&tags.artist_mbids, &tags.artists, name);
+        (Role::Artist, name.as_str(), "", mbid)
+    });
+    let credits = tags.credits.iter().map(|credit| {
+        let instrument = credit.instrument.as_deref().unwrap_or_default();
+        (credit.role, credit.name.as_str(), instrument, None)
+    });
+    for (position, (role, name, instrument, mbid)) in (0_i64..).zip(artists.chain(credits)) {
         let artist_id = resolve_artist(tx, cache, name, mbid).await?;
+        let role = role.as_str();
         sqlx::query!(
-            "INSERT OR IGNORE INTO track_artists (track_id, artist_id, position) VALUES (?, ?, ?)",
+            "INSERT OR IGNORE INTO track_artists (track_id, artist_id, role, instrument, position)
+             VALUES (?, ?, ?, ?, ?)",
             track_id,
             artist_id,
+            role,
+            instrument,
             position,
         )
         .with_operation("INSERT", "track_artists")
         .execute(&mut *tx)
         .await?;
     }
-
     Ok(())
 }
 
@@ -765,12 +839,12 @@ async fn sync_library_artists(tx: &mut Tx, library_id: i64) -> Result<(), sqlx::
     .execute(&mut *tx)
     .await?;
     sqlx::query!(
-        "INSERT INTO library_artists (library_id, artist_id)
-         SELECT ?1, ta.artist_id FROM track_artists ta
+        "INSERT INTO library_artists (library_id, artist_id, role)
+         SELECT ?1, ta.artist_id, ta.role FROM track_artists ta
          JOIN tracks t ON t.id = ta.track_id
          WHERE t.library_id = ?1 AND t.missing_at IS NULL
          UNION
-         SELECT ?1, aa.artist_id FROM album_artists aa
+         SELECT ?1, aa.artist_id, 'album_artist' FROM album_artists aa
          JOIN albums al ON al.id = aa.album_id
          WHERE al.library_id = ?1 AND al.missing_at IS NULL",
         library_id,
@@ -899,9 +973,15 @@ mod tests {
     }
 
     async fn scan(db: &Database, library: &Library) -> ScanReport {
-        scan_library(db, library, &CancellationToken::new(), |_| {})
-            .await
-            .unwrap()
+        scan_library(
+            db,
+            library,
+            &TagsConfig::default(),
+            &CancellationToken::new(),
+            |_| {},
+        )
+        .await
+        .unwrap()
     }
 
     async fn count(db: &Database, sql: &'static str) -> i64 {
@@ -1069,9 +1149,15 @@ mod tests {
         scan(&db, &library).await;
 
         std::fs::remove_dir_all(&root).unwrap();
-        let err = scan_library(&db, &library, &CancellationToken::new(), |_| {})
-            .await
-            .unwrap_err();
+        let err = scan_library(
+            &db,
+            &library,
+            &TagsConfig::default(),
+            &CancellationToken::new(),
+            |_| {},
+        )
+        .await
+        .unwrap_err();
         assert!(matches!(err, ScanError::Unreadable { .. }), "{err}");
         assert_eq!(
             count(&db, "SELECT COUNT(*) FROM tracks WHERE missing_at IS NULL").await,
@@ -1092,7 +1178,7 @@ mod tests {
         let cancel = CancellationToken::new();
         cancel.cancel();
 
-        let err = scan_library(&db, &library, &cancel, |_| {})
+        let err = scan_library(&db, &library, &TagsConfig::default(), &cancel, |_| {})
             .await
             .unwrap_err();
         assert!(matches!(err, ScanError::Cancelled), "{err}");
@@ -1157,6 +1243,102 @@ mod tests {
         assert_eq!(
             count(&db, "SELECT COUNT(*) FROM tracks WHERE missing_at IS NULL").await,
             2
+        );
+    }
+
+    #[tokio::test]
+    async fn changing_tag_rules_rereads_unchanged_files() {
+        let dir = TempDir::new();
+        let root = PathBuf::from(dir.child("music"));
+        put(
+            &root,
+            "a.flac",
+            "silence.flac",
+            &[(ItemKey::TrackArtist, "Alice feat. Bob")],
+        );
+        let (db, library) = library(&root).await;
+        let artists = || async {
+            count(
+                &db,
+                "SELECT COUNT(*) FROM track_artists WHERE role = 'artist'",
+            )
+            .await
+        };
+        let run = |rules: TagsConfig| {
+            let (db, library) = (db.clone(), library.clone());
+            async move {
+                scan_library(&db, &library, &rules, &CancellationToken::new(), |_| {})
+                    .await
+                    .unwrap()
+            }
+        };
+
+        run(TagsConfig::default()).await;
+        assert_eq!(artists().await, 2);
+        assert_eq!(run(TagsConfig::default()).await.unchanged, 1);
+
+        let unsplit = TagsConfig {
+            artist_separators: Vec::new(),
+            ..TagsConfig::default()
+        };
+        let report = run(unsplit.clone()).await;
+        assert_eq!((report.unchanged, report.updated), (0, 1), "{report:?}");
+        assert_eq!(artists().await, 1);
+        assert_eq!(run(unsplit).await.unchanged, 1);
+    }
+
+    #[tokio::test]
+    async fn ignore_files_and_nomedia_folders_are_respected() {
+        let dir = TempDir::new();
+        let root = PathBuf::from(dir.child("music"));
+        for path in [
+            "keep.flac",
+            "skip.mp3",
+            "live/a.flac",
+            "a/draft.flac",
+            "a/song.flac",
+            "a/b/draft.flac",
+            "a/b/wanted.mp3",
+            "podcasts/ep.flac",
+        ] {
+            put(
+                &root,
+                path,
+                if path.ends_with("mp3") {
+                    "silence.mp3"
+                } else {
+                    "silence.flac"
+                },
+                &[],
+            );
+        }
+        std::fs::write(
+            root.join(IGNORE_FILE),
+            "# no live recordings\n*.mp3\nlive/\n",
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("a").join(IGNORE_FILE),
+            "/draft.flac\n!wanted.mp3\n",
+        )
+        .unwrap();
+        std::fs::write(root.join("podcasts").join(NO_MEDIA_FILE), "").unwrap();
+
+        let walked = walk(&root, &CancellationToken::new()).unwrap();
+        let mut found: Vec<_> = walked
+            .files
+            .iter()
+            .map(|f| f.relative_path.as_str())
+            .collect();
+        found.sort_unstable();
+        assert_eq!(
+            found,
+            [
+                "a/b/draft.flac",
+                "a/b/wanted.mp3",
+                "a/song.flac",
+                "keep.flac"
+            ]
         );
     }
 
@@ -1242,6 +1424,7 @@ mod tests {
                 row(4, "gone.flac", 10, false),
                 row(5, "locked/song.flac", 10, false),
             ],
+            false,
         );
 
         assert_eq!(plan.unchanged, 1);

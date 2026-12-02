@@ -51,7 +51,7 @@ pub async fn rebuild(tx: &mut Tx) -> Result<(), sqlx::Error> {
          SELECT t.id, t.title,
                 COALESCE((SELECT group_concat(ar.name, ' ') FROM track_artists ta
                           JOIN artists ar ON ar.id = ta.artist_id
-                          WHERE ta.track_id = t.id), ''),
+                          WHERE ta.track_id = t.id AND ta.role IN ('artist', 'composer')), ''),
                 COALESCE(al.title, '')
          FROM tracks t
          LEFT JOIN albums al ON al.id = t.album_id"

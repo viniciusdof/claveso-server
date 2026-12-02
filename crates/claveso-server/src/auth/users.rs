@@ -1,4 +1,4 @@
-use super::{AuthError, AuthService};
+use super::{AuthError, AuthService, AuthUser, valid_username};
 use crate::db::now_ms;
 use sqlx_otel::QueryAnnotateExt as _;
 
@@ -85,6 +85,84 @@ impl AuthService {
         }
         tracing::info!(%user_id, is_admin, "user role changed");
         Ok(())
+    }
+
+    /// Signs the user out everywhere except `keep_device`.
+    #[tracing::instrument(skip(self, password), err(level = "info"))]
+    pub async fn set_password(
+        &self,
+        user_id: i64,
+        password: &str,
+        keep_device: Option<i64>,
+    ) -> Result<(), AuthError> {
+        let password_hash = self.hash_new_password(password).await?;
+        let now = now_ms();
+        let mut tx = self.db.pool().begin().await?;
+        let updated = sqlx::query!(
+            "UPDATE users SET password_hash = ?, updated_at = ? WHERE id = ?",
+            password_hash,
+            now,
+            user_id,
+        )
+        .with_operation("UPDATE", "users")
+        .execute(&mut tx)
+        .await?
+        .rows_affected();
+        if updated == 0 {
+            return Err(AuthError::UserNotFound);
+        }
+        sqlx::query!(
+            "UPDATE devices SET revoked_at = ?
+             WHERE user_id = ? AND revoked_at IS NULL AND id IS NOT ?",
+            now,
+            user_id,
+            keep_device,
+        )
+        .with_operation("UPDATE", "devices")
+        .execute(&mut tx)
+        .await?;
+        sqlx::query!("DELETE FROM admin_sessions WHERE user_id = ?", user_id)
+            .with_operation("DELETE", "admin_sessions")
+            .execute(&mut tx)
+            .await?;
+        tx.commit().await?;
+        tracing::info!(%user_id, "password changed");
+        Ok(())
+    }
+
+    #[tracing::instrument(skip(self, current, new), err(level = "info"))]
+    pub async fn change_password(
+        &self,
+        user: &AuthUser,
+        current: &str,
+        new: &str,
+    ) -> Result<(), AuthError> {
+        self.verify_credentials(&user.username, current).await?;
+        self.set_password(user.user_id, new, Some(user.device_id))
+            .await
+    }
+
+    #[tracing::instrument(skip(self), err(level = "info"))]
+    pub async fn rename_user(&self, user_id: i64, username: &str) -> Result<String, AuthError> {
+        let username = valid_username(username)?;
+        let now = now_ms();
+        let result = sqlx::query!(
+            "UPDATE users SET username = ?, updated_at = ? WHERE id = ?",
+            username,
+            now,
+            user_id,
+        )
+        .with_operation("UPDATE", "users")
+        .execute(self.db.pool())
+        .await;
+        match result {
+            Ok(done) if done.rows_affected() == 1 => Ok(username.to_owned()),
+            Ok(_) => Err(AuthError::UserNotFound),
+            Err(sqlx::Error::Database(err)) if err.is_unique_violation() => {
+                Err(AuthError::UsernameTaken(username.to_owned()))
+            }
+            Err(err) => Err(err.into()),
+        }
     }
 
     async fn unchanged_reason(&self, user_id: i64) -> Result<AuthError, AuthError> {
@@ -191,5 +269,63 @@ mod tests {
             auth.set_admin(root, bob, true).await,
             Err(AuthError::UserNotFound)
         ));
+    }
+
+    #[tokio::test]
+    async fn changing_a_password_signs_out_everything_but_the_current_device() {
+        let auth = service().await;
+        let root = auth.create_user("root", "password", true).await.unwrap();
+        let (_, phone) = auth.login("root", "password", "phone").await.unwrap();
+        let (laptop_token, _) = auth.login("root", "password", "laptop").await.unwrap();
+        let admin = auth.admin_login("root", "password").await.unwrap();
+
+        assert!(matches!(
+            auth.change_password(&phone, "wrong", "new-password").await,
+            Err(AuthError::InvalidCredentials)
+        ));
+        assert!(matches!(
+            auth.change_password(&phone, "password", "short").await,
+            Err(AuthError::PasswordTooShort(_))
+        ));
+        auth.change_password(&phone, "password", "new-password")
+            .await
+            .unwrap();
+
+        let devices = auth.devices(root).await.unwrap();
+        assert_eq!(
+            devices.iter().map(|d| d.name.as_str()).collect::<Vec<_>>(),
+            ["phone"]
+        );
+        assert!(auth.authenticate(&laptop_token).await.is_err());
+        assert!(auth.authenticate_admin_session(&admin.0).await.is_err());
+        assert!(auth.login("root", "password", "x").await.is_err());
+        auth.login("root", "new-password", "x").await.unwrap();
+
+        auth.set_password(root, "reset-by-admin", None)
+            .await
+            .unwrap();
+        assert_eq!(auth.devices(root).await.unwrap().len(), 0);
+        assert!(matches!(
+            auth.set_password(0, "whatever1", None).await,
+            Err(AuthError::UserNotFound)
+        ));
+    }
+
+    #[tokio::test]
+    async fn users_can_be_renamed_to_a_free_name() {
+        let auth = service().await;
+        let alice = auth.create_user("alice", "password", false).await.unwrap();
+        auth.create_user("bob", "password", false).await.unwrap();
+
+        assert_eq!(auth.rename_user(alice, " Ally ").await.unwrap(), "Ally");
+        assert!(matches!(
+            auth.rename_user(alice, "BOB").await,
+            Err(AuthError::UsernameTaken(_))
+        ));
+        assert!(matches!(
+            auth.rename_user(alice, " ").await,
+            Err(AuthError::EmptyUsername)
+        ));
+        auth.login("ally", "password", "phone").await.unwrap();
     }
 }

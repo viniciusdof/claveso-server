@@ -29,6 +29,12 @@ pub(super) struct CreateUserForm {
 }
 
 #[derive(Deserialize)]
+pub(super) struct PasswordForm {
+    #[serde(default)]
+    password: String,
+}
+
+#[derive(Deserialize)]
 pub(super) struct RoleForm {
     is_admin: bool,
 }
@@ -78,6 +84,23 @@ pub(super) async fn set_role(
         .set_admin(session.user.user_id, user_id, form.is_admin)
         .await
     {
+        Ok(()) => Redirect::to("/admin/users").into_response(),
+        Err(err) => failed(&state, &session, err, String::new()).await,
+    }
+}
+
+pub(super) async fn set_password(
+    State(state): State<AppState>,
+    session: AdminSession,
+    Path(user_id): Path<i64>,
+    Form(form): Form<PasswordForm>,
+) -> Response {
+    match state
+        .auth()
+        .set_password(user_id, &form.password, None)
+        .await
+    {
+        Ok(()) if user_id == session.user.user_id => Redirect::to("/admin/login").into_response(),
         Ok(()) => Redirect::to("/admin/users").into_response(),
         Err(err) => failed(&state, &session, err, String::new()).await,
     }

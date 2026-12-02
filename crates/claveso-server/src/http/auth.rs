@@ -10,7 +10,8 @@ use axum::extract::{ConnectInfo, FromRequestParts, Path, State};
 use axum::http::request::Parts;
 use axum::http::{HeaderMap, StatusCode, header};
 use claveso_protocol::{
-    ApiErrorResponse, ApiResponse, CurrentUser, Device, Id, LoginRequest, LoginResponse,
+    ApiErrorResponse, ApiResponse, ChangePasswordRequest, CurrentUser, Device, Id, LoginRequest,
+    LoginResponse, UpdateProfileRequest,
 };
 use governor::clock::Clock as _;
 use governor::{DefaultKeyedRateLimiter, Quota, RateLimiter};
@@ -317,6 +318,86 @@ pub async fn current_user(user: AuthUser) -> Json<ApiResponse<CurrentUser>> {
     Json(ApiResponse::new(user.into()))
 }
 
+#[utoipa::path(
+    patch,
+    path = "/api/v1/me",
+    operation_id = "updateProfile",
+    summary = "Update the authenticated user's profile",
+    tag = "auth",
+    security(("bearer_auth" = [])),
+    request_body = UpdateProfileRequest,
+    responses(
+        (status = 200, description = "Updated user", body = ApiResponse<CurrentUser>),
+        (status = 401, description = "Missing, invalid or revoked token", body = ApiErrorResponse),
+        (status = 409, description = "Username taken", body = ApiErrorResponse),
+        (status = 422, description = "Missing or invalid fields", body = ApiErrorResponse)
+    )
+)]
+pub async fn update_profile(
+    State(state): State<AppState>,
+    user: AuthUser,
+    body: Result<Json<UpdateProfileRequest>, JsonRejection>,
+) -> Result<Json<ApiResponse<CurrentUser>>, HttpError> {
+    let Json(request) = body?;
+    let username = state
+        .auth()
+        .rename_user(user.user_id, &request.username)
+        .await?;
+    Ok(Json(ApiResponse::new(CurrentUser {
+        username,
+        ..user.into()
+    })))
+}
+
+#[utoipa::path(
+    put,
+    path = "/api/v1/me/password",
+    operation_id = "changePassword",
+    summary = "Change the authenticated user's password",
+    description = "Revokes every other device and admin session of the user; this device stays signed in.",
+    tag = "auth",
+    security(("bearer_auth" = [])),
+    request_body = ChangePasswordRequest,
+    responses(
+        (status = 204, description = "Password changed"),
+        (status = 401, description = "Missing, invalid or revoked token", body = ApiErrorResponse),
+        (status = 422, description = "Wrong current password or too short new one", body = ApiErrorResponse),
+        (status = 429, description = "Too many attempts from this client; see `Retry-After`", body = ApiErrorResponse)
+    )
+)]
+pub async fn change_password(
+    State(state): State<AppState>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    user: AuthUser,
+    body: Result<Json<ChangePasswordRequest>, JsonRejection>,
+) -> Result<StatusCode, HttpError> {
+    let client = client_ip(peer.ip(), &headers, &state.config().server.trusted_proxies);
+    state
+        .login_limiter()
+        .check(client)
+        .map_err(HttpError::too_many_requests)?;
+    let Json(request) = body?;
+    match state
+        .auth()
+        .change_password(&user, &request.current_password, &request.new_password)
+        .await
+    {
+        Ok(()) => Ok(StatusCode::NO_CONTENT),
+        Err(AuthError::InvalidCredentials) => Err(HttpError::validation(vec![field_error(
+            "current_password",
+            "invalid",
+            "Does not match",
+        )])),
+        Err(err @ AuthError::PasswordTooShort(_)) => Err(HttpError::validation(vec![field_error(
+            "new_password",
+            "too_short",
+            &err.to_string(),
+        )])),
+        Err(err) => Err(err.into()),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use axum::Router;
@@ -516,6 +597,80 @@ mod tests {
         assert_eq!(own.0, StatusCode::NO_CONTENT);
         let (status, _) = send(&app, with_token(Request::get("/api/v1/devices"), &phone)).await;
         assert_eq!(status, StatusCode::UNAUTHORIZED);
+    }
+
+    fn json_with_token(method: &str, uri: &str, token: &str, body: &Value) -> Request<Body> {
+        Request::builder()
+            .method(method)
+            .uri(uri)
+            .header(header::AUTHORIZATION, format!("Bearer {token}"))
+            .header(header::CONTENT_TYPE, "application/json")
+            .extension(ConnectInfo("192.0.2.9:1".parse::<SocketAddr>().unwrap()))
+            .body(Body::from(body.to_string()))
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn users_change_their_password_and_username() {
+        let (app, state) = app().await;
+        state
+            .auth()
+            .create_user("bob", "password", false)
+            .await
+            .unwrap();
+        let (phone, _) = state
+            .auth()
+            .login("alice", "s3cret!!", "phone")
+            .await
+            .unwrap();
+        let (laptop, _) = state
+            .auth()
+            .login("alice", "s3cret!!", "laptop")
+            .await
+            .unwrap();
+        let change = |current: &str, new: &str| {
+            json_with_token(
+                "PUT",
+                "/api/v1/me/password",
+                &phone,
+                &json!({ "current_password": current, "new_password": new }),
+            )
+        };
+
+        let (status, body) = send(&app, change("wrong", "new-password")).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(body["error"]["details"][0]["field"], "current_password");
+        let (status, body) = send(&app, change("s3cret!!", "short")).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(body["error"]["details"][0]["field"], "new_password");
+
+        let (status, _) = send(&app, change("s3cret!!", "new-password")).await;
+        assert_eq!(status, StatusCode::NO_CONTENT);
+        let (status, _) = send(&app, with_token(Request::get("/api/v1/me"), &laptop)).await;
+        assert_eq!(
+            status,
+            StatusCode::UNAUTHORIZED,
+            "other devices are signed out"
+        );
+
+        let rename = |name: &str| {
+            json_with_token("PATCH", "/api/v1/me", &phone, &json!({ "username": name }))
+        };
+        let (status, body) = send(&app, rename(" Ally ")).await;
+        assert_eq!(
+            (status, body["data"]["username"].as_str()),
+            (StatusCode::OK, Some("Ally"))
+        );
+        let (status, body) = send(&app, rename("BOB")).await;
+        assert_eq!(
+            (status, body["error"]["code"].as_str()),
+            (StatusCode::CONFLICT, Some("username_taken"))
+        );
+        let (status, body) = send(&app, with_token(Request::get("/api/v1/me"), &phone)).await;
+        assert_eq!(
+            (status, body["data"]["username"].as_str()),
+            (StatusCode::OK, Some("Ally"))
+        );
     }
 
     #[tokio::test]

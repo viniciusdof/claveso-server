@@ -33,6 +33,7 @@ pub fn router(state: AppState) -> Router {
         .route("/admin/users", get(users::list).post(users::create))
         .route("/admin/users/{id}/delete", post(users::delete))
         .route("/admin/users/{id}/role", post(users::set_role))
+        .route("/admin/users/{id}/password", post(users::set_password))
         .route(
             "/admin/libraries",
             get(libraries::list).post(libraries::create),
@@ -534,7 +535,7 @@ mod tests {
     }
 
     fn user_id(html: &str, username: &str) -> String {
-        let row = &html[html.find(&format!("<td>{username}</td>")).unwrap()..];
+        let row = &html[html.find(&format!("<td>{username}")).unwrap()..];
         let action = &row[row.find("/admin/users/").unwrap() + "/admin/users/".len()..];
         action[..action.find('/').unwrap()].to_owned()
     }
@@ -551,6 +552,55 @@ mod tests {
         )
         .await;
         assert_eq!(location(&headers), "/admin/login");
+    }
+
+    #[tokio::test]
+    async fn admins_set_passwords_and_their_own_signs_them_out() {
+        let (app, code) = app().await;
+        let session = signed_in_root(&app, &code).await;
+        let me = Some(session.as_str());
+        send(
+            &app,
+            post_form("/admin/users", "username=bob&password=password1", me),
+        )
+        .await;
+        let (_, _, html) = send(&app, get_with("/admin/users", me)).await;
+        let (bob, root) = (user_id(&html, "bob"), user_id(&html, "root"));
+
+        let (status, _, html) = send(
+            &app,
+            post_form(&format!("/admin/users/{bob}/password"), "password=x", me),
+        )
+        .await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+        assert!(html.contains("at least 8"), "{html}");
+        let (_, headers, _) = send(
+            &app,
+            post_form(
+                &format!("/admin/users/{bob}/password"),
+                "password=bob-new-pass",
+                me,
+            ),
+        )
+        .await;
+        assert_eq!(location(&headers), "/admin/users");
+
+        let (_, headers, _) = send(
+            &app,
+            post_form(
+                &format!("/admin/users/{root}/password"),
+                "password=root-new-pass",
+                me,
+            ),
+        )
+        .await;
+        assert_eq!(location(&headers), "/admin/login");
+        let (_, headers, _) = send(&app, get_with("/admin/users", me)).await;
+        assert_eq!(
+            location(&headers),
+            "/admin/login",
+            "the old session is gone"
+        );
     }
 
     #[tokio::test]

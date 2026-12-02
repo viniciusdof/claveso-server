@@ -24,6 +24,30 @@ pub struct Config {
     pub storage: StorageConfig,
 
     pub auth: AuthConfig,
+
+    pub tags: TagsConfig,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(default)]
+pub struct TagsConfig {
+    /// Only split single-valued artist tags; multi-valued `ARTISTS` are taken as they are.
+    pub artist_separators: Vec<String>,
+    pub role_separators: Vec<String>,
+    pub genre_separators: Vec<String>,
+    pub split_exceptions: Vec<String>,
+}
+
+impl Default for TagsConfig {
+    fn default() -> Self {
+        let strings = |values: &[&str]| values.iter().map(|&v| v.to_owned()).collect();
+        Self {
+            artist_separators: strings(&[" / ", " feat. ", " feat ", " ft. ", " ft ", ";"]),
+            role_separators: strings(&["/", ";"]),
+            genre_separators: strings(&[";", "/", ","]),
+            split_exceptions: strings(&["AC/DC"]),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -278,6 +302,8 @@ fn apply_env_overrides(
         })?;
     }
 
+    apply_tag_overrides(&mut config.tags, env)?;
+
     let auth = &mut config.auth;
     for (key, target) in [
         (
@@ -306,6 +332,30 @@ fn apply_env_overrides(
         }
     }
 
+    Ok(())
+}
+
+fn apply_tag_overrides(
+    tags: &mut TagsConfig,
+    env: impl Fn(&str) -> Option<String>,
+) -> Result<(), ConfigError> {
+    for (key, target) in [
+        (
+            "CLAVESO_TAGS_ARTIST_SEPARATORS",
+            &mut tags.artist_separators,
+        ),
+        ("CLAVESO_TAGS_ROLE_SEPARATORS", &mut tags.role_separators),
+        ("CLAVESO_TAGS_GENRE_SEPARATORS", &mut tags.genre_separators),
+        ("CLAVESO_TAGS_SPLIT_EXCEPTIONS", &mut tags.split_exceptions),
+    ] {
+        if let Some(value) = env(key) {
+            *target = serde_json::from_str(&value).map_err(|err| ConfigError::InvalidEnv {
+                key,
+                value,
+                reason: format!("expected a JSON array of strings: {err}"),
+            })?;
+        }
+    }
     Ok(())
 }
 
@@ -393,6 +443,37 @@ data_dir = "/srv/claveso"
         assert_eq!(config.logging.format, LogFormat::Json);
         assert!(config.openapi.enabled);
         assert_eq!(config.storage.data_dir, Path::new("/var/lib/claveso"));
+    }
+
+    #[test]
+    fn tag_separators_come_from_toml_or_json_env() {
+        let toml = r#"
+[tags]
+artist_separators = [" & "]
+"#;
+        let config = Config::load_from_parts(Some(toml), |k| {
+            (k == "CLAVESO_TAGS_GENRE_SEPARATORS").then(|| r#"[",", " / "]"#.to_owned())
+        })
+        .unwrap();
+        assert_eq!(config.tags.artist_separators, [" & "]);
+        assert_eq!(config.tags.genre_separators, [",", " / "]);
+        assert_eq!(
+            config.tags.split_exceptions,
+            ["AC/DC"],
+            "unset fields keep defaults"
+        );
+
+        let err = Config::load_from_parts(None, |k| {
+            (k == "CLAVESO_TAGS_ROLE_SEPARATORS").then(|| "/,;".to_owned())
+        })
+        .unwrap_err();
+        assert!(matches!(
+            err,
+            ConfigError::InvalidEnv {
+                key: "CLAVESO_TAGS_ROLE_SEPARATORS",
+                ..
+            }
+        ));
     }
 
     #[test]
