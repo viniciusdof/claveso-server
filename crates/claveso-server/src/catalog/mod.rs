@@ -9,6 +9,7 @@ pub use artwork::{ArtworkError, ArtworkService, CoverSource, Image};
 pub use browse::PageRequest;
 pub use scan::{ScanError, ScanReport};
 pub use scanner::{ScanStatus, Scanner};
+pub use tags::audio_content_type;
 
 use crate::db::Database;
 use sqlx_otel::QueryAnnotateExt as _;

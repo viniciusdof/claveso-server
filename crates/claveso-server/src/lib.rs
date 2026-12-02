@@ -14,6 +14,7 @@ pub mod library;
 pub mod metrics;
 pub mod shutdown;
 pub mod state;
+pub mod streaming;
 pub mod telemetry;
 #[cfg(test)]
 mod testing;

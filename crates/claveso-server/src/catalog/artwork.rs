@@ -14,6 +14,7 @@ use uuid::Uuid;
 
 use super::tags;
 use crate::db::Database;
+use crate::library::resolve_inside;
 use crate::metrics::{ArtworkOutcome, Metrics};
 
 const MAX_DECODE_BYTES: u64 = 128 * 1024 * 1024;
@@ -99,7 +100,7 @@ impl ArtworkService {
         let Some(row) = row else {
             return Ok(None);
         };
-        let Some(path) = inside_root(Path::new(&row.root_path), &row.cover_path).await? else {
+        let Some(path) = resolve_inside(Path::new(&row.root_path), &row.cover_path).await? else {
             return Ok(None);
         };
         let meta = tokio::fs::metadata(&path).await?;
@@ -219,23 +220,6 @@ fn jpeg(bytes: Vec<u8>) -> Image {
         bytes,
         content_type: "image/jpeg",
     }
-}
-
-async fn inside_root(root: &Path, relative: &str) -> Result<Option<PathBuf>, ArtworkError> {
-    let canonical = |path: PathBuf| async move {
-        match tokio::fs::canonicalize(path).await {
-            Ok(path) => Ok(Some(path)),
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),
-            Err(err) => Err(err),
-        }
-    };
-    let (Some(root), Some(path)) = (
-        canonical(root.to_path_buf()).await?,
-        canonical(root.join(relative)).await?,
-    ) else {
-        return Ok(None);
-    };
-    Ok(path.starts_with(&root).then_some(path))
 }
 
 async fn read_source(path: PathBuf) -> Result<Option<Vec<u8>>, ArtworkError> {

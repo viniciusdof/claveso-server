@@ -311,6 +311,23 @@ async fn canonical_dir(path: &str) -> Result<PathBuf, LibraryError> {
     Ok(root)
 }
 
+pub async fn resolve_inside(root: &Path, relative: &str) -> std::io::Result<Option<PathBuf>> {
+    let canonical = |path: PathBuf| async move {
+        match tokio::fs::canonicalize(path).await {
+            Ok(path) => Ok(Some(path)),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(err) => Err(err),
+        }
+    };
+    let (Some(root), Some(path)) = (
+        canonical(root.to_path_buf()).await?,
+        canonical(root.join(relative)).await?,
+    ) else {
+        return Ok(None);
+    };
+    Ok(path.starts_with(&root).then_some(path))
+}
+
 fn overlapping<'a>(
     root: &Path,
     mut existing: impl Iterator<Item = (&'a str, &'a str)>,

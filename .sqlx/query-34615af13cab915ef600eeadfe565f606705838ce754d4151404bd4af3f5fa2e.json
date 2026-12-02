@@ -1,0 +1,38 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT t.relative_path, l.root_path\n               FROM tracks t\n               JOIN libraries l ON l.id = t.library_id\n               JOIN library_permissions p ON p.library_id = t.library_id AND p.user_id = ?2\n               WHERE t.id = ?1 AND t.missing_at IS NULL",
+  "describe": {
+    "columns": [
+      {
+        "name": "relative_path",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "tracks",
+            "name": "relative_path"
+          }
+        }
+      },
+      {
+        "name": "root_path",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "libraries",
+            "name": "root_path"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": [
+      false,
+      false
+    ]
+  },
+  "hash": "34615af13cab915ef600eeadfe565f606705838ce754d4151404bd4af3f5fa2e"
+}

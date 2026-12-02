@@ -11,9 +11,22 @@ use sha2::{Digest as _, Sha256};
 
 use crate::config::TagsConfig;
 
-pub const AUDIO_EXTENSIONS: [&str; 15] = [
-    "aac", "aif", "aiff", "ape", "flac", "m4a", "m4b", "mp3", "mp4", "mpc", "ogg", "opus", "spx",
-    "wav", "wv",
+const AUDIO_TYPES: [(&str, &str); 15] = [
+    ("aac", "audio/aac"),
+    ("aif", "audio/aiff"),
+    ("aiff", "audio/aiff"),
+    ("ape", "audio/x-ape"),
+    ("flac", "audio/flac"),
+    ("m4a", "audio/mp4"),
+    ("m4b", "audio/mp4"),
+    ("mp3", "audio/mpeg"),
+    ("mp4", "audio/mp4"),
+    ("mpc", "audio/x-musepack"),
+    ("ogg", "audio/ogg"),
+    ("opus", "audio/ogg"),
+    ("spx", "audio/ogg"),
+    ("wav", "audio/wav"),
+    ("wv", "audio/x-wavpack"),
 ];
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -68,13 +81,9 @@ const ROLE_KEYS: [(Role, ItemKey); 12] = [
     (Role::Performer, ItemKey::Performer),
 ];
 
-/// Changes whenever tag parsing changes, so the next scan re-reads every file.
-const PARSER_VERSION: u32 = 1;
-
 #[must_use]
 pub fn fingerprint(rules: &TagsConfig) -> String {
-    let key = format!("{PARSER_VERSION}\u{1f}{rules:?}");
-    hex(&Sha256::digest(key.as_bytes())[..16])
+    hex(&Sha256::digest(format!("{rules:?}").as_bytes())[..16])
 }
 
 impl TrackTags {
@@ -100,10 +109,17 @@ impl TrackTags {
 }
 
 #[must_use]
+pub fn audio_content_type(path: &Path) -> Option<&'static str> {
+    let ext = path.extension()?.to_str()?.to_ascii_lowercase();
+    AUDIO_TYPES
+        .iter()
+        .find(|(known, _)| *known == ext)
+        .map(|(_, content_type)| *content_type)
+}
+
+#[must_use]
 pub fn is_audio(path: &Path) -> bool {
-    path.extension()
-        .and_then(|ext| ext.to_str())
-        .is_some_and(|ext| AUDIO_EXTENSIONS.contains(&ext.to_ascii_lowercase().as_str()))
+    audio_content_type(path).is_some()
 }
 
 pub fn read(path: &Path, rules: &TagsConfig) -> Result<TrackTags, lofty::error::FileParseError> {
@@ -584,5 +600,7 @@ mod tests {
             );
         }
         assert!(is_audio(Path::new("a/B.FLAC")) && !is_audio(Path::new("cover.jpg")));
+        assert_eq!(audio_content_type(Path::new("a/b.M4A")), Some("audio/mp4"));
+        assert_eq!(audio_content_type(Path::new("a/b")), None);
     }
 }

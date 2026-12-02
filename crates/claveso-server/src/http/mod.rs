@@ -6,13 +6,15 @@ pub mod health;
 pub mod info;
 pub mod libraries;
 pub mod observe;
+pub mod streaming;
 
 use axum::http::HeaderValue;
 use axum::middleware;
 use axum::routing::get;
 use axum::{Json, Router};
 use claveso_protocol::{ApiError, ApiErrorResponse, FieldError};
-use tower_http::compression::CompressionLayer;
+use tower_http::compression::predicate::{NotForContentType, Predicate as _};
+use tower_http::compression::{CompressionLayer, DefaultPredicate};
 use tower_http::cors::{AllowOrigin, CorsLayer};
 use utoipa::openapi::security::{HttpAuthScheme, HttpBuilder, SecurityScheme};
 use utoipa::{Modify, OpenApi};
@@ -54,7 +56,8 @@ impl Modify for SecurityAddon {
         (name = "system", description = "Health probes and server capability discovery"),
         (name = "auth", description = "Device login and token management"),
         (name = "library", description = "Music libraries"),
-        (name = "catalog", description = "Artists, albums, tracks and search")
+        (name = "catalog", description = "Artists, albums, tracks and search"),
+        (name = "streaming", description = "Audio delivery")
     )
 )]
 pub struct ApiDoc;
@@ -82,6 +85,7 @@ pub fn build_router(state: AppState) -> Result<Router, ServerError> {
         .routes(routes!(catalog::get_album))
         .routes(routes!(catalog::get_album_cover))
         .routes(routes!(catalog::get_track))
+        .routes(routes!(streaming::stream_track))
         .routes(routes!(catalog::search))
         .with_state(state)
         .split_for_parts();
@@ -103,7 +107,10 @@ pub fn build_router(state: AppState) -> Result<Router, ServerError> {
     Ok(router
         .fallback(error::not_found_fallback)
         .layer(observe)
-        .layer(CompressionLayer::new())
+        .layer(
+            CompressionLayer::new()
+                .compress_when(DefaultPredicate::new().and(NotForContentType::const_new("audio/"))),
+        )
         .layer(cors))
 }
 

@@ -53,6 +53,7 @@ pub struct Metrics {
     scan_duration: opentelemetry::metrics::Histogram<f64>,
     scan_files: opentelemetry::metrics::Counter<u64>,
     artwork: opentelemetry::metrics::Counter<u64>,
+    streams: opentelemetry::metrics::Counter<u64>,
 }
 
 impl std::fmt::Debug for Metrics {
@@ -97,6 +98,10 @@ impl Metrics {
             artwork: meter
                 .u64_counter("claveso.artwork.requests")
                 .with_description("Cover requests served, by how they were served")
+                .build(),
+            streams: meter
+                .u64_counter("claveso.streaming.requests")
+                .with_description("Direct track stream requests, by response kind")
                 .build(),
         }
     }
@@ -165,6 +170,23 @@ impl Metrics {
             1,
             &[opentelemetry::KeyValue::new(
                 "claveso.artwork.result",
+                outcome,
+            )],
+        );
+    }
+
+    pub fn stream(&self, status: StatusCode) {
+        let outcome = match status {
+            StatusCode::OK => "full",
+            StatusCode::PARTIAL_CONTENT => "partial",
+            StatusCode::NOT_MODIFIED => "not_modified",
+            StatusCode::RANGE_NOT_SATISFIABLE => "range_not_satisfiable",
+            _ => "error",
+        };
+        self.streams.add(
+            1,
+            &[opentelemetry::KeyValue::new(
+                "claveso.streaming.result",
                 outcome,
             )],
         );

@@ -157,22 +157,13 @@ fn create_private_dir(path: &Path) -> std::io::Result<()> {
 
 #[cfg(unix)]
 fn create_private_db_files(path: &Path) -> std::io::Result<()> {
-    use std::os::unix::fs::{OpenOptionsExt as _, PermissionsExt as _};
+    use std::os::unix::fs::OpenOptionsExt as _;
 
     std::fs::OpenOptions::new()
         .create(true)
         .append(true)
         .mode(0o600)
         .open(path)?;
-
-    for suffix in ["", "-wal", "-shm"] {
-        let mut file = path.as_os_str().to_owned();
-        file.push(suffix);
-        match std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)) {
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
-            result => result?,
-        }
-    }
     Ok(())
 }
 
@@ -258,11 +249,6 @@ mod tests {
         let dir = TempDir::new();
         std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o755)).unwrap();
         let path = dir.join("claveso.db");
-        let stale_wal = dir.join("claveso.db-wal");
-        for file in [&path, &stale_wal] {
-            std::fs::write(file, b"").unwrap();
-            std::fs::set_permissions(file, std::fs::Permissions::from_mode(0o644)).unwrap();
-        }
 
         let db = Database::open(&path).await.unwrap();
         let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
