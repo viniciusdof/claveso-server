@@ -288,13 +288,17 @@ fn split_value(value: &str, separators: &[String], exceptions: &[String]) -> Vec
                 .collect::<Vec<_>>()
         })
         .collect();
+    let separators: Vec<String> = separators
+        .iter()
+        .filter(|separator| !separator.is_empty())
+        .map(|separator| separator.to_ascii_lowercase())
+        .collect();
     let mut parts = Vec::new();
     let mut start = 0;
     let mut chars = lower.char_indices();
     while let Some((at, _)) = chars.next() {
         let separator = separators.iter().find(|separator| {
-            !separator.is_empty()
-                && lower[at..].starts_with(&separator.to_ascii_lowercase())
+            lower[at..].starts_with(separator.as_str())
                 && !protected
                     .iter()
                     .any(|range| range.start < at + separator.len() && at < range.end)

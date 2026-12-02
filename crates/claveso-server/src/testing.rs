@@ -4,7 +4,12 @@ use lofty::config::WriteOptions;
 use lofty::prelude::*;
 use lofty::tag::{ItemValue, Tag, TagItem};
 
+use tokio_util::sync::CancellationToken;
+
+use crate::catalog::scan::{ScanReport, scan_library};
+use crate::config::TagsConfig;
 use crate::db::Database;
+use crate::library::Library;
 
 /// Removed on drop, even if a test panics.
 pub struct TempDir(PathBuf);
@@ -100,4 +105,16 @@ pub async fn user(db: &Database, username: &str) -> i64 {
     .await
     .unwrap();
     id
+}
+
+pub async fn scan(db: &Database, library: &Library) -> ScanReport {
+    scan_library(
+        db,
+        library,
+        &TagsConfig::default(),
+        &CancellationToken::new(),
+        |_| {},
+    )
+    .await
+    .unwrap()
 }

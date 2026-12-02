@@ -382,7 +382,7 @@ mod tests {
     use crate::db::Database;
     use crate::http::build_router;
     use crate::state::AppState;
-    use crate::testing::{TempDir, jpeg, put};
+    use crate::testing::{TempDir, jpeg, put, scan};
 
     async fn get(app: &axum::Router, uri: &str, token: Option<&str>) -> (StatusCode, Value) {
         let mut request = Request::get(uri);
@@ -421,15 +421,7 @@ mod tests {
         let id = state.libraries().create("Music", &root).await.unwrap();
         state.libraries().set_access(id, &[alice]).await.unwrap();
         let library = state.libraries().get(id).await.unwrap();
-        crate::catalog::scan::scan_library(
-            state.db(),
-            &library,
-            &crate::config::TagsConfig::default(),
-            &tokio_util::sync::CancellationToken::new(),
-            |_| {},
-        )
-        .await
-        .unwrap();
+        scan(state.db(), &library).await;
         let (token, _) = state
             .auth()
             .login("alice", "password", "phone")
@@ -548,15 +540,7 @@ mod tests {
         let id = state.libraries().create("Music", &root).await.unwrap();
         state.libraries().set_access(id, &[alice]).await.unwrap();
         let library = state.libraries().get(id).await.unwrap();
-        crate::catalog::scan::scan_library(
-            state.db(),
-            &library,
-            &crate::config::TagsConfig::default(),
-            &tokio_util::sync::CancellationToken::new(),
-            |_| {},
-        )
-        .await
-        .unwrap();
+        scan(state.db(), &library).await;
         let (alice_token, _) = state
             .auth()
             .login("alice", "password", "phone")

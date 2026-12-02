@@ -355,14 +355,11 @@ impl CatalogService {
 #[cfg(test)]
 mod tests {
     use lofty::prelude::ItemKey;
-    use tokio_util::sync::CancellationToken;
 
     use super::*;
-    use crate::catalog::scan::scan_library;
-    use crate::config::TagsConfig;
     use crate::db::Database;
     use crate::library::LibraryService;
-    use crate::testing::{TempDir, put, user};
+    use crate::testing::{TempDir, put, scan, user};
 
     struct Fixture {
         catalog: CatalogService,
@@ -437,15 +434,7 @@ mod tests {
                 .unwrap();
             libraries.set_access(id, &[user]).await.unwrap();
             let library = libraries.get(id).await.unwrap();
-            scan_library(
-                &db,
-                &library,
-                &crate::config::TagsConfig::default(),
-                &CancellationToken::new(),
-                |_| {},
-            )
-            .await
-            .unwrap();
+            scan(&db, &library).await;
             ids.push(id);
         }
         let [music, books] = ids.try_into().unwrap();
@@ -579,15 +568,7 @@ mod tests {
             .tracks;
         std::fs::remove_file(f.dir.join("music/b/halo.mp3")).unwrap();
         let library = f.libraries.get(f.music).await.unwrap();
-        scan_library(
-            &f.db,
-            &library,
-            &crate::config::TagsConfig::default(),
-            &CancellationToken::new(),
-            |_| {},
-        )
-        .await
-        .unwrap();
+        scan(&f.db, &library).await;
 
         let after = f.catalog.search(f.alice, None, "halo", 20).await.unwrap();
         assert_eq!(titles(&after.tracks), NONE);
@@ -627,15 +608,7 @@ mod tests {
             .unwrap();
         libraries.set_access(id, &[alice]).await.unwrap();
         let library = libraries.get(id).await.unwrap();
-        scan_library(
-            &db,
-            &library,
-            &TagsConfig::default(),
-            &CancellationToken::new(),
-            |_| {},
-        )
-        .await
-        .unwrap();
+        scan(&db, &library).await;
         let catalog = CatalogService::new(db);
         let names = |page: Page<Artist>| page.items.into_iter().map(|a| a.name).collect::<Vec<_>>();
 

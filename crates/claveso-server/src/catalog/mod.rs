@@ -178,7 +178,6 @@ mod tests {
     use std::path::PathBuf;
 
     use lofty::prelude::ItemKey;
-    use tokio_util::sync::CancellationToken;
 
     use super::*;
     use crate::library::LibraryService;
@@ -203,17 +202,7 @@ mod tests {
             .await
             .unwrap();
         let library = libraries.get(id).await.unwrap();
-        let scan = || async {
-            scan::scan_library(
-                &db,
-                &library,
-                &crate::config::TagsConfig::default(),
-                &CancellationToken::new(),
-                |_| {},
-            )
-            .await
-            .unwrap()
-        };
+        let scan = || crate::testing::scan(&db, &library);
         let catalog = CatalogService::new(db.clone());
 
         scan().await;

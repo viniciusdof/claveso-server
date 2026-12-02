@@ -960,7 +960,7 @@ mod tests {
 
     use super::*;
     use crate::library::LibraryService;
-    use crate::testing::{TempDir, embed_cover, jpeg, put, retag};
+    use crate::testing::{TempDir, embed_cover, jpeg, put, retag, scan};
 
     async fn library(root: &Path) -> (Database, Library) {
         let db = Database::open_in_memory().await.unwrap();
@@ -970,18 +970,6 @@ mod tests {
             .await
             .unwrap();
         (db, libraries.get(id).await.unwrap())
-    }
-
-    async fn scan(db: &Database, library: &Library) -> ScanReport {
-        scan_library(
-            db,
-            library,
-            &TagsConfig::default(),
-            &CancellationToken::new(),
-            |_| {},
-        )
-        .await
-        .unwrap()
     }
 
     async fn count(db: &Database, sql: &'static str) -> i64 {
