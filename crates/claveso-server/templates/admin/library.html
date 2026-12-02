@@ -53,7 +53,7 @@
 </form>
 
 <h2>Delete</h2>
-<form method="post" action="/admin/libraries/{{ library.id }}/delete" onsubmit="return confirm('Delete this library and everything indexed from it? Files on disk are not touched.')">
+<form method="post" action="/admin/libraries/{{ library.id }}/delete" x-data @submit.prevent="$store.confirm.ask($el, 'Delete this library and everything indexed from it? Files on disk are not touched.')">
   <button type="submit">Delete library</button>
 </form>
 {% endblock %}

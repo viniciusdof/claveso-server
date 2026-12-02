@@ -71,8 +71,10 @@ mod tests {
     use tower::ServiceExt as _;
 
     use crate::config::Config;
+
     use crate::db::Database;
     use crate::http::build_router;
+    use crate::settings::Settings;
     use crate::state::AppState;
     use crate::testing::{TempDir, put, scan};
 
@@ -87,7 +89,11 @@ mod tests {
 
     async fn fixture() -> Fixture {
         let dir = TempDir::new();
-        let state = AppState::new(Config::default(), Database::open_in_memory().await.unwrap());
+        let state = AppState::new(
+            Config::default(),
+            Settings::default(),
+            Database::open_in_memory().await.unwrap(),
+        );
         let alice = state
             .auth()
             .create_user("alice", "password", false)

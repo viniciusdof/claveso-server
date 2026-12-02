@@ -8,18 +8,21 @@ use axum::extract::rejection::{PathRejection, QueryRejection};
 use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse as _, Response};
+use claveso_protocol::limits::{
+    COVER_SIZES, DEFAULT_PAGE_LIMIT, DEFAULT_SEARCH_LIMIT, MAX_PAGE_LIMIT, MAX_SEARCH_LIMIT,
+    MAX_SEARCH_QUERY_CHARS,
+};
 use claveso_protocol::{
     Album, AlbumDetail, ApiErrorResponse, ApiResponse, Artist, ArtistDetail, ArtistListQuery,
     CoverQuery, Id, ListQuery, Page, SearchQuery, SearchResults, Track,
 };
 
-const DEFAULT_PAGE_LIMIT: i64 = 50;
-const MAX_PAGE_LIMIT: i64 = 500;
-const DEFAULT_SEARCH_LIMIT: i64 = 20;
-const MAX_SEARCH_LIMIT: i64 = 100;
-const MAX_QUERY_CHARS: usize = 200;
-const COVER_SIZES: [u32; 2] = [256, 512];
 const COVER_CACHE_CONTROL: &str = "private, no-cache";
+
+fn cover_sizes_text() -> String {
+    let sizes: Vec<String> = COVER_SIZES.iter().map(u32::to_string).collect();
+    sizes.join(" or ")
+}
 
 pub(super) fn page_request(
     offset: Option<i64>,
@@ -32,7 +35,11 @@ pub(super) fn page_request(
         details.push(field_error("offset", "out_of_range", "Must be at least 0"));
     }
     if !(1..=MAX_PAGE_LIMIT).contains(&limit) {
-        details.push(field_error("limit", "out_of_range", "Must be 1 to 500"));
+        details.push(field_error(
+            "limit",
+            "out_of_range",
+            &format!("Must be 1 to {MAX_PAGE_LIMIT}"),
+        ));
     }
     if details.is_empty() {
         Ok(PageRequest { offset, limit })
@@ -197,7 +204,7 @@ pub async fn get_album_cover(
         return Err(HttpError::validation(vec![field_error(
             "size",
             "unsupported",
-            "Must be 256 or 512",
+            &format!("Must be {}", cover_sizes_text()),
         )]));
     }
     let not_found = || HttpError::not_found("Cover not found");
@@ -294,15 +301,19 @@ pub async fn search(
     let mut details = Vec::new();
     if query.is_empty() {
         details.push(field_error("q", "required", "Must not be empty"));
-    } else if query.chars().count() > MAX_QUERY_CHARS {
+    } else if query.chars().count() > MAX_SEARCH_QUERY_CHARS {
         details.push(field_error(
             "q",
             "too_long",
-            "Must be at most 200 characters",
+            &format!("Must be at most {MAX_SEARCH_QUERY_CHARS} characters"),
         ));
     }
     if !(1..=MAX_SEARCH_LIMIT).contains(&limit) {
-        details.push(field_error("limit", "out_of_range", "Must be 1 to 100"));
+        details.push(field_error(
+            "limit",
+            "out_of_range",
+            &format!("Must be 1 to {MAX_SEARCH_LIMIT}"),
+        ));
     }
     if !details.is_empty() {
         return Err(HttpError::validation(details));
@@ -336,8 +347,10 @@ mod tests {
     use tower::ServiceExt as _;
 
     use crate::config::Config;
+
     use crate::db::Database;
     use crate::http::build_router;
+    use crate::settings::Settings;
     use crate::state::AppState;
     use crate::testing::{TempDir, jpeg, put, scan};
 
@@ -358,7 +371,11 @@ mod tests {
 
     #[tokio::test]
     async fn catalog_routes_validate_authenticate_and_search() {
-        let state = AppState::new(Config::default(), Database::open_in_memory().await.unwrap());
+        let state = AppState::new(
+            Config::default(),
+            Settings::default(),
+            Database::open_in_memory().await.unwrap(),
+        );
         let alice = state
             .auth()
             .create_user("alice", "password", false)
@@ -474,7 +491,11 @@ mod tests {
         let dir = TempDir::new();
         let mut config = Config::default();
         config.storage.data_dir = dir.join("data");
-        let state = AppState::new(config, Database::open_in_memory().await.unwrap());
+        let state = AppState::new(
+            config,
+            Settings::default(),
+            Database::open_in_memory().await.unwrap(),
+        );
         let alice = state
             .auth()
             .create_user("alice", "password", false)

@@ -23,6 +23,17 @@ pub enum ConfigError {
 
         reason: String,
     },
+
+    #[error("invalid {key}: {reason}")]
+    Invalid { key: &'static str, reason: String },
+
+    #[error("cannot resolve path {path}: {source}")]
+    ResolvePath {
+        path: PathBuf,
+
+        #[source]
+        source: std::io::Error,
+    },
 }
 
 #[derive(Debug, Error)]
@@ -72,6 +83,9 @@ pub enum ServerError {
 
     #[error(transparent)]
     Database(#[from] DatabaseError),
+
+    #[error("failed to load settings: {0}")]
+    LoadSettings(#[source] sqlx::Error),
 
     #[error("invalid CORS origin {origin:?}: {reason}")]
     InvalidCorsOrigin { origin: String, reason: String },

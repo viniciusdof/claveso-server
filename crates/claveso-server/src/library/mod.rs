@@ -5,7 +5,7 @@ use sqlx_otel::QueryAnnotateExt as _;
 use thiserror::Error;
 
 const MAX_NAME_CHARS: usize = 100;
-const MAX_LISTED_DIRS: usize = 500;
+pub const MAX_LISTED_DIRS: usize = 500;
 
 #[derive(Debug, Error)]
 pub enum LibraryError {

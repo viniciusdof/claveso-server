@@ -1,5 +1,7 @@
 //! SDK client and builder.
 
+use std::time::Duration;
+
 use bytes::Bytes;
 use claveso_protocol::{
     API_VERSION, Album, AlbumDetail, ApiResponse, Artist, ArtistDetail, ArtistListQuery,
@@ -11,6 +13,7 @@ use claveso_protocol::{
 use reqwest::{Method, RequestBuilder, Response, Url, header};
 use serde::de::DeserializeOwned;
 
+use crate::connect::Backoff;
 use crate::{Connect, SdkError};
 
 /// Builder for [`Client`].
@@ -18,6 +21,9 @@ use crate::{Connect, SdkError};
 pub struct ClientBuilder {
     base_url: String,
     token: Option<String>,
+    request_timeout: Duration,
+    connect_timeout: Duration,
+    backoff: Backoff,
 }
 
 impl std::fmt::Debug for ClientBuilder {
@@ -25,6 +31,9 @@ impl std::fmt::Debug for ClientBuilder {
         f.debug_struct("ClientBuilder")
             .field("base_url", &self.base_url)
             .field("has_token", &self.token.is_some())
+            .field("request_timeout", &self.request_timeout)
+            .field("connect_timeout", &self.connect_timeout)
+            .field("backoff", &self.backoff)
             .finish()
     }
 }
@@ -36,7 +45,36 @@ impl ClientBuilder {
         Self {
             base_url: base_url.into(),
             token: None,
+            request_timeout: Duration::from_secs(30),
+            connect_timeout: Duration::from_secs(10),
+            backoff: Backoff::default(),
         }
+    }
+
+    /// Limits each API call, body included; defaults to 30 seconds. Audio streams are not limited.
+    #[must_use]
+    pub const fn request_timeout(mut self, timeout: Duration) -> Self {
+        self.request_timeout = timeout;
+        self
+    }
+
+    /// Limits opening an HTTP connection; defaults to 10 seconds. Connect is bounded by [`claveso_protocol::connect::HELLO_TIMEOUT`].
+    #[must_use]
+    pub const fn connect_timeout(mut self, timeout: Duration) -> Self {
+        self.connect_timeout = timeout;
+        self
+    }
+
+    /// Connect reconnection waits `first`, then doubles up to `max`; defaults to 0.5 and 30 seconds.
+    #[must_use]
+    pub fn reconnect_backoff(mut self, first: Duration, max: Duration) -> Self {
+        // A zero delay would retry in a tight loop.
+        let first = first.max(Duration::from_millis(1));
+        self.backoff = Backoff {
+            first,
+            max: max.max(first),
+        };
+        self
     }
 
     /// Sets the Bearer token.
@@ -63,11 +101,14 @@ impl ClientBuilder {
         }
         let http = reqwest::Client::builder()
             .user_agent(concat!("claveso-sdk/", env!("CARGO_PKG_VERSION")))
+            .connect_timeout(self.connect_timeout)
             .build()?;
         Ok(Client {
             http,
             base_url: url.as_str().trim_end_matches('/').to_owned(),
             token: self.token,
+            request_timeout: self.request_timeout,
+            backoff: self.backoff,
         })
     }
 }
@@ -78,6 +119,8 @@ pub struct Client {
     http: reqwest::Client,
     base_url: String,
     token: Option<String>,
+    request_timeout: Duration,
+    backoff: Backoff,
 }
 
 impl std::fmt::Debug for Client {
@@ -164,7 +207,13 @@ impl Client {
     /// [`SdkError::Unauthorized`] without a valid token, [`SdkError::WebSocket`] if the
     /// server cannot be reached.
     pub async fn connect(&self, player: bool) -> Result<Connect, SdkError> {
-        Connect::open(self.connect_ws_url(), self.token.clone(), player).await
+        Connect::open(
+            self.connect_ws_url(),
+            self.token.clone(),
+            player,
+            self.backoff,
+        )
+        .await
     }
 
     /// Server version, protocol versions and enabled features.
@@ -430,7 +479,7 @@ impl Client {
     ///
     /// [`SdkError::Api`] with status 416 if `offset` is past the end.
     pub async fn stream(&self, track_id: Id, offset: u64) -> Result<TrackStream, SdkError> {
-        let mut request = self.request(Method::GET, &format!("/tracks/{track_id}/stream"));
+        let mut request = self.untimed_request(Method::GET, &format!("/tracks/{track_id}/stream"));
         if offset > 0 {
             request = request.header(header::RANGE, format!("bytes={offset}-"));
         }
@@ -444,6 +493,11 @@ impl Client {
     }
 
     fn request(&self, method: Method, path: &str) -> RequestBuilder {
+        self.untimed_request(method, path)
+            .timeout(self.request_timeout)
+    }
+
+    fn untimed_request(&self, method: Method, path: &str) -> RequestBuilder {
         let request = self.http.request(method, self.url(path));
         match &self.token {
             Some(token) => request.bearer_auth(token),
@@ -499,6 +553,19 @@ mod tests {
         assert!(!format!("{builder:?}").contains("secret-token"));
         let client = builder.build().unwrap();
         assert!(!format!("{client:?}").contains("secret-token"));
+    }
+
+    #[test]
+    fn reconnect_backoff_never_spins_or_shrinks() {
+        let builder =
+            Client::builder("http://localhost").reconnect_backoff(Duration::ZERO, Duration::ZERO);
+        assert_eq!(
+            builder.backoff,
+            Backoff {
+                first: Duration::from_millis(1),
+                max: Duration::from_millis(1),
+            }
+        );
     }
 
     #[test]

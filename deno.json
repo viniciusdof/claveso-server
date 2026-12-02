@@ -1,0 +1,22 @@
+{
+  "nodeModulesDir": "none",
+  "imports": {
+    "@astral/astral": "jsr:@astral/astral@0.5.6",
+    "@std/assert": "jsr:@std/assert@1.0.19"
+  },
+  "fmt": {
+    "include": [
+      "crates/claveso-server/static/admin.js",
+      "crates/claveso-server/static/split.js",
+      "crates/claveso-server/tests/admin/"
+    ],
+    "lineWidth": 100
+  },
+  "lint": {
+    "include": [
+      "crates/claveso-server/static/admin.js",
+      "crates/claveso-server/static/split.js",
+      "crates/claveso-server/tests/admin/"
+    ]
+  }
+}

@@ -17,6 +17,13 @@ impl AdminSessionLimits {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AdminSessionSummary {
+    pub id: i64,
+    pub created_at: i64,
+    pub expires_at: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AdminUser {
     pub user_id: i64,
     pub username: String,
@@ -115,16 +122,11 @@ impl AuthService {
         verified_hash: Option<&str>,
     ) -> Result<String, AuthError> {
         let now = now_ms();
-        sqlx::query!("DELETE FROM admin_sessions WHERE expires_at <= ?", now)
-            .with_operation("DELETE", "admin_sessions")
-            .execute(self.db.pool())
-            .await?;
-
         let token = token::generate()?;
         let token_hash = token::digest(&token);
         let token_hash = token_hash.as_slice();
         let id = self.db.new_id()?;
-        let limits = self.admin_sessions;
+        let limits = self.admin_session_limits();
         let expires_at = now.saturating_add(AdminSessionLimits::ms(limits.idle.min(limits.max)));
         let inserted = sqlx::query!(
             "INSERT INTO admin_sessions (id, user_id, token_hash, created_at, expires_at)
@@ -156,8 +158,9 @@ impl AuthService {
         let token_hash = token::digest(token);
         let token_hash = token_hash.as_slice();
         let now = now_ms();
-        let idle_ms = AdminSessionLimits::ms(self.admin_sessions.idle);
-        let max_ms = AdminSessionLimits::ms(self.admin_sessions.max);
+        let limits = self.admin_session_limits();
+        let idle_ms = AdminSessionLimits::ms(limits.idle);
+        let max_ms = AdminSessionLimits::ms(limits.max);
 
         let row = sqlx::query!(
             r#"SELECT s.id AS "session_id!", u.id AS "user_id!", u.username AS "username!"
@@ -192,6 +195,61 @@ impl AuthService {
         })
     }
 
+    /// Returns how many were removed.
+    #[tracing::instrument(skip(self), err(level = "info"))]
+    pub async fn purge_expired_admin_sessions(&self) -> Result<u64, AuthError> {
+        let now = now_ms();
+        let max_ms = AdminSessionLimits::ms(self.admin_session_limits().max);
+        Ok(sqlx::query!(
+            "DELETE FROM admin_sessions WHERE expires_at <= ?1 OR created_at + ?2 <= ?1",
+            now,
+            max_ms,
+        )
+        .with_operation("DELETE", "admin_sessions")
+        .execute(self.db.pool())
+        .await?
+        .rows_affected())
+    }
+
+    #[tracing::instrument(skip(self), err(level = "info"))]
+    pub async fn admin_sessions(
+        &self,
+        user_id: i64,
+    ) -> Result<Vec<AdminSessionSummary>, AuthError> {
+        let now = now_ms();
+        let max_ms = AdminSessionLimits::ms(self.admin_session_limits().max);
+        Ok(sqlx::query_as!(
+            AdminSessionSummary,
+            r#"SELECT id AS "id!", created_at, expires_at FROM admin_sessions
+               WHERE user_id = ?1 AND expires_at > ?2 AND created_at + ?3 > ?2
+               ORDER BY created_at DESC"#,
+            user_id,
+            now,
+            max_ms,
+        )
+        .with_operation("SELECT", "admin_sessions")
+        .fetch_all(self.db.pool())
+        .await?)
+    }
+
+    #[tracing::instrument(skip(self), err(level = "info"))]
+    pub async fn end_admin_session_by_id(
+        &self,
+        user_id: i64,
+        session_id: i64,
+    ) -> Result<bool, AuthError> {
+        let deleted = sqlx::query!(
+            "DELETE FROM admin_sessions WHERE id = ? AND user_id = ?",
+            session_id,
+            user_id,
+        )
+        .with_operation("DELETE", "admin_sessions")
+        .execute(self.db.pool())
+        .await?
+        .rows_affected();
+        Ok(deleted == 1)
+    }
+
     #[tracing::instrument(skip_all)]
     pub async fn end_admin_session(&self, token: &str) -> Result<(), AuthError> {
         let token_hash = token::digest(token);
@@ -210,15 +268,9 @@ impl AuthService {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::AuthConfig;
-    use crate::db::Database;
+    use crate::settings::AuthSettings;
 
-    async fn service() -> AuthService {
-        AuthService::new(
-            Database::open_in_memory().await.unwrap(),
-            &AuthConfig::default(),
-        )
-    }
+    use crate::auth::tests::service;
 
     async fn expires_at(auth: &AuthService) -> i64 {
         sqlx::query_scalar("SELECT expires_at FROM admin_sessions")
@@ -235,7 +287,7 @@ mod tests {
             .await
             .unwrap();
         let token = auth.start_admin_session(&admin).await.unwrap();
-        let limits = AuthConfig::default().admin_session_limits();
+        let limits = AuthSettings::default().admin_session_limits();
         let idle_ms = AdminSessionLimits::ms(limits.idle);
         let max_ms = AdminSessionLimits::ms(limits.max);
 
@@ -360,23 +412,29 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn starting_a_session_purges_expired_ones() {
+    async fn purging_removes_only_expired_sessions() {
         let auth = service().await;
         let admin = auth
             .create_first_admin(auth.setup_code(), "root", "password")
             .await
             .unwrap();
-        auth.start_admin_session(&admin).await.unwrap();
-        sqlx::query("UPDATE admin_sessions SET expires_at = 0")
+        let idle = auth.start_admin_session(&admin).await.unwrap();
+        let too_old = auth.start_admin_session(&admin).await.unwrap();
+        let alive = auth.start_admin_session(&admin).await.unwrap();
+        let hash = |token: &str| token::digest(token).to_vec();
+        sqlx::query("UPDATE admin_sessions SET expires_at = 0 WHERE token_hash = ?")
+            .bind(hash(&idle))
+            .execute(auth.db.pool())
+            .await
+            .unwrap();
+        sqlx::query("UPDATE admin_sessions SET created_at = 0 WHERE token_hash = ?")
+            .bind(hash(&too_old))
             .execute(auth.db.pool())
             .await
             .unwrap();
 
-        auth.start_admin_session(&admin).await.unwrap();
-        let sessions: i64 = sqlx::query_scalar("SELECT count(*) FROM admin_sessions")
-            .fetch_one(auth.db.pool())
-            .await
-            .unwrap();
-        assert_eq!(sessions, 1);
+        assert_eq!(auth.purge_expired_admin_sessions().await.unwrap(), 2);
+        assert!(auth.authenticate_admin_session(&alive).await.is_ok());
+        assert_eq!(auth.purge_expired_admin_sessions().await.unwrap(), 0);
     }
 }

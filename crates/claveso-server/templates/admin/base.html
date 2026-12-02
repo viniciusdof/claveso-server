@@ -4,9 +4,11 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>{% block title %}{% endblock %} · Claveso admin</title>
-  <script src="/admin/static/htmx-2.0.11.min.js" defer></script>
+  <script src="{{ crate::admin::HTMX_PATH }}" defer></script>
+  <script type="module" src="{{ crate::admin::ADMIN_JS_PATH }}"></script>
+  <script src="{{ crate::admin::ALPINE_PATH }}" defer></script>
   <style>
-    body { font: 14px/1.4 system-ui, sans-serif; max-width: 40rem; margin: 2rem auto; padding: 0 1rem; }
+    body { font: 14px/1.4 system-ui, sans-serif; max-width: 40rem; margin: 2rem auto 5rem; padding: 0 1rem; }
     h1 { font-size: 1.5rem; }
     h2 { font-size: 1.15rem; margin-top: 2rem; }
     label { display: block; margin-top: .75rem; }
@@ -17,8 +19,20 @@
     th, td { text-align: left; padding: .35rem .5rem .35rem 0; border-bottom: 1px solid #ddd; }
     td button { margin: 0; padding: .1rem .5rem; font-size: .9em; }
     form.inline { display: inline; }
+    form.inline input { display: inline-block; width: 11rem; }
     code { font-size: .85em; word-break: break-all; }
     .error { color: #b00020; }
+    small { display: block; color: #555; margin-top: .15rem; }
+    .hint { position: relative; display: inline-block; width: 1.1em; line-height: 1.1em; text-align: center; border: 1px solid #767676; border-radius: 50%; font-size: .8em; color: #555; cursor: help; }
+    .hint-text { position: absolute; left: 1.6em; top: -.3em; z-index: 1; width: 18rem; padding: .4rem .55rem; border-radius: 4px; background: #333; color: #fff; font-size: 1.1em; line-height: 1.35; text-align: left; opacity: 0; pointer-events: none; }
+    .hint:hover .hint-text, .hint:focus .hint-text { opacity: 1; }
+    .chips { display: flex; flex-wrap: wrap; gap: .35rem; align-items: center; margin-top: .3rem; }
+    .chip { display: inline-flex; align-items: center; gap: .1rem; padding: .05rem .1rem .05rem .5rem; border: 1px solid #bbb; border-radius: 999px; background: #f4f4f4; }
+    .chip button { margin: 0; padding: 0 .35rem; border: 0; background: none; color: #555; cursor: pointer; line-height: 1.4; }
+    .chip button:hover { color: #b00020; }
+    .chips input.add { display: inline-block; width: 7rem; padding: .15rem .4rem; font-family: ui-monospace, monospace; }
+    [x-cloak] { display: none !important; }
+    button.link { margin: 0 0 0 .5rem; padding: 0; border: 0; background: none; color: #0645ad; text-decoration: underline; font: inherit; cursor: pointer; }
     .problems { max-height: 20rem; overflow-y: auto; margin: .25rem 0; padding-left: 1.25rem; }
     details { margin: .25rem 0; }
     .row { display: flex; gap: .5rem; align-items: center; max-width: 24rem; }
@@ -28,13 +42,45 @@
     .modal { background: #fff; width: min(30rem, 90vw); max-height: 80vh; display: flex; flex-direction: column; padding: 1rem 1.25rem; border-radius: 6px; box-shadow: 0 8px 24px rgb(0 0 0 / .2); }
     .modal h2 { margin: 0 0 .25rem; }
     .folders { list-style: none; padding: 0; margin: .5rem 0; overflow-y: auto; border: 1px solid #ddd; border-radius: 4px; }
-    .folders a { display: block; padding: .3rem .5rem; text-decoration: none; }
-    .folders a:hover { background: #f2f2f2; }
+    .folders button { display: block; width: 100%; margin: 0; padding: .3rem .5rem; border: 0; background: none; color: #0645ad; text-align: left; font: inherit; cursor: pointer; }
+    .folders button:hover { background: #f2f2f2; }
+    dialog { border: 0; border-radius: 6px; padding: 1rem 1.25rem; box-shadow: 0 8px 24px rgb(0 0 0 / .2); width: min(30rem, 90vw); }
+    dialog::backdrop { background: rgb(0 0 0 / .35); }
+    dialog p { margin-top: 0; }
+    button.danger { color: #b00020; }
+    button.primary { background: #1f5eff; border-color: #1f5eff; color: #fff; }
+    button.small { margin: 0; padding: .1rem .55rem; font-size: .85em; }
+    .title-row, .rule-head, .dialog-head { display: flex; align-items: center; justify-content: space-between; gap: 1rem; }
+    nav.tabs { display: flex; gap: .25rem; margin: 1rem 0; border-bottom: 1px solid #ddd; }
+    nav.tabs button { margin: 0; padding: .45rem .8rem; border: 0; border-bottom: 2px solid transparent; border-radius: 0; background: none; color: #555; }
+    nav.tabs button[aria-selected=true] { border-bottom-color: #1f5eff; color: #111; font-weight: 600; }
+    nav.tabs .dot { display: inline-block; width: .45rem; height: .45rem; margin-left: .35rem; border-radius: 50%; background: #d08b00; vertical-align: middle; }
+    .rule { margin-top: 1rem; padding: .75rem 1rem; border: 1px solid #e2e2e2; border-radius: 6px; }
+    .rule h3 { margin: 0; font-size: .95rem; }
+    .result { display: flex; flex-wrap: wrap; gap: .3rem; min-height: 2rem; margin-top: .6rem; }
+    .result .part { padding: .15rem .6rem; border-radius: 4px; background: #e4ecff; font-size: 1rem; }
+    .result .part.kept { background: #fff2cc; }
+    dialog .close { margin: 0; padding: 0 .25rem; border: 0; background: none; font-size: 1.3rem; line-height: 1; color: #666; }
+    dialog input.sample { max-width: none; margin-top: .9rem; font-size: 1rem; }
+    .editing { margin-top: 1rem; padding-top: .75rem; border-top: 1px solid #eee; }
+    .muted { color: #666; }
+    .savebar { position: fixed; left: 0; right: 0; bottom: 0; border-top: 1px solid #ddd; background: #fff; box-shadow: 0 -4px 12px rgb(0 0 0 / .06); }
+    .savebar > div { display: flex; align-items: center; gap: .75rem; max-width: 40rem; margin: 0 auto; padding: .6rem 1rem; }
+    .savebar .grow { flex: 1; }
+    .savebar .warn { color: #8a5a00; }
+    .savebar button { margin: 0; }
+    .hint-inline { color: #555; }
     .actions { display: flex; justify-content: flex-end; gap: 1rem; align-items: center; margin-top: .5rem; }
-    a.button { padding: .25rem .75rem; border: 1px solid #767676; border-radius: 3px; background: #efefef; color: inherit; text-decoration: none; }
   </style>
 </head>
 <body>
   {% block content %}{% endblock %}
+  <dialog id="confirm" x-data>
+    <p x-text="$store.confirm.message"></p>
+    <div class="actions">
+      <button type="button" @click="$el.closest('dialog').close()">Cancel</button>
+      <button type="button" class="danger" @click="$store.confirm.accept()">Confirm</button>
+    </div>
+  </dialog>
 </body>
 </html>

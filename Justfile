@@ -5,25 +5,29 @@ set dotenv-load
 help:
     @just --list
 
-# Install tools, this clone's git hooks and the local `.env`.
+# Install tools, this clone's git hooks, Chromium for browser tests, and the local `.env`.
 setup:
     mise install
     hk install --mise
+    deno eval -A 'import { launch } from "@astral/astral"; (await launch()).close()'
     cp -n .env.example .env || true
 
-# Format Rust and TOML sources.
+# Format Rust, TOML and admin JS sources.
 fmt:
     cargo fmt --all
     taplo fmt
+    deno fmt
 
 # Check formatting without writing.
 fmt-check:
     cargo fmt --all -- --check
     taplo fmt --check
+    deno fmt --check
 
-# Clippy on all targets and features; warnings are errors.
+# Clippy and Deno lint; warnings are errors.
 lint:
     cargo clippy --all-targets --all-features -- -D warnings
+    deno lint
 
 # Spell-check sources, comments, and identifiers.
 spell:
@@ -50,10 +54,16 @@ _sqlx-prepare flags:
     sqlx migrate run --source crates/claveso-server/migrations
     cargo sqlx prepare --workspace {{flags}} -- --all-targets --all-features
 
-# Run nextest and doctests.
+# Run nextest, doctests, and admin JS unit tests.
 test:
     cargo nextest run --all-targets --all-features
     cargo test --doc --all-features
+    deno test crates/claveso-server/tests/admin/split_test.js
+
+# Run Astral browser tests for the admin UI against the compiled server.
+test-browser:
+    cargo build -p claveso-server
+    deno test -A crates/claveso-server/tests/admin/browser_test.js
 
 # Coverage via cargo-llvm-cov; `min` enforces line percentage.
 cov min="0":
@@ -93,7 +103,7 @@ audit:
 pre-commit: fmt-check lint spell
 
 # Required gate, run by pre-push.
-ci: fmt-check lint spell unused-deps db-check test build doc audit
+ci: fmt-check lint spell unused-deps db-check test build test-browser doc audit
 
 # Preview unreleased changelog notes.
 changelog:

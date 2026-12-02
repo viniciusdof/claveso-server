@@ -9,7 +9,7 @@ pub use artwork::{ArtworkError, ArtworkService, CoverSource, Image};
 pub use browse::PageRequest;
 pub use claveso_protocol::{ScanReport, ScanStatus};
 pub use scan::ScanError;
-pub use scanner::Scanner;
+pub use scanner::{ScanTrigger, Scanner};
 pub use tags::audio_content_type;
 
 use crate::db::Database;

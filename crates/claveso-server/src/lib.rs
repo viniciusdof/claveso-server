@@ -13,7 +13,9 @@ pub mod error;
 pub mod history;
 pub mod http;
 pub mod library;
+pub mod maintenance;
 pub mod metrics;
+pub mod settings;
 pub mod shutdown;
 pub mod state;
 pub mod streaming;
@@ -26,19 +28,26 @@ use tokio::net::TcpListener;
 use crate::config::Config;
 use crate::db::Database;
 use crate::error::ServerError;
+use crate::settings::SettingsService;
 use crate::state::AppState;
 
-pub async fn run(config: Config) -> Result<(), ServerError> {
+pub async fn run(config: Config, otel_export: bool) -> Result<(), ServerError> {
+    config.log_summary();
     let addr = config.server.socket_addr();
     let db = Database::open(&config.storage.database_path()).await?;
-    let scan_interval = config.scan.interval();
-    let state = AppState::new(config, db.clone());
-    if let Some(interval) = scan_interval {
-        state.scanner().schedule(interval);
+    let settings = SettingsService::load(&db)
+        .await
+        .map_err(ServerError::LoadSettings)?;
+    let state = AppState::new(config, settings, db.clone()).with_otel_export(otel_export);
+    if let Err(err) = state.scanner().restore().await {
+        tracing::warn!(error = %err, "cannot load previous scan results");
     }
+    state.scanner().schedule();
+    state.maintenance().start();
     let result = serve(addr, state.clone()).await;
     state.connect().shutdown().await;
     state.scanner().shutdown().await;
+    state.maintenance().shutdown().await;
     db.close().await;
     result?;
 

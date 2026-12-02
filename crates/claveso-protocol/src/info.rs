@@ -61,6 +61,8 @@ pub struct ServerInfo {
     pub connect_protocol_version: u32,
     /// Supported transcode profiles.
     pub transcode_profiles: Vec<TranscodeProfile>,
+    /// Cover sizes the server renders, in pixels of the longest side.
+    pub cover_sizes: Vec<u32>,
     /// Enabled features.
     pub features: ServerFeatures,
 }
@@ -82,6 +84,7 @@ mod tests {
                 container: "ogg".to_owned(),
                 bitrate_kbps: 128,
             }],
+            cover_sizes: crate::limits::COVER_SIZES.to_vec(),
             features: ServerFeatures {
                 connect: true,
                 transcoding: false,

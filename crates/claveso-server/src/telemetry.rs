@@ -22,6 +22,11 @@ pub struct TelemetryGuard {
 }
 
 impl TelemetryGuard {
+    #[must_use]
+    pub fn exporting(&self) -> bool {
+        self.providers.is_some()
+    }
+
     pub fn shutdown(mut self) {
         self.shutdown_inner();
     }

@@ -1,0 +1,179 @@
+use std::fmt::Display;
+use std::future::Future;
+use std::sync::Arc;
+use std::time::Duration;
+
+use tokio::time::MissedTickBehavior;
+use tokio_util::sync::CancellationToken;
+use tokio_util::task::TaskTracker;
+use tracing::Instrument as _;
+
+use crate::auth::AuthService;
+use crate::catalog::ArtworkService;
+use crate::history::HistoryService;
+use crate::metrics::Metrics;
+use crate::settings::SettingsService;
+
+const EVERY: Duration = Duration::from_hours(1);
+
+/// Periodic cleanup; each step reads the current settings when it runs.
+#[derive(Clone)]
+pub struct Maintenance(Arc<Inner>);
+
+struct Inner {
+    auth: AuthService,
+    artwork: ArtworkService,
+    history: HistoryService,
+    settings: SettingsService,
+    metrics: Metrics,
+    cancel: CancellationToken,
+    tasks: TaskTracker,
+}
+
+impl std::fmt::Debug for Maintenance {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Maintenance").finish_non_exhaustive()
+    }
+}
+
+impl Maintenance {
+    #[must_use]
+    pub fn new(
+        auth: AuthService,
+        artwork: ArtworkService,
+        history: HistoryService,
+        settings: SettingsService,
+        metrics: Metrics,
+    ) -> Self {
+        Self(Arc::new(Inner {
+            auth,
+            artwork,
+            history,
+            settings,
+            metrics,
+            cancel: CancellationToken::new(),
+            tasks: TaskTracker::new(),
+        }))
+    }
+
+    pub fn start(&self) {
+        let maintenance = self.clone();
+        self.0.tasks.spawn(async move {
+            let mut ticks = tokio::time::interval(EVERY);
+            ticks.set_missed_tick_behavior(MissedTickBehavior::Delay);
+            loop {
+                tokio::select! {
+                    _ = ticks.tick() => maintenance.run_once().await,
+                    () = maintenance.0.cancel.cancelled() => return,
+                }
+            }
+        });
+    }
+
+    #[tracing::instrument(name = "maintenance", skip(self))]
+    pub async fn run_once(&self) {
+        let Inner {
+            auth,
+            artwork,
+            history,
+            ..
+        } = &*self.0;
+        let settings = self.0.settings.current();
+        self.step("admin_sessions", auth.purge_expired_admin_sessions())
+            .await;
+        self.step("device_tokens", auth.revoke_idle_devices()).await;
+        self.step("cover_orphans", artwork.remove_orphans()).await;
+        if let Some(retention) = settings.history.retention() {
+            self.step("history", history.delete_older_than(retention))
+                .await;
+        }
+        if let Some(max_bytes) = settings.storage.cover_cache_max_bytes() {
+            self.step("cover_cache", artwork.trim_cache(max_bytes))
+                .await;
+        }
+    }
+
+    async fn step<E: Display>(
+        &self,
+        name: &'static str,
+        work: impl Future<Output = Result<u64, E>>,
+    ) {
+        let span = tracing::info_span!(
+            "maintenance.step",
+            step = name,
+            removed = tracing::field::Empty
+        );
+        let result = work.instrument(span.clone()).await;
+        let outcome = match result {
+            Ok(removed) => {
+                span.record("removed", removed);
+                if removed > 0 {
+                    span.in_scope(|| tracing::info!(step = name, removed, "maintenance step done"));
+                }
+                "ok"
+            }
+            Err(err) => {
+                span.in_scope(
+                    || tracing::warn!(step = name, error = %err, "maintenance step failed"),
+                );
+                "error"
+            }
+        };
+        self.0.metrics.maintenance(name, outcome);
+    }
+
+    pub async fn shutdown(&self) {
+        self.0.cancel.cancel();
+        self.0.tasks.close();
+        self.0.tasks.wait().await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::PathBuf;
+
+    use crate::db::Database;
+    use crate::settings::Settings;
+
+    #[tokio::test]
+    async fn runs_at_start_and_stops_on_shutdown() {
+        let db = Database::open_in_memory().await.unwrap();
+        let settings_service =
+            SettingsService::new(db.clone(), Metrics::new(), Settings::default());
+        let auth = AuthService::new(db.clone(), settings_service.clone());
+        let admin = auth
+            .create_first_admin(auth.setup_code(), "root", "password")
+            .await
+            .unwrap();
+        auth.start_admin_session(&admin).await.unwrap();
+        sqlx::query("UPDATE admin_sessions SET expires_at = 0")
+            .execute(db.pool())
+            .await
+            .unwrap();
+        let sessions = || async {
+            sqlx::query_scalar::<_, i64>("SELECT count(*) FROM admin_sessions")
+                .fetch_one(db.pool())
+                .await
+                .unwrap()
+        };
+
+        let artwork =
+            ArtworkService::new(db.clone(), PathBuf::from("/nonexistent"), Metrics::new());
+        let history = HistoryService::new(db.clone());
+        let maintenance =
+            Maintenance::new(auth, artwork, history, settings_service, Metrics::new());
+        maintenance.start();
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while sessions().await > 0 {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .unwrap();
+        tokio::time::timeout(Duration::from_secs(5), maintenance.shutdown())
+            .await
+            .unwrap();
+    }
+}

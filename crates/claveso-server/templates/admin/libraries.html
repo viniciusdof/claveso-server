@@ -19,43 +19,29 @@
   {% endfor %}
   </tbody>
 </table>
+<p x-data="{ started: false }">
+  <button type="button" hx-post="/admin/libraries/scan" hx-swap="none" @htmx:after-request.camel="started = $event.detail.successful">Scan all libraries</button>
+  <span x-cloak x-show="started">Scans started; open a library to follow it.</span>
+</p>
 {% endif %}
 
 <h2>New library</h2>
-<form method="post" action="/admin/libraries">
+<form method="post" action="/admin/libraries" x-data="folderPicker({{ path_json }})">
   <label>Name
     <input name="name" value="{{ name }}" required>
   </label>
   <label for="path">Folder on the server (absolute path)</label>
   <div class="row">
-    <input id="path" name="path" value="{{ path }}" placeholder="/srv/music" required>
-    <button type="submit" name="browse" value="" formmethod="get" formaction="/admin/libraries" formnovalidate>Browse…</button>
+    <input id="path" name="path" x-model="path" placeholder="/srv/music" required>
+    <button type="button" @click="browse()">Browse…</button>
   </div>
   <button type="submit">Add library</button>
-</form>
 
-{% if let Some(browser) = browser %}
-<div class="modal-backdrop">
-  <div class="modal" role="dialog" aria-modal="true" aria-labelledby="browse-title">
-    <h2 id="browse-title">Choose a folder</h2>
-    <p><code>{{ browser.path }}</code></p>
-    {% if let Some(error) = browser.error %}<p class="error" role="alert">{{ error }}</p>{% endif %}
-    <ul class="folders">
-      {% if let Some(parent) = browser.parent %}
-      <li><a href="/admin/libraries?browse={{ parent|urlencode }}&amp;name={{ name|urlencode }}&amp;path={{ path|urlencode }}">↑ ..</a></li>
-      {% endif %}
-      {% for (dir, full) in browser.subdirs %}
-      <li><a href="/admin/libraries?browse={{ full|urlencode }}&amp;name={{ name|urlencode }}&amp;path={{ path|urlencode }}">{{ dir }}/</a></li>
-      {% endfor %}
-    </ul>
-    {% if browser.truncated %}<p>Showing the first 500 folders.</p>{% endif %}
-    <div class="actions">
-      <a href="/admin/libraries?name={{ name|urlencode }}&amp;path={{ path|urlencode }}">Cancel</a>
-      {% if browser.error.is_none() %}
-      <a class="button" href="/admin/libraries?name={{ name|urlencode }}&amp;path={{ browser.path|urlencode }}">Select this folder</a>
-      {% endif %}
+  <div class="modal-backdrop" x-cloak x-show="open" @click.self="open = false" @keydown.escape.window="open = false">
+    <div class="modal" role="dialog" aria-modal="true" aria-labelledby="browse-title">
+      <h2 id="browse-title">Choose a folder</h2>
+      <div id="browser"><p>Loading…</p></div>
     </div>
   </div>
-</div>
-{% endif %}
+</form>
 {% endblock %}

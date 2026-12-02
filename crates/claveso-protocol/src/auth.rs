@@ -11,7 +11,7 @@ pub struct LoginRequest {
     pub username: String,
     /// Account password.
     pub password: String,
-    /// Device display name, e.g. `Pixel 9`.
+    /// Device display name, e.g. `Pixel 9`; at most 100 characters.
     pub device_name: String,
 }
 

@@ -2,14 +2,14 @@ use std::collections::HashMap;
 
 use super::{AdminSession, capitalize, render};
 use crate::auth::UserSummary;
-use crate::catalog::{LibraryProblems, LibraryStats, ScanReport, ScanStatus};
+use crate::catalog::{LibraryProblems, LibraryStats, ScanReport, ScanStatus, ScanTrigger};
 use crate::http::error::HttpError;
 use crate::library::{self, DirListing, Library, LibraryError, LibrarySummary};
 use crate::state::AppState;
 use askama::Template;
 use axum::Form;
 use axum::extract::{Path, Query, State};
-use axum::http::{HeaderMap, StatusCode};
+use axum::http::StatusCode;
 use axum::response::{IntoResponse, Redirect, Response};
 use serde::Deserialize;
 
@@ -23,8 +23,15 @@ struct LibrariesPage {
     libraries: Vec<LibrarySummary>,
     error: Option<String>,
     name: String,
-    path: String,
-    browser: Option<Browser>,
+    /// JSON for Alpine.
+    path_json: String,
+}
+
+#[derive(Template)]
+#[template(path = "admin/browse.html")]
+struct BrowseFragment {
+    browser: Browser,
+    max_listed_dirs: usize,
 }
 
 struct Browser {
@@ -68,13 +75,8 @@ impl Browser {
     }
 }
 
-/// Browsing round-trips the form through the URL, so typed values survive.
 #[derive(Deserialize)]
 pub(super) struct BrowseQuery {
-    browse: Option<String>,
-    #[serde(default)]
-    name: String,
-    #[serde(default)]
     path: String,
 }
 
@@ -192,26 +194,18 @@ pub(super) struct CreateLibraryForm {
     path: String,
 }
 
-pub(super) async fn list(
-    State(state): State<AppState>,
-    _: AdminSession,
-    Query(query): Query<BrowseQuery>,
-) -> Response {
-    let browser = match query.browse.as_deref().map(str::trim) {
-        Some("") if query.path.trim().is_empty() => Some(Browser::open("/").await),
-        Some("") => Some(Browser::open(&query.path).await),
-        Some(dir) => Some(Browser::open(dir).await),
-        None => None,
-    };
-    list_page(
-        &state,
+pub(super) async fn list(State(state): State<AppState>, _: AdminSession) -> Response {
+    list_page(&state, StatusCode::OK, None, String::new(), "").await
+}
+
+pub(super) async fn browse(_: AdminSession, Query(query): Query<BrowseQuery>) -> Response {
+    render(
         StatusCode::OK,
-        None,
-        query.name,
-        query.path,
-        browser,
+        &BrowseFragment {
+            browser: Browser::open(&query.path).await,
+            max_listed_dirs: library::MAX_LISTED_DIRS,
+        },
     )
-    .await
 }
 
 pub(super) async fn create(
@@ -231,7 +225,7 @@ pub(super) async fn create(
                 _ => StatusCode::UNPROCESSABLE_ENTITY,
             };
             let message = capitalize(&err.to_string());
-            list_page(&state, status, Some(message), form.name, form.path, None).await
+            list_page(&state, status, Some(message), form.name, &form.path).await
         }
     }
 }
@@ -295,24 +289,24 @@ pub(super) async fn scan_status(
     }
 }
 
-/// HTMX gets the status fragment back; a plain form post gets the page.
 pub(super) async fn start_scan(
     State(state): State<AppState>,
     _: AdminSession,
     Path(id): Path<i64>,
-    headers: HeaderMap,
 ) -> Response {
     if let Err(err) = state.libraries().get(id).await {
         return HttpError::from(err).into_response();
     }
     let _started = state.scanner().start(id);
-    if !headers.contains_key("hx-request") {
-        return Redirect::to(&format!("/admin/libraries/{id}")).into_response();
-    }
     match scan_view(&state, id).await {
         Ok(scan) => render(StatusCode::OK, &ScanStatusPartial { scan }),
         Err(err) => err.into_response(),
     }
+}
+
+pub(super) async fn scan_all(State(state): State<AppState>, _: AdminSession) -> Response {
+    state.scanner().scan_all(ScanTrigger::Manual).await;
+    StatusCode::NO_CONTENT.into_response()
 }
 
 pub(super) async fn set_access(
@@ -352,8 +346,7 @@ async fn list_page(
     status: StatusCode,
     error: Option<String>,
     name: String,
-    path: String,
-    browser: Option<Browser>,
+    path: &str,
 ) -> Response {
     match state.libraries().list().await {
         Ok(libraries) => render(
@@ -362,8 +355,7 @@ async fn list_page(
                 libraries,
                 error,
                 name,
-                path,
-                browser,
+                path_json: serde_json::Value::from(path).to_string(),
             },
         ),
         Err(err) => HttpError::from(err).into_response(),

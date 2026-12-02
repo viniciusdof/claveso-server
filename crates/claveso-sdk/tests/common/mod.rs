@@ -6,6 +6,7 @@ use claveso_server::catalog::ScanStatus;
 use claveso_server::config::Config;
 use claveso_server::db::Database;
 use claveso_server::http::build_router;
+use claveso_server::settings::Settings;
 use claveso_server::state::AppState;
 
 pub struct TempDir(PathBuf);
@@ -38,7 +39,7 @@ pub async fn server(name: &str) -> Result<Server, Box<dyn std::error::Error>> {
     let mut config = Config::default();
     config.storage.data_dir = dir.join("data");
     let db = Database::open(&config.storage.database_path()).await?;
-    let state = AppState::new(config, db);
+    let state = AppState::new(config, Settings::default(), db);
     let alice = state.auth().create_user("alice", "password", false).await?;
     state.auth().create_user("root", "password", true).await?;
     let root = std::fs::canonicalize(dir.join("music"))?;

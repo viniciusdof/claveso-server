@@ -1,17 +1,12 @@
-use std::time::Duration;
-
 use axum::extract::ws::{CloseFrame, Message, Utf8Bytes, WebSocket, close_code};
+use claveso_protocol::connect::{HELLO_TIMEOUT, IDLE_TIMEOUT, PING_INTERVAL};
 use claveso_protocol::{ClientMessage, ConnectDevice, Id, ServerMessage};
 use tokio::sync::broadcast::error::RecvError;
 use tokio::time::{Instant, interval, timeout};
 
 use super::ConnectService;
 use super::service::frame;
-use crate::auth::AuthUser;
-
-const HELLO_TIMEOUT: Duration = Duration::from_secs(10);
-const PING_INTERVAL: Duration = Duration::from_secs(15);
-const IDLE_TIMEOUT: Duration = Duration::from_secs(45);
+use crate::auth::{AuthUser, LAST_SEEN_RESOLUTION};
 
 #[tracing::instrument(
     name = "connect.socket",
@@ -37,6 +32,7 @@ pub async fn serve(connect: ConnectService, mut socket: WebSocket, user: AuthUse
     let mut updates = joined.updates;
     let mut ping = interval(PING_INTERVAL);
     let mut last_heard = Instant::now();
+    let mut last_touched = Instant::now();
 
     if socket.send(Message::Text(joined.welcome)).await.is_ok() {
         loop {
@@ -94,6 +90,10 @@ pub async fn serve(connect: ConnectService, mut socket: WebSocket, user: AuthUse
                         || socket.send(Message::Ping(axum::body::Bytes::new())).await.is_err()
                     {
                         break;
+                    }
+                    if last_touched.elapsed() >= LAST_SEEN_RESOLUTION {
+                        connect.keep_alive(user.device_id).await;
+                        last_touched = Instant::now();
                     }
                 }
             }

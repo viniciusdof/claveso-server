@@ -1,0 +1,79 @@
+[
+  {
+    "name": "case-insensitive words and punctuation with uneven spaces",
+    "value": "Alice FEAT. Bob ;Carol;  Dan",
+    "separators": ["feat.", "feat", " ; "],
+    "exceptions": [],
+    "expected": ["Alice", "Bob", "Carol", "Dan"]
+  },
+  {
+    "name": "words only match whole words",
+    "value": "Defeated Sanity feat Featherstone",
+    "separators": ["feat.", "feat"],
+    "exceptions": [],
+    "expected": ["Defeated Sanity", "Featherstone"]
+  },
+  {
+    "name": "the longest separator wins",
+    "value": "A feat.B",
+    "separators": ["feat", "feat."],
+    "exceptions": [],
+    "expected": ["A", "B"]
+  },
+  {
+    "name": "slash splits without an exception",
+    "value": "AC/DC/Angus",
+    "separators": ["/"],
+    "exceptions": [],
+    "expected": ["AC", "DC", "Angus"]
+  },
+  {
+    "name": "exceptions ignore case and surrounding spaces",
+    "value": "ac/dc/Angus",
+    "separators": ["/"],
+    "exceptions": [" AC/DC "],
+    "expected": ["ac/dc", "Angus"]
+  },
+  {
+    "name": "exceptions only protect whole names",
+    "value": "AC/DCX/Angus",
+    "separators": ["/"],
+    "exceptions": ["AC/DC"],
+    "expected": ["AC", "DCX", "Angus"]
+  },
+  {
+    "name": "trailing separator and non-ASCII letters",
+    "value": "Björk;",
+    "separators": [";"],
+    "exceptions": [],
+    "expected": ["Björk"]
+  },
+  {
+    "name": "non-ASCII words around a word separator",
+    "value": "Sigur Rós feat Jónsi",
+    "separators": ["feat"],
+    "exceptions": [],
+    "expected": ["Sigur Rós", "Jónsi"]
+  },
+  {
+    "name": "duplicate results collapse case-insensitively",
+    "value": "Bach / bach / Vivaldi",
+    "separators": ["/"],
+    "exceptions": [],
+    "expected": ["Bach", "Vivaldi"]
+  },
+  {
+    "name": "empty separator list keeps the whole tag",
+    "value": "Alice feat. Bob",
+    "separators": [],
+    "exceptions": [],
+    "expected": ["Alice feat. Bob"]
+  },
+  {
+    "name": "non-BMP characters keep byte and code-point offsets aligned",
+    "value": "🎵 feat. 🎸",
+    "separators": ["feat."],
+    "exceptions": [],
+    "expected": ["🎵", "🎸"]
+  }
+]

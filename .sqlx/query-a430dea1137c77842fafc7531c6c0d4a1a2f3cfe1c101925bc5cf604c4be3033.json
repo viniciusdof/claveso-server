@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO scan_state (library_id, last_scan) VALUES (?1, ?2)\n                 ON CONFLICT (library_id) DO UPDATE SET last_scan = ?2",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": []
+  },
+  "hash": "a430dea1137c77842fafc7531c6c0d4a1a2f3cfe1c101925bc5cf604c4be3033"
+}

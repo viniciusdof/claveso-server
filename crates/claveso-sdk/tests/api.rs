@@ -1,5 +1,8 @@
 mod common;
 
+use std::time::Duration;
+
+use claveso_sdk::protocol::Id;
 use claveso_sdk::protocol::{
     ArtistListQuery, HistoryQuery, ListQuery, PlaybackEvent, PlaybackKind, ScanStatus, SearchQuery,
 };
@@ -156,4 +159,61 @@ async fn records_history_and_lets_admins_scan() {
         Some(ScanStatus::Finished { .. })
     ));
     assert!(root.start_scan(library).await.unwrap().is_some());
+}
+
+/// Answers one request: the head and `first`, then `rest` after `pause`.
+async fn slow_server(
+    first: &'static str,
+    rest: &'static str,
+    pause: Duration,
+) -> std::io::Result<String> {
+    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let url = format!("http://{}", listener.local_addr()?);
+    tokio::spawn(async move {
+        let Ok((mut socket, _)) = listener.accept().await else {
+            return;
+        };
+        let mut request = [0u8; 1024];
+        let _ = socket.read(&mut request).await;
+        let head = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: audio/flac\r\nContent-Length: {}\r\n\r\n",
+            first.len() + rest.len()
+        );
+        let _ = socket.write_all(head.as_bytes()).await;
+        let _ = socket.write_all(first.as_bytes()).await;
+        tokio::time::sleep(pause).await;
+        let _ = socket.write_all(rest.as_bytes()).await;
+    });
+    Ok(url)
+}
+
+#[tokio::test]
+async fn api_calls_time_out_but_audio_streams_do_not() {
+    let pause = Duration::from_millis(400);
+    let timeout = Duration::from_millis(100);
+
+    let url = slow_server("{\"data\":", "{}}", pause).await.unwrap();
+    let client = Client::builder(url)
+        .request_timeout(timeout)
+        .build()
+        .unwrap();
+    let err = client.info().await.unwrap_err();
+    assert!(
+        matches!(&err, SdkError::Transport(err) if err.is_timeout()),
+        "{err:?}"
+    );
+
+    let url = slow_server("ab", "cd", pause).await.unwrap();
+    let client = Client::builder(url)
+        .request_timeout(timeout)
+        .build()
+        .unwrap();
+    let mut stream = client.stream(Id::from(1), 0).await.unwrap();
+    let mut audio = Vec::new();
+    while let Some(chunk) = stream.chunk().await.unwrap() {
+        audio.extend_from_slice(&chunk);
+    }
+    assert_eq!(audio, b"abcd");
 }

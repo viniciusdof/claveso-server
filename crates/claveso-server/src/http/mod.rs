@@ -69,6 +69,7 @@ pub struct ApiDoc;
 pub fn build_router(state: AppState) -> Result<Router, ServerError> {
     let cors = build_cors_layer(&state.config().server.cors_allowed_origins)?;
     let openapi_enabled = state.config().openapi.enabled;
+    let public_url = state.config().server.public_url.clone();
     let admin = crate::admin::router(state.clone());
     let observe = middleware::from_fn_with_state(state.clone(), observe::observe);
 
@@ -98,6 +99,10 @@ pub fn build_router(state: AppState) -> Result<Router, ServerError> {
         .split_for_parts();
 
     let router = router.merge(admin);
+    let mut api = api;
+    if let Some(url) = &public_url {
+        api.servers = Some(vec![utoipa::openapi::Server::new(url)]);
+    }
     let router = if openapi_enabled {
         let openapi_json = api.clone();
         router.merge(Scalar::with_url("/api/docs", api)).route(
@@ -160,9 +165,14 @@ mod tests {
     use super::*;
     use crate::config::Config;
     use crate::db::Database;
+    use crate::settings::Settings;
 
     async fn test_state(config: Config) -> AppState {
-        AppState::new(config, Database::open_in_memory().await.unwrap())
+        AppState::new(
+            config,
+            Settings::default(),
+            Database::open_in_memory().await.unwrap(),
+        )
     }
 
     async fn json_body<T: serde::de::DeserializeOwned>(response: axum::response::Response) -> T {
@@ -275,6 +285,99 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(docs_res.status(), StatusCode::OK);
+        assert!(spec.get("servers").is_none());
+    }
+
+    #[tokio::test]
+    async fn openapi_documents_the_enforced_limits() {
+        use claveso_protocol::limits::{
+            COVER_SIZES, DEFAULT_PAGE_LIMIT, DEFAULT_SEARCH_LIMIT, MAX_DEVICE_NAME_CHARS,
+            MAX_HISTORY_BATCH, MAX_PAGE_LIMIT, MAX_SEARCH_LIMIT, MAX_SEARCH_QUERY_CHARS,
+        };
+
+        let app = build_router(test_state(Config::default()).await).unwrap();
+        let response = app
+            .oneshot(
+                Request::get("/api/openapi.json")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let spec: serde_json::Value = json_body(response).await;
+        let param = |path: &str, name: &str| {
+            spec["paths"][path]["get"]["parameters"]
+                .as_array()
+                .and_then(|params| params.iter().find(|param| param["name"] == name))
+                .and_then(|param| param["description"].as_str())
+                .unwrap_or_default()
+                .to_owned()
+        };
+        let property = |schema: &str, name: &str| {
+            spec["components"]["schemas"][schema]["properties"][name]["description"]
+                .as_str()
+                .unwrap_or_default()
+                .to_owned()
+        };
+        let page = [
+            format!("1 to {MAX_PAGE_LIMIT}"),
+            format!("defaults to {DEFAULT_PAGE_LIMIT}"),
+        ];
+        let sizes: Vec<String> = COVER_SIZES.iter().map(u32::to_string).collect();
+        let cases = [
+            (param("/api/v1/artists", "limit"), page.to_vec()),
+            (param("/api/v1/albums", "limit"), page.to_vec()),
+            (param("/api/v1/history", "limit"), page.to_vec()),
+            (
+                param("/api/v1/search", "limit"),
+                vec![
+                    format!("1 to {MAX_SEARCH_LIMIT}"),
+                    format!("defaults to {DEFAULT_SEARCH_LIMIT}"),
+                ],
+            ),
+            (
+                param("/api/v1/search", "q"),
+                vec![format!("at most {MAX_SEARCH_QUERY_CHARS} characters")],
+            ),
+            (
+                param("/api/v1/albums/{id}/cover", "size"),
+                vec![sizes.join(" or ")],
+            ),
+            (
+                property("RecordHistoryRequest", "events"),
+                vec![format!("1 to {MAX_HISTORY_BATCH}")],
+            ),
+            (
+                property("LoginRequest", "device_name"),
+                vec![format!("at most {MAX_DEVICE_NAME_CHARS} characters")],
+            ),
+        ];
+        for (description, expected) in cases {
+            for text in expected {
+                assert!(
+                    description.contains(&text),
+                    "{description:?} lacks {text:?}"
+                );
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn openapi_lists_the_public_url_as_server() {
+        let mut config = Config::default();
+        config.server.public_url = Some("https://music.example".to_owned());
+        let app = build_router(test_state(config).await).unwrap();
+
+        let response = app
+            .oneshot(
+                Request::get("/api/openapi.json")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let spec: serde_json::Value = json_body(response).await;
+        assert_eq!(spec["servers"][0]["url"], "https://music.example");
     }
 
     #[tokio::test]

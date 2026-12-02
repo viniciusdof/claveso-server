@@ -3,6 +3,7 @@
 use std::collections::HashMap;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use claveso_protocol::connect::{HELLO_TIMEOUT, IDLE_TIMEOUT, PING_INTERVAL};
 use claveso_protocol::{
     ClientMessage, ConnectDevice, Id, ServerMessage, SessionCommand, SessionState,
 };
@@ -18,11 +19,6 @@ use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
 
 use crate::SdkError;
 
-const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
-const SILENCE_CHECK: Duration = Duration::from_secs(15);
-const SILENCE_TIMEOUT: Duration = Duration::from_secs(45);
-const FIRST_RETRY: Duration = Duration::from_millis(500);
-const MAX_RETRY: Duration = Duration::from_secs(30);
 const REQUEST_BUFFER: usize = 32;
 
 type Ws = WebSocketStream<MaybeTlsStream<TcpStream>>;
@@ -80,8 +76,14 @@ impl Connect {
         url: String,
         token: Option<String>,
         player: bool,
+        backoff: Backoff,
     ) -> Result<Self, SdkError> {
-        let dial = Dial { url, token, player };
+        let dial = Dial {
+            url,
+            token,
+            player,
+            backoff,
+        };
         let (ws, state) = dial.open().await?;
         let (state_tx, state) = watch::channel(state);
         let (requests, requests_rx) = mpsc::channel(REQUEST_BUFFER);
@@ -133,15 +135,32 @@ struct Request {
     reply: Reply,
 }
 
+/// Delays between reconnection attempts: the first, doubling up to the max.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Backoff {
+    pub(crate) first: Duration,
+    pub(crate) max: Duration,
+}
+
+impl Default for Backoff {
+    fn default() -> Self {
+        Self {
+            first: Duration::from_millis(500),
+            max: Duration::from_secs(30),
+        }
+    }
+}
+
 struct Dial {
     url: String,
     token: Option<String>,
     player: bool,
+    backoff: Backoff,
 }
 
 impl Dial {
     async fn open(&self) -> Result<(Ws, ConnectState), SdkError> {
-        timeout(HANDSHAKE_TIMEOUT, self.handshake())
+        timeout(HELLO_TIMEOUT, self.handshake())
             .await
             .map_err(|_| SdkError::Disconnected)?
     }
@@ -221,7 +240,8 @@ async fn reconnect(
     state: &watch::Sender<ConnectState>,
     requests: &mut mpsc::Receiver<Request>,
 ) -> Option<Ws> {
-    let mut delay = FIRST_RETRY;
+    let Backoff { first, max } = dial.backoff;
+    let mut delay = first.min(max);
     loop {
         let wait = sleep(delay);
         tokio::pin!(wait);
@@ -243,7 +263,7 @@ async fn reconnect(
                 state.send_modify(|state| state.status = ConnectStatus::Closed);
                 return None;
             }
-            Err(_) => delay = (delay * 2).min(MAX_RETRY),
+            Err(_) => delay = delay.saturating_mul(2).min(max),
         }
     }
 }
@@ -256,7 +276,7 @@ async fn serve(
     let mut pending: HashMap<u64, Reply> = HashMap::new();
     let mut waiting: Vec<(u64, Reply)> = Vec::new();
     let mut next_id = 0;
-    let mut silence = interval(SILENCE_CHECK);
+    let mut silence = interval(PING_INTERVAL);
     let mut last_heard = Instant::now();
     let ended = loop {
         tokio::select! {
@@ -290,7 +310,7 @@ async fn serve(
                 }
             }
             _ = silence.tick() => {
-                if last_heard.elapsed() > SILENCE_TIMEOUT {
+                if last_heard.elapsed() > IDLE_TIMEOUT {
                     break Ended::Lost;
                 }
             }

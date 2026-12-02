@@ -184,15 +184,8 @@ impl AuthService {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::AuthConfig;
-    use crate::db::Database;
 
-    async fn service() -> AuthService {
-        AuthService::new(
-            Database::open_in_memory().await.unwrap(),
-            &AuthConfig::default(),
-        )
-    }
+    use crate::auth::tests::service;
 
     #[tokio::test]
     async fn lists_users_with_active_device_counts() {

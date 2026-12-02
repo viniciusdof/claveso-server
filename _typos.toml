@@ -3,4 +3,9 @@
 extend-ignore-re = ['\$argon2id\$[^"]+']
 
 [files]
-extend-exclude = ["target/", "mutants.out*/", "crates/claveso-server/static/"]
+extend-exclude = [
+    "target/",
+    "mutants.out*/",
+    "deno.lock",
+    "crates/claveso-server/static/*.min.js",
+]

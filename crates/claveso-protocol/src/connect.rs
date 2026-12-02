@@ -1,7 +1,18 @@
 //! Connect session state, commands and changes.
 
+use std::time::Duration;
+
 use crate::Id;
 use serde::{Deserialize, Serialize};
+
+/// How long the server waits for `hello` after the upgrade.
+pub const HELLO_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// How often the server pings an idle socket.
+pub const PING_INTERVAL: Duration = Duration::from_secs(15);
+
+/// Silence after which either side drops the socket.
+pub const IDLE_TIMEOUT: Duration = Duration::from_secs(45);
 
 /// What the session is playing, anchored in server time.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -93,7 +104,7 @@ impl Default for SessionState {
             queue: Vec::new(),
             playback: Playback::Stopped,
             active_device: None,
-            volume: 100,
+            volume: crate::limits::MAX_VOLUME,
         }
     }
 }
@@ -256,6 +267,11 @@ pub enum ServerMessage {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn idle_timeout_spans_several_pings() {
+        assert!(IDLE_TIMEOUT >= PING_INTERVAL * 2);
+    }
 
     #[test]
     fn playing_positions_move_with_server_time() {

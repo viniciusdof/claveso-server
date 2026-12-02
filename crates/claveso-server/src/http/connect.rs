@@ -58,8 +58,10 @@ mod tests {
     use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
 
     use crate::config::Config;
+
     use crate::db::Database;
     use crate::http::build_router;
+    use crate::settings::Settings;
     use crate::state::AppState;
     use crate::testing::{TempDir, put, scan};
 
@@ -76,9 +78,13 @@ mod tests {
 
     async fn fixture(grace_secs: u32) -> Fixture {
         let dir = TempDir::new();
-        let mut config = Config::default();
-        config.connect.presence_grace_secs = grace_secs;
-        let state = AppState::new(config, Database::open_in_memory().await.unwrap());
+        let mut settings = Settings::default();
+        settings.connect.presence_grace_secs = grace_secs;
+        let state = AppState::new(
+            Config::default(),
+            settings,
+            Database::open_in_memory().await.unwrap(),
+        );
         let alice = state
             .auth()
             .create_user("alice", "password", false)
@@ -325,6 +331,21 @@ mod tests {
             }
         )));
         assert_eq!(device_count(&recv(&mut laptop).await), 1);
+    }
+
+    #[tokio::test]
+    async fn a_new_grace_period_applies_to_the_next_disconnect() {
+        let f = fixture(30).await;
+        let (mut phone, mut laptop, ..) = playing_on_phone(&f).await;
+        let mut settings = Settings::default();
+        settings.connect.presence_grace_secs = 0;
+        f.state.settings().replace(settings);
+        phone.close(None).await.unwrap();
+
+        let ServerMessage::Update { changes, .. } = recv(&mut laptop).await else {
+            panic!("expected the session to pause at once");
+        };
+        assert!(changes.contains(&SessionChange::ActiveDevice { device_id: None }));
     }
 
     #[tokio::test]

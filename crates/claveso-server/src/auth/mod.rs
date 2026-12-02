@@ -3,20 +3,22 @@ pub mod password;
 pub mod token;
 mod users;
 
-pub use admin::{AdminSessionLimits, AdminUser};
+pub use admin::{AdminSessionLimits, AdminSessionSummary, AdminUser};
 pub use users::UserSummary;
 
 use std::num::NonZeroUsize;
 use std::sync::Arc;
+use std::time::Duration;
 
 use thiserror::Error;
 use tokio::sync::Semaphore;
 use uuid::Uuid;
 
-use crate::config::AuthConfig;
 use crate::db::{Database, now_ms};
+use crate::settings::SettingsService;
 use sqlx_otel::QueryAnnotateExt as _;
 
+pub(crate) const LAST_SEEN_RESOLUTION: Duration = Duration::from_mins(5);
 const LAST_SEEN_RESOLUTION_MS: i64 = 5 * 60 * 1000;
 
 #[derive(Debug, Error)]
@@ -101,8 +103,7 @@ struct Credentials {
 #[derive(Debug, Clone)]
 pub struct AuthService {
     db: Database,
-    admin_sessions: AdminSessionLimits,
-    min_password_chars: usize,
+    settings: SettingsService,
     setup_code: Arc<str>,
     /// Argon2 takes ~19 MiB per run.
     hashing_permits: Arc<Semaphore>,
@@ -110,13 +111,11 @@ pub struct AuthService {
 
 impl AuthService {
     #[must_use]
-    pub fn new(db: Database, config: &AuthConfig) -> Self {
+    pub fn new(db: Database, settings: SettingsService) -> Self {
         let permits = std::thread::available_parallelism().map_or(1, NonZeroUsize::get);
         Self {
             db,
-            admin_sessions: config.admin_session_limits(),
-            min_password_chars: usize::try_from(config.min_password_chars.get())
-                .unwrap_or(usize::MAX),
+            settings,
             setup_code: Uuid::new_v4().simple().to_string().into(),
             hashing_permits: Arc::new(Semaphore::new(permits)),
         }
@@ -124,7 +123,13 @@ impl AuthService {
 
     #[must_use]
     pub fn min_password_chars(&self) -> usize {
-        self.min_password_chars
+        let min = self.settings.current().auth.min_password_chars.get();
+        usize::try_from(min).unwrap_or(usize::MAX)
+    }
+
+    #[must_use]
+    pub fn admin_session_limits(&self) -> AdminSessionLimits {
+        self.settings.current().auth.admin_session_limits()
     }
 
     #[tracing::instrument(skip(self, password), err(level = "info"))]
@@ -170,8 +175,9 @@ impl AuthService {
     }
 
     async fn hash_new_password(&self, password: &str) -> Result<String, AuthError> {
-        if password.chars().count() < self.min_password_chars {
-            return Err(AuthError::PasswordTooShort(self.min_password_chars));
+        let min = self.min_password_chars();
+        if password.chars().count() < min {
+            return Err(AuthError::PasswordTooShort(min));
         }
         let password = password.to_owned();
         self.hashing(move || password::hash(&password))
@@ -267,7 +273,7 @@ impl AuthService {
         let token_hash = token_hash.as_slice();
 
         let row = sqlx::query!(
-            r#"SELECT d.id AS "device_id!", d.last_seen_at,
+            r#"SELECT d.id AS "device_id!", d.created_at, d.last_seen_at,
                       u.id AS "user_id!", u.username AS "username!",
                       u.is_admin AS "is_admin!: bool"
                FROM devices d
@@ -284,18 +290,18 @@ impl AuthService {
         span.record("device_id", tracing::field::display(row.device_id));
 
         let now = now_ms();
+        let last_used = row.last_seen_at.unwrap_or(row.created_at);
+        if self
+            .idle_cutoff(now)
+            .is_some_and(|cutoff| last_used < cutoff)
+        {
+            return Err(AuthError::InvalidToken);
+        }
         if row
             .last_seen_at
             .is_none_or(|seen| now - seen >= LAST_SEEN_RESOLUTION_MS)
         {
-            sqlx::query!(
-                "UPDATE devices SET last_seen_at = ? WHERE id = ?",
-                now,
-                row.device_id,
-            )
-            .with_operation("UPDATE", "devices")
-            .execute(self.db.pool())
-            .await?;
+            self.touch_device(row.device_id).await?;
         }
 
         Ok(AuthUser {
@@ -304,6 +310,47 @@ impl AuthService {
             is_admin: row.is_admin,
             device_id: row.device_id,
         })
+    }
+
+    /// Devices unused since before this are expired.
+    fn idle_cutoff(&self, now: i64) -> Option<i64> {
+        let idle = self.settings.current().auth.device_token_idle()?;
+        Some(now.saturating_sub(i64::try_from(idle.as_millis()).unwrap_or(i64::MAX)))
+    }
+
+    #[tracing::instrument(skip(self), err(level = "info"))]
+    pub async fn touch_device(&self, device_id: i64) -> Result<(), AuthError> {
+        let now = now_ms();
+        sqlx::query!(
+            "UPDATE devices SET last_seen_at = ?1
+             WHERE id = ?2 AND (last_seen_at IS NULL OR last_seen_at <= ?1 - ?3)",
+            now,
+            device_id,
+            LAST_SEEN_RESOLUTION_MS,
+        )
+        .with_operation("UPDATE", "devices")
+        .execute(self.db.pool())
+        .await?;
+        Ok(())
+    }
+
+    /// Returns how many were revoked.
+    #[tracing::instrument(skip(self), err(level = "info"))]
+    pub async fn revoke_idle_devices(&self) -> Result<u64, AuthError> {
+        let now = now_ms();
+        let Some(cutoff) = self.idle_cutoff(now) else {
+            return Ok(0);
+        };
+        Ok(sqlx::query!(
+            "UPDATE devices SET revoked_at = ?1
+             WHERE revoked_at IS NULL AND COALESCE(last_seen_at, created_at) < ?2",
+            now,
+            cutoff,
+        )
+        .with_operation("UPDATE", "devices")
+        .execute(self.db.pool())
+        .await?
+        .rows_affected())
     }
 
     #[tracing::instrument(skip(self), err(level = "info"))]
@@ -373,14 +420,15 @@ impl AuthService {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
+    use crate::metrics::Metrics;
+    use crate::settings::Settings;
 
-    async fn service() -> AuthService {
-        AuthService::new(
-            Database::open_in_memory().await.unwrap(),
-            &AuthConfig::default(),
-        )
+    pub(crate) async fn service() -> AuthService {
+        let db = Database::open_in_memory().await.unwrap();
+        let settings = SettingsService::new(db.clone(), Metrics::new(), Settings::default());
+        AuthService::new(db, settings)
     }
 
     #[tokio::test]
@@ -442,12 +490,68 @@ mod tests {
         assert!(matches!(err, AuthError::PasswordTooShort(8)), "{err}");
         auth.create_user("bob", "12345678", false).await.unwrap();
 
-        let config = AuthConfig {
-            min_password_chars: std::num::NonZeroU32::MIN,
-            ..AuthConfig::default()
+        let mut lax = Settings::default();
+        lax.auth.min_password_chars = std::num::NonZeroU32::MIN;
+        auth.settings.replace(lax);
+        assert_eq!(auth.min_password_chars(), 1, "read live");
+        auth.create_user("carol", "x", false).await.unwrap();
+    }
+
+    async fn set_last_seen(auth: &AuthService, device_id: i64, at: i64) {
+        sqlx::query("UPDATE devices SET last_seen_at = ?1, created_at = ?1 WHERE id = ?2")
+            .bind(at)
+            .bind(device_id)
+            .execute(auth.db.pool())
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn idle_device_tokens_expire_unless_disabled() {
+        let auth = service().await;
+        auth.create_user("alice", "s3cret!!", false).await.unwrap();
+        let (phone, phone_user) = auth.login("alice", "s3cret!!", "phone").await.unwrap();
+        let (laptop, laptop_user) = auth.login("alice", "s3cret!!", "laptop").await.unwrap();
+        let days_ago = |days: i64| now_ms() - days * 24 * 3_600_000;
+        set_last_seen(&auth, phone_user.device_id, days_ago(91)).await;
+        set_last_seen(&auth, laptop_user.device_id, days_ago(89)).await;
+
+        assert!(matches!(
+            auth.authenticate(&phone).await,
+            Err(AuthError::InvalidToken)
+        ));
+        assert!(auth.authenticate(&laptop).await.is_ok());
+
+        let mut never = Settings::default();
+        never.auth.device_token_idle_days = 0;
+        auth.settings.replace(never);
+        assert_eq!(auth.revoke_idle_devices().await.unwrap(), 0);
+
+        auth.settings.replace(Settings::default());
+        assert_eq!(auth.revoke_idle_devices().await.unwrap(), 1);
+        assert_eq!(auth.devices(phone_user.user_id).await.unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn device_activity_is_recorded_at_most_every_few_minutes() {
+        let auth = service().await;
+        auth.create_user("alice", "s3cret!!", false).await.unwrap();
+        let (_, user) = auth.login("alice", "s3cret!!", "phone").await.unwrap();
+        let last_seen = || async {
+            auth.devices(user.user_id).await.unwrap()[0]
+                .last_seen_at
+                .unwrap()
         };
-        let lax = AuthService::new(Database::open_in_memory().await.unwrap(), &config);
-        lax.create_user("carol", "x", false).await.unwrap();
+
+        let recent = now_ms() - 60_000;
+        set_last_seen(&auth, user.device_id, recent).await;
+        auth.touch_device(user.device_id).await.unwrap();
+        assert_eq!(last_seen().await, recent);
+
+        let stale = now_ms() - 10 * 60_000;
+        set_last_seen(&auth, user.device_id, stale).await;
+        auth.touch_device(user.device_id).await.unwrap();
+        assert!(last_seen().await > recent);
     }
 
     #[tokio::test]

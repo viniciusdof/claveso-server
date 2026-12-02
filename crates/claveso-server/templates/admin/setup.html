@@ -4,19 +4,21 @@
 <h1>Set up Claveso</h1>
 <p>Create the administrator account.</p>
 {% if let Some(error) = error %}<p class="error" role="alert">{{ error }}</p>{% endif %}
-<form method="post" action="/admin/setup">
+<form method="post" action="/admin/setup" x-data="newPassword({{ min_password_chars }})">
   <label>Setup code
     <input name="setup_code" autocomplete="off" spellcheck="false" required autofocus>
   </label>
   <label>Username
     <input name="username" value="{{ username }}" autocomplete="username" required>
   </label>
-  <label>Password (at least {{ min_password_chars }} characters)
-    <input name="password" type="password" autocomplete="new-password" minlength="{{ min_password_chars }}" required>
+  <label>Password
+    <input name="password" x-model="password" type="password" autocomplete="new-password" minlength="{{ min_password_chars }}" required>
   </label>
+  <small x-text="missing > 0 ? `${missing} more characters` : 'Long enough'"></small>
   <label>Confirm password
-    <input name="password_confirm" type="password" autocomplete="new-password" required>
+    <input name="password_confirm" x-model="confirmation" type="password" autocomplete="new-password" required>
   </label>
-  <button type="submit">Create administrator</button>
+  <small class="error" x-cloak x-show="mismatch">Passwords do not match</small>
+  <button type="submit" :disabled="missing > 0 || mismatch">Create administrator</button>
 </form>
 {% endblock %}

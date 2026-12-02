@@ -5,10 +5,16 @@ use axum::http::{Method, StatusCode};
 use crate::auth::AuthError;
 use crate::catalog::ScanReport;
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LoginChannel {
     Api,
     Admin,
+    Setup,
+    PasswordChange,
+}
+
+impl LoginChannel {
+    pub const ALL: [Self; 4] = [Self::Api, Self::Admin, Self::Setup, Self::PasswordChange];
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -57,6 +63,9 @@ pub struct Metrics {
     connect_sockets: opentelemetry::metrics::UpDownCounter<i64>,
     connect_commands: opentelemetry::metrics::Counter<u64>,
     history: opentelemetry::metrics::Counter<u64>,
+    settings_updates: opentelemetry::metrics::Counter<u64>,
+    maintenance: opentelemetry::metrics::Counter<u64>,
+    artwork_cache: opentelemetry::metrics::Gauge<u64>,
 }
 
 impl std::fmt::Debug for Metrics {
@@ -117,6 +126,19 @@ impl Metrics {
             history: meter
                 .u64_counter("claveso.history.playbacks")
                 .with_description("Reported playbacks, by whether they were stored")
+                .build(),
+            settings_updates: meter
+                .u64_counter("claveso.settings.updates")
+                .with_description("Server setting changes, by group")
+                .build(),
+            maintenance: meter
+                .u64_counter("claveso.maintenance.runs")
+                .with_description("Maintenance steps run, by step and outcome")
+                .build(),
+            artwork_cache: meter
+                .u64_gauge("claveso.artwork.cache.size")
+                .with_unit("By")
+                .with_description("Size of the cover thumbnail cache")
                 .build(),
         }
     }
@@ -237,12 +259,40 @@ impl Metrics {
         }
     }
 
+    pub fn artwork_cache_size(&self, bytes: u64) {
+        self.artwork_cache.record(bytes, &[]);
+    }
+
+    pub fn maintenance(&self, step: &'static str, outcome: &'static str) {
+        use opentelemetry::KeyValue;
+
+        self.maintenance.add(
+            1,
+            &[
+                KeyValue::new("claveso.maintenance.step", step),
+                KeyValue::new("claveso.maintenance.result", outcome),
+            ],
+        );
+    }
+
+    pub fn settings_update(&self, group: &'static str) {
+        self.settings_updates.add(
+            1,
+            &[opentelemetry::KeyValue::new(
+                "claveso.settings.group",
+                group,
+            )],
+        );
+    }
+
     pub fn login(&self, channel: LoginChannel, outcome: LoginOutcome) {
         use opentelemetry::KeyValue;
 
         let channel = match channel {
             LoginChannel::Api => "api",
             LoginChannel::Admin => "admin",
+            LoginChannel::Setup => "setup",
+            LoginChannel::PasswordChange => "password_change",
         };
         let outcome = match outcome {
             LoginOutcome::Success => "success",

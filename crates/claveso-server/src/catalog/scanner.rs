@@ -1,18 +1,28 @@
-use std::collections::HashMap;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::collections::{HashMap, HashSet};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use claveso_protocol::{ScanReport, ScanStatus};
 
 use super::scan::{ScanError, scan_library};
-use crate::config::TagsConfig;
 use crate::db::{Database, now_ms};
 use crate::library::LibraryService;
 use crate::metrics::{Metrics, ScanOutcome};
+use crate::settings::{Settings, SettingsService};
+use sqlx_otel::QueryAnnotateExt as _;
 use tokio::time::MissedTickBehavior;
 use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
 use tracing::Instrument as _;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ScanTrigger {
+    /// Libraries scanned less than this long ago are skipped.
+    Boot(Duration),
+    Interval,
+    RulesChanged,
+    Manual,
+}
 
 #[derive(Clone)]
 pub struct Scanner(Arc<Inner>);
@@ -20,11 +30,18 @@ pub struct Scanner(Arc<Inner>);
 struct Inner {
     db: Database,
     libraries: LibraryService,
-    rules: TagsConfig,
+    settings: SettingsService,
     metrics: Metrics,
-    status: Mutex<HashMap<i64, ScanStatus>>,
+    state: Mutex<State>,
     cancel: CancellationToken,
     tasks: TaskTracker,
+}
+
+#[derive(Default)]
+struct State {
+    status: HashMap<i64, ScanStatus>,
+    /// The rules changed mid-scan: scan these again when they finish.
+    rescan: HashSet<i64>,
 }
 
 impl std::fmt::Debug for Scanner {
@@ -38,15 +55,15 @@ impl Scanner {
     pub fn new(
         db: Database,
         libraries: LibraryService,
-        rules: TagsConfig,
+        settings: SettingsService,
         metrics: Metrics,
     ) -> Self {
         Self(Arc::new(Inner {
             db,
             libraries,
-            rules,
+            settings,
             metrics,
-            status: Mutex::new(HashMap::new()),
+            state: Mutex::new(State::default()),
             cancel: CancellationToken::new(),
             tasks: TaskTracker::new(),
         }))
@@ -55,12 +72,22 @@ impl Scanner {
     /// Returns `false` when this library is already being scanned.
     #[must_use]
     pub fn start(&self, library_id: i64) -> bool {
+        self.start_or_queue(library_id, false)
+    }
+
+    fn start_or_queue(&self, library_id: i64, queue_if_running: bool) -> bool {
         {
-            let mut status = self.statuses();
-            if matches!(status.get(&library_id), Some(ScanStatus::Running { .. })) {
+            let mut state = self.state();
+            if matches!(
+                state.status.get(&library_id),
+                Some(ScanStatus::Running { .. })
+            ) {
+                if queue_if_running {
+                    state.rescan.insert(library_id);
+                }
                 return false;
             }
-            status.insert(
+            state.status.insert(
                 library_id,
                 ScanStatus::Running {
                     report: ScanReport::default(),
@@ -78,33 +105,128 @@ impl Scanner {
 
     #[must_use]
     pub fn status(&self, library_id: i64) -> Option<ScanStatus> {
-        self.statuses().get(&library_id).cloned()
+        self.state().status.get(&library_id).cloned()
     }
 
-    /// Scans every library now and then every `interval`, until shutdown.
-    pub fn schedule(&self, interval: Duration) {
+    /// At boot, on every interval, and whenever the tag rules change.
+    pub fn schedule(&self) {
+        self.schedule_with(|settings| settings.scan.interval());
+    }
+
+    fn schedule_with(&self, period: fn(&Settings) -> Option<Duration>) {
         let scanner = self.clone();
+        let mut updates = self.0.settings.subscribe();
         self.0.tasks.spawn(async move {
-            let mut ticks = tokio::time::interval(interval);
-            ticks.set_missed_tick_behavior(MissedTickBehavior::Delay);
+            let mut current = Arc::clone(&updates.borrow_and_update());
+            let mut ticks = period(&current).map(|every| ticker(every, true));
+            let mut booting = ticks.is_some();
             loop {
+                let tick = async {
+                    match ticks.as_mut() {
+                        Some(ticks) => drop(ticks.tick().await),
+                        None => std::future::pending().await,
+                    }
+                };
                 tokio::select! {
-                    _ = ticks.tick() => scanner.scan_all().await,
+                    () = tick => {
+                        let trigger = match period(&current) {
+                            Some(every) if booting => ScanTrigger::Boot(every),
+                            _ => ScanTrigger::Interval,
+                        };
+                        booting = false;
+                        scanner.scan_all(trigger).await;
+                    }
+                    changed = updates.changed() => {
+                        if changed.is_err() {
+                            return;
+                        }
+                        let next = Arc::clone(&updates.borrow_and_update());
+                        if next.tags != current.tags {
+                            scanner.scan_all(ScanTrigger::RulesChanged).await;
+                        }
+                        if period(&next) != period(&current) {
+                            booting = false;
+                            ticks = period(&next).map(|every| ticker(every, false));
+                        }
+                        current = next;
+                    }
                     () = scanner.0.cancel.cancelled() => return,
                 }
             }
         });
     }
 
-    #[tracing::instrument(name = "scan.scheduled", skip(self))]
-    async fn scan_all(&self) {
-        match self.0.libraries.list().await {
-            Ok(libraries) => {
-                for library in libraries {
-                    let _started = self.start(library.id);
-                }
+    #[tracing::instrument(name = "scan.all", skip(self))]
+    pub async fn scan_all(&self, trigger: ScanTrigger) {
+        let libraries = match self.0.libraries.list().await {
+            Ok(libraries) => libraries,
+            Err(err) => {
+                tracing::error!(error = %err, "cannot list libraries to scan");
+                return;
             }
-            Err(err) => tracing::error!(error = %err, "cannot list libraries to scan"),
+        };
+        for library in libraries {
+            if let ScanTrigger::Boot(fresh) = trigger
+                && self.scanned_within(library.id, fresh)
+            {
+                continue;
+            }
+            let _started = self.start_or_queue(library.id, trigger == ScanTrigger::RulesChanged);
+        }
+    }
+
+    fn scanned_within(&self, library_id: i64, fresh: Duration) -> bool {
+        let fresh_ms = i64::try_from(fresh.as_millis()).unwrap_or(i64::MAX);
+        matches!(
+            self.status(library_id),
+            Some(ScanStatus::Finished { finished_at, duration_ms, .. })
+                if finished_at - duration_ms > now_ms().saturating_sub(fresh_ms)
+        )
+    }
+
+    /// Loads the scans finished before the last shutdown.
+    #[tracing::instrument(skip(self), err(level = "info"))]
+    pub async fn restore(&self) -> Result<(), sqlx::Error> {
+        let rows = sqlx::query!(
+            r#"SELECT library_id AS "library_id!", last_scan AS "last_scan!"
+               FROM scan_state WHERE last_scan IS NOT NULL"#
+        )
+        .with_operation("SELECT", "scan_state")
+        .fetch_all(self.0.db.pool())
+        .await?;
+        let mut state = self.state();
+        for row in rows {
+            if let Ok(status @ (ScanStatus::Finished { .. } | ScanStatus::Failed { .. })) =
+                serde_json::from_str::<ScanStatus>(&row.last_scan)
+            {
+                state.status.entry(row.library_id).or_insert(status);
+            } else {
+                tracing::warn!(
+                    library_id = row.library_id,
+                    "ignoring unreadable scan result"
+                );
+            }
+        }
+        Ok(())
+    }
+
+    async fn persist(&self, library_id: i64, status: &ScanStatus) {
+        let stored = match serde_json::to_string(status) {
+            Ok(json) => sqlx::query!(
+                "INSERT INTO scan_state (library_id, last_scan) VALUES (?1, ?2)
+                 ON CONFLICT (library_id) DO UPDATE SET last_scan = ?2",
+                library_id,
+                json,
+            )
+            .with_operation("INSERT", "scan_state")
+            .execute(self.0.db.pool())
+            .await
+            .map(drop)
+            .map_err(|err| err.to_string()),
+            Err(err) => Err(err.to_string()),
+        };
+        if let Err(error) = stored {
+            tracing::warn!(error, "cannot store the scan result");
         }
     }
 
@@ -118,22 +240,17 @@ impl Scanner {
     #[tracing::instrument(name = "scan", skip(self))]
     async fn run(&self, library_id: i64) {
         let started = Instant::now();
+        let rules = self.0.settings.current().tags.clone();
         let result = match self.0.libraries.get(library_id).await {
             Ok(library) => {
-                scan_library(
-                    &self.0.db,
-                    &library,
-                    &self.0.rules,
-                    &self.0.cancel,
-                    |report| {
-                        if let Some(ScanStatus::Running {
-                            report: current, ..
-                        }) = self.statuses().get_mut(&library_id)
-                        {
-                            *current = report;
-                        }
-                    },
-                )
+                scan_library(&self.0.db, &library, &rules, &self.0.cancel, |report| {
+                    if let Some(ScanStatus::Running {
+                        report: current, ..
+                    }) = self.state().status.get_mut(&library_id)
+                    {
+                        *current = report;
+                    }
+                })
                 .await
             }
             Err(err) => {
@@ -141,12 +258,15 @@ impl Scanner {
                     error: err.to_string(),
                     finished_at: now_ms(),
                 };
-                self.statuses().insert(library_id, status);
+                let mut state = self.state();
+                state.status.insert(library_id, status);
+                state.rescan.remove(&library_id);
                 return;
             }
         };
 
         let elapsed = started.elapsed();
+        let cancelled = matches!(result, Err(ScanError::Cancelled));
         let status = match result {
             Ok(report) => {
                 self.0
@@ -173,12 +293,32 @@ impl Scanner {
                 }
             }
         };
-        self.statuses().insert(library_id, status);
+        if !cancelled {
+            self.persist(library_id, &status).await;
+        }
+        let rescan = {
+            let mut state = self.state();
+            state.status.insert(library_id, status);
+            state.rescan.remove(&library_id) && !self.0.cancel.is_cancelled()
+        };
+        if rescan {
+            let _started = self.start(library_id);
+        }
     }
 
-    fn statuses(&self) -> std::sync::MutexGuard<'_, HashMap<i64, ScanStatus>> {
-        self.0.status.lock().unwrap_or_else(PoisonError::into_inner)
+    fn state(&self) -> MutexGuard<'_, State> {
+        self.0.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
+}
+
+/// After a settings change the first tick waits a full period instead of scanning at once.
+fn ticker(every: Duration, immediately: bool) -> tokio::time::Interval {
+    let mut ticks = tokio::time::interval(every);
+    ticks.set_missed_tick_behavior(MissedTickBehavior::Delay);
+    if !immediately {
+        ticks.reset();
+    }
+    ticks
 }
 
 #[cfg(test)]
@@ -187,17 +327,38 @@ mod tests {
     use crate::testing::{TempDir, fixture};
 
     async fn scanner_with_library() -> (Scanner, i64, TempDir) {
+        scanner_with(Settings::default()).await
+    }
+
+    async fn scanner_with(settings: Settings) -> (Scanner, i64, TempDir) {
         let dir = TempDir::new();
         std::fs::copy(fixture("silence.flac"), dir.join("a.flac")).unwrap();
 
         let db = Database::open_in_memory().await.unwrap();
         let libraries = LibraryService::new(db.clone());
         let id = libraries.create("Music", dir.path()).await.unwrap();
+        let settings = SettingsService::new(db.clone(), Metrics::new(), settings);
         (
-            Scanner::new(db, libraries, TagsConfig::default(), Metrics::new()),
+            Scanner::new(db, libraries, settings, Metrics::new()),
             id,
             dir,
         )
+    }
+
+    /// Tests count interval minutes as tens of milliseconds.
+    fn fast(settings: &Settings) -> Option<Duration> {
+        let minutes = u64::from(settings.scan.interval_minutes);
+        (minutes > 0).then(|| Duration::from_millis(minutes * 10))
+    }
+
+    async fn eventually(check: impl Fn() -> bool) {
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while !check() {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .unwrap();
     }
 
     async fn finished(scanner: &Scanner, library_id: i64) -> ScanStatus {
@@ -239,7 +400,7 @@ mod tests {
     #[tokio::test]
     async fn scheduled_scans_run_at_once_then_on_every_tick_until_shutdown() {
         let (scanner, id, dir) = scanner_with_library().await;
-        scanner.schedule(Duration::from_millis(20));
+        scanner.schedule_with(fast);
         match finished(&scanner, id).await {
             ScanStatus::Finished { report, .. } => assert_eq!(report.added, 1, "{report:?}"),
             other => panic!("{other:?}"),
@@ -264,5 +425,96 @@ mod tests {
         tokio::time::timeout(Duration::from_secs(5), scanner.shutdown())
             .await
             .unwrap();
+    }
+
+    #[tokio::test]
+    async fn the_schedule_follows_setting_changes() {
+        let mut settings = Settings::default();
+        settings.scan.interval_minutes = 0;
+        let (scanner, id, dir) = scanner_with(settings.clone()).await;
+        scanner.schedule_with(fast);
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert_eq!(scanner.status(id), None, "scheduling is off");
+
+        settings.tags.genre_separators = vec![";".to_owned()];
+        scanner.0.settings.replace(settings.clone());
+        eventually(|| matches!(scanner.status(id), Some(ScanStatus::Finished { .. }))).await;
+
+        std::fs::copy(fixture("silence.mp3"), dir.join("b.mp3")).unwrap();
+        settings.scan.interval_minutes = 2;
+        scanner.0.settings.replace(settings);
+        eventually(|| {
+            matches!(scanner.status(id), Some(ScanStatus::Finished { report, .. }) if report.found == 2)
+        })
+        .await;
+
+        tokio::time::timeout(Duration::from_secs(5), scanner.shutdown())
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_rule_change_during_a_scan_queues_another() {
+        let (scanner, id, _dir) = scanner_with_library().await;
+        scanner.state().status.insert(
+            id,
+            ScanStatus::Running {
+                report: ScanReport::default(),
+                started_at: 0,
+            },
+        );
+        scanner.scan_all(ScanTrigger::Interval).await;
+        assert!(
+            scanner.state().rescan.is_empty(),
+            "scheduled ticks just skip"
+        );
+
+        scanner.scan_all(ScanTrigger::RulesChanged).await;
+        assert!(scanner.state().rescan.contains(&id));
+
+        scanner.run(id).await;
+        assert!(scanner.state().rescan.is_empty());
+        assert!(
+            matches!(scanner.status(id), Some(ScanStatus::Running { .. })),
+            "the queued scan started"
+        );
+        finished(&scanner, id).await;
+        scanner.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn huge_scan_intervals_do_not_panic() {
+        let _ticks = ticker(Duration::from_mins(u64::from(u32::MAX)), false);
+    }
+
+    #[tokio::test]
+    async fn results_survive_a_restart_and_spare_fresh_libraries_at_boot() {
+        let (scanner, id, _dir) = scanner_with_library().await;
+        assert!(scanner.start(id));
+        let first = finished(&scanner, id).await;
+        scanner.shutdown().await;
+
+        let inner = &scanner.0;
+        let restarted = Scanner::new(
+            inner.db.clone(),
+            inner.libraries.clone(),
+            inner.settings.clone(),
+            Metrics::new(),
+        );
+        assert_eq!(restarted.status(id), None);
+        restarted.restore().await.unwrap();
+        assert_eq!(restarted.status(id), Some(first.clone()));
+
+        restarted
+            .scan_all(ScanTrigger::Boot(Duration::from_hours(1)))
+            .await;
+        assert_eq!(restarted.status(id), Some(first), "scanned recently");
+        restarted.scan_all(ScanTrigger::Boot(Duration::ZERO)).await;
+        assert!(matches!(
+            restarted.status(id),
+            Some(ScanStatus::Running { .. })
+        ));
+        finished(&restarted, id).await;
+        restarted.shutdown().await;
     }
 }

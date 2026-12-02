@@ -1,6 +1,8 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
 
+use claveso_protocol::limits::COVER_SIZES;
 use claveso_protocol::{
     API_VERSION, CONNECT_PROTOCOL_VERSION, ServerFeatures, ServerInfo, TranscodeProfile,
 };
@@ -11,9 +13,11 @@ use crate::config::Config;
 use crate::connect::ConnectService;
 use crate::db::Database;
 use crate::history::HistoryService;
-use crate::http::auth::LoginLimiter;
+use crate::http::auth::AuthLimiters;
 use crate::library::LibraryService;
+use crate::maintenance::Maintenance;
 use crate::metrics::Metrics;
+use crate::settings::{Settings, SettingsService};
 use crate::streaming::StreamingService;
 
 #[derive(Debug, Clone)]
@@ -28,43 +32,76 @@ pub struct AppState {
     connect: ConnectService,
     history: HistoryService,
     scanner: Scanner,
-    login_limiter: LoginLimiter,
+    login_limiter: AuthLimiters,
+    maintenance: Maintenance,
+    settings: SettingsService,
     metrics: Metrics,
     ready: Arc<AtomicBool>,
+    started_at: Instant,
+    otel_export: bool,
 }
 
 impl AppState {
     #[must_use]
-    pub fn new(config: Config, db: Database) -> Self {
+    pub fn new(config: Config, settings: Settings, db: Database) -> Self {
         let libraries = LibraryService::new(db.clone());
         let metrics = Metrics::new();
+        let settings = SettingsService::new(db.clone(), metrics.clone(), settings);
         let catalog = CatalogService::new(db.clone());
-        let auth = AuthService::new(db.clone(), &config.auth);
+        let auth = AuthService::new(db.clone(), settings.clone());
+        let history = HistoryService::new(db.clone());
+        let artwork = ArtworkService::new(db.clone(), config.storage.covers_dir(), metrics.clone());
         Self {
-            login_limiter: LoginLimiter::new(config.auth.login_attempts_per_minute),
+            login_limiter: AuthLimiters::new(settings.clone()),
             scanner: Scanner::new(
                 db.clone(),
                 libraries.clone(),
-                config.tags.clone(),
+                settings.clone(),
                 metrics.clone(),
             ),
             connect: ConnectService::new(
                 auth.clone(),
                 catalog.clone(),
                 metrics.clone(),
-                config.connect.presence_grace(),
+                settings.clone(),
+            ),
+            maintenance: Maintenance::new(
+                auth.clone(),
+                artwork.clone(),
+                history.clone(),
+                settings.clone(),
+                metrics.clone(),
             ),
             catalog,
             auth,
-            artwork: ArtworkService::new(db.clone(), config.storage.covers_dir(), metrics.clone()),
+            artwork,
             streaming: StreamingService::new(db.clone()),
-            history: HistoryService::new(db.clone()),
+            history,
+            settings,
             libraries,
             config: Arc::new(config),
             db,
             metrics,
             ready: Arc::new(AtomicBool::new(true)),
+            started_at: Instant::now(),
+            otel_export: false,
         }
+    }
+
+    #[must_use]
+    pub fn with_otel_export(mut self, exporting: bool) -> Self {
+        self.otel_export = exporting;
+        self
+    }
+
+    #[must_use]
+    pub fn otel_export(&self) -> bool {
+        self.otel_export
+    }
+
+    #[must_use]
+    pub fn uptime(&self) -> Duration {
+        self.started_at.elapsed()
     }
 
     #[must_use]
@@ -118,12 +155,22 @@ impl AppState {
     }
 
     #[must_use]
+    pub fn settings(&self) -> &SettingsService {
+        &self.settings
+    }
+
+    #[must_use]
+    pub fn maintenance(&self) -> &Maintenance {
+        &self.maintenance
+    }
+
+    #[must_use]
     pub fn metrics(&self) -> &Metrics {
         &self.metrics
     }
 
     #[must_use]
-    pub fn login_limiter(&self) -> &LoginLimiter {
+    pub fn login_limiter(&self) -> &AuthLimiters {
         &self.login_limiter
     }
 
@@ -144,6 +191,7 @@ impl AppState {
             api_version: API_VERSION.to_owned(),
             connect_protocol_version: CONNECT_PROTOCOL_VERSION,
             transcode_profiles: Vec::<TranscodeProfile>::new(),
+            cover_sizes: COVER_SIZES.to_vec(),
             features: ServerFeatures {
                 connect: true,
                 transcoding: false,

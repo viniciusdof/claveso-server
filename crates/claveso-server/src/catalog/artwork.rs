@@ -2,7 +2,7 @@ use std::io::Cursor;
 use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::UNIX_EPOCH;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use image::codecs::jpeg::JpegEncoder;
 use image::{ImageError, ImageReader, Limits};
@@ -172,8 +172,9 @@ impl ArtworkService {
         Ok(Some(jpeg(thumbnail)))
     }
 
+    /// Returns how many albums' thumbnails were removed.
     #[tracing::instrument(skip(self), err(level = "info"))]
-    pub async fn remove_orphans(&self) -> Result<(), ArtworkError> {
+    pub async fn remove_orphans(&self) -> Result<u64, ArtworkError> {
         let albums: std::collections::HashSet<i64> = sqlx::query_scalar!("SELECT id FROM albums")
             .with_operation("SELECT", "albums")
             .fetch_all(self.db.pool())
@@ -182,9 +183,10 @@ impl ArtworkService {
             .collect();
         let mut entries = match tokio::fs::read_dir(&self.cache_dir).await {
             Ok(entries) => entries,
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(0),
             Err(err) => return Err(err.into()),
         };
+        let mut removed = 0;
         while let Some(entry) = entries.next_entry().await? {
             let orphan = entry
                 .file_name()
@@ -193,9 +195,22 @@ impl ArtworkService {
                 .is_some_and(|id| !albums.contains(&id));
             if orphan {
                 tokio::fs::remove_dir_all(entry.path()).await?;
+                removed += 1;
             }
         }
-        Ok(())
+        Ok(removed)
+    }
+
+    /// Removes the oldest thumbnails until the cache is under 90% of `max_bytes`.
+    #[tracing::instrument(skip(self), fields(cache_bytes), err(level = "info"))]
+    pub async fn trim_cache(&self, max_bytes: u64) -> Result<u64, ArtworkError> {
+        let dir = self.cache_dir.clone();
+        let span = tracing::Span::current();
+        let (total, removed) =
+            tokio::task::spawn_blocking(move || span.in_scope(|| trim(&dir, max_bytes))).await??;
+        tracing::Span::current().record("cache_bytes", total);
+        self.metrics.artwork_cache_size(total);
+        Ok(removed)
     }
 
     #[tracing::instrument(name = "artwork.resize", skip(self, bytes), fields(queue_wait_ms))]
@@ -213,6 +228,52 @@ impl ArtworkService {
         })
         .await?
     }
+}
+
+/// Returns the cache size left and how many files were removed.
+fn trim(dir: &Path, max_bytes: u64) -> std::io::Result<(u64, u64)> {
+    let mut files = Vec::new();
+    let albums = match std::fs::read_dir(dir) {
+        Ok(albums) => albums,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok((0, 0)),
+        Err(err) => return Err(err),
+    };
+    for album in albums.filter_map(Result::ok) {
+        let Ok(entries) = std::fs::read_dir(album.path()) else {
+            continue;
+        };
+        for entry in entries.filter_map(Result::ok) {
+            if entry.file_name().to_string_lossy().starts_with("tmp-") {
+                continue;
+            }
+            if let Ok(meta) = entry.metadata()
+                && meta.is_file()
+            {
+                let written = meta.modified().unwrap_or(SystemTime::UNIX_EPOCH);
+                files.push((written, meta.len(), entry.path()));
+            }
+        }
+    }
+    let mut total: u64 = files.iter().map(|(_, len, _)| len).sum();
+    let mut removed = 0;
+    if total > max_bytes {
+        let target = max_bytes / 10 * 9;
+        files.sort_by_key(|(written, _, _)| *written);
+        for (_, len, path) in files {
+            if total <= target {
+                break;
+            }
+            match std::fs::remove_file(&path) {
+                Ok(()) => {
+                    total -= len;
+                    removed += 1;
+                }
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+                Err(err) => return Err(err),
+            }
+        }
+    }
+    Ok((total, removed))
 }
 
 fn jpeg(bytes: Vec<u8>) -> Image {
@@ -256,4 +317,44 @@ async fn remove_stale(dir: &Path, prefix: &str, keep: &str) -> Result<(), Artwor
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use super::*;
+    use crate::testing::TempDir;
+
+    #[test]
+    fn trimming_drops_the_oldest_thumbnails() {
+        let dir = TempDir::new();
+        let cache = Path::new(dir.path());
+        let put = |album: &str, name: &str, age_secs: u64| {
+            let folder = cache.join(album);
+            std::fs::create_dir_all(&folder).unwrap();
+            let path = folder.join(name);
+            std::fs::write(&path, [0u8; 100]).unwrap();
+            let used = SystemTime::now() - Duration::from_secs(age_secs);
+            std::fs::File::options()
+                .write(true)
+                .open(&path)
+                .unwrap()
+                .set_modified(used)
+                .unwrap();
+            path
+        };
+        let oldest = put("1", "256-a.jpg", 300);
+        let older = put("2", "256-b.jpg", 200);
+        let newer = put("2", "512-b.jpg", 100);
+        let newest = put("3", "256-c.jpg", 0);
+        let in_progress = put("3", "tmp-x", 400);
+
+        assert_eq!(trim(cache, 1_000).unwrap(), (400, 0), "under the limit");
+        assert_eq!(trim(cache, 300).unwrap(), (200, 2));
+        assert!(!oldest.exists() && !older.exists());
+        assert!(newer.exists() && newest.exists() && in_progress.exists());
+
+        assert_eq!(trim(&cache.join("missing"), 1).unwrap(), (0, 0));
+    }
 }

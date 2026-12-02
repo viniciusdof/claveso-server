@@ -85,7 +85,7 @@ pub async fn start_scan(
     path = "/api/v1/libraries/{id}/scan",
     operation_id = "getLibraryScan",
     summary = "Get the latest scan of a library",
-    description = "`null` when the library was not scanned since the server started. Admins only.",
+    description = "`null` when the library was never scanned. Admins only.",
     tag = "library",
     security(("bearer_auth" = [])),
     params(("id" = Id, Path, description = "Library id")),
@@ -132,14 +132,20 @@ mod tests {
     use tower::ServiceExt as _;
 
     use crate::config::Config;
+
     use crate::db::Database;
     use crate::http::build_router;
+    use crate::settings::Settings;
     use crate::state::AppState;
     use crate::testing::TempDir;
 
     #[tokio::test]
     async fn lists_only_granted_libraries_without_paths() {
-        let state = AppState::new(Config::default(), Database::open_in_memory().await.unwrap());
+        let state = AppState::new(
+            Config::default(),
+            Settings::default(),
+            Database::open_in_memory().await.unwrap(),
+        );
         let alice = state
             .auth()
             .create_user("alice", "password", true)
@@ -186,7 +192,11 @@ mod tests {
 
     #[tokio::test]
     async fn only_admins_scan_libraries() {
-        let state = AppState::new(Config::default(), Database::open_in_memory().await.unwrap());
+        let state = AppState::new(
+            Config::default(),
+            Settings::default(),
+            Database::open_in_memory().await.unwrap(),
+        );
         let auth = state.auth();
         auth.create_user("root", "password", true).await.unwrap();
         auth.create_user("bob", "password", false).await.unwrap();

@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO settings_audit (id, key, old_value, new_value, user_id, at)\n                 VALUES (?, ?, ?, ?, ?, ?)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 6
+    },
+    "nullable": []
+  },
+  "hash": "f9f850cdff5cd7970545e26def01f5689b3a6757421dd387e2d99dd53efc0408"
+}

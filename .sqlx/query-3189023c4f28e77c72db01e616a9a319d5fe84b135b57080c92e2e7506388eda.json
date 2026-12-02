@@ -1,0 +1,38 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT library_id AS \"library_id!\", last_scan AS \"last_scan!\"\n               FROM scan_state WHERE last_scan IS NOT NULL",
+  "describe": {
+    "columns": [
+      {
+        "name": "library_id!",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "scan_state",
+            "name": "library_id"
+          }
+        }
+      },
+      {
+        "name": "last_scan!",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "scan_state",
+            "name": "last_scan"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 0
+    },
+    "nullable": [
+      false,
+      true
+    ]
+  },
+  "hash": "3189023c4f28e77c72db01e616a9a319d5fe84b135b57080c92e2e7506388eda"
+}

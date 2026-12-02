@@ -1,7 +1,7 @@
+use claveso_protocol::limits::{MAX_QUEUE_LEN, MAX_VOLUME};
 use claveso_protocol::{Id, Playback, SessionChange, SessionCommand, SessionState};
 use thiserror::Error;
 
-pub const MAX_QUEUE_LEN: usize = 10_000;
 const RESTART_THRESHOLD_MS: u64 = 3_000;
 
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
@@ -30,7 +30,7 @@ pub enum CommandError {
     #[error("the queue holds at most {MAX_QUEUE_LEN} tracks")]
     QueueTooLong,
 
-    #[error("volume must be 0 to 100")]
+    #[error("volume must be 0 to {MAX_VOLUME}")]
     InvalidVolume,
 
     #[error("a track does not exist or is not in your libraries")]
@@ -211,7 +211,7 @@ fn execute(
             };
         }
         SessionCommand::SetVolume { volume } => {
-            if volume > 100 {
+            if volume > MAX_VOLUME {
                 return Err(CommandError::InvalidVolume);
             }
             next.volume = volume;

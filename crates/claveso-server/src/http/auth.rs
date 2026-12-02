@@ -1,7 +1,7 @@
 use std::net::{IpAddr, SocketAddr};
 use std::num::NonZeroU32;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicI64, Ordering};
+use std::sync::{Arc, PoisonError, RwLock};
 use std::time::Duration;
 
 use axum::Json;
@@ -9,6 +9,7 @@ use axum::extract::rejection::{JsonRejection, PathRejection};
 use axum::extract::{ConnectInfo, FromRequestParts, Path, State};
 use axum::http::request::Parts;
 use axum::http::{HeaderMap, StatusCode, header};
+use claveso_protocol::limits::MAX_DEVICE_NAME_CHARS;
 use claveso_protocol::{
     ApiErrorResponse, ApiResponse, ChangePasswordRequest, CurrentUser, Device, Id, LoginRequest,
     LoginResponse, UpdateProfileRequest,
@@ -21,36 +22,84 @@ use crate::db::now_ms;
 use crate::http::client_ip::client_ip;
 use crate::http::error::{HttpError, field_error};
 use crate::metrics::{LoginChannel, LoginOutcome};
+use crate::settings::SettingsService;
 use crate::state::AppState;
-
-const MAX_DEVICE_NAME_CHARS: usize = 100;
 
 /// `retain_recent` scans the whole map, so it runs on a timer, not per request.
 const CLEANUP_INTERVAL_MS: i64 = 60 * 1000;
 
+/// One bucket per channel, so a password change does not spend the login quota.
 #[derive(Clone)]
-pub struct LoginLimiter(Arc<LimiterState>);
+pub struct AuthLimiters(Arc<LimitersInner>);
 
-struct LimiterState {
+struct LimitersInner {
+    settings: SettingsService,
+    buckets: RwLock<Arc<Buckets>>,
+}
+
+struct Buckets {
+    quota: NonZeroU32,
+    by_channel: [Bucket; LoginChannel::ALL.len()],
+}
+
+struct Bucket {
     limiter: DefaultKeyedRateLimiter<IpAddr>,
     last_cleanup_ms: AtomicI64,
 }
 
-impl LoginLimiter {
+impl Buckets {
+    fn new(quota: NonZeroU32) -> Self {
+        Self {
+            quota,
+            by_channel: std::array::from_fn(|_| Bucket {
+                limiter: RateLimiter::keyed(Quota::per_minute(quota)),
+                last_cleanup_ms: AtomicI64::new(now_ms()),
+            }),
+        }
+    }
+}
+
+impl AuthLimiters {
     #[must_use]
-    pub fn new(attempts_per_minute: NonZeroU32) -> Self {
-        Self(Arc::new(LimiterState {
-            limiter: RateLimiter::keyed(Quota::per_minute(attempts_per_minute)),
-            last_cleanup_ms: AtomicI64::new(now_ms()),
+    pub fn new(settings: SettingsService) -> Self {
+        let quota = settings.current().auth.login_attempts_per_minute;
+        Self(Arc::new(LimitersInner {
+            settings,
+            buckets: RwLock::new(Arc::new(Buckets::new(quota))),
         }))
     }
 
+    /// A new quota resets every bucket.
+    fn buckets(&self) -> Arc<Buckets> {
+        let quota = self.0.settings.current().auth.login_attempts_per_minute;
+        let current = Arc::clone(
+            &self
+                .0
+                .buckets
+                .read()
+                .unwrap_or_else(PoisonError::into_inner),
+        );
+        if current.quota == quota {
+            return current;
+        }
+        let mut buckets = self
+            .0
+            .buckets
+            .write()
+            .unwrap_or_else(PoisonError::into_inner);
+        if buckets.quota != quota {
+            *buckets = Arc::new(Buckets::new(quota));
+        }
+        Arc::clone(&buckets)
+    }
+
     /// `Err` is the time to wait.
-    pub(crate) fn check(&self, ip: IpAddr) -> Result<(), Duration> {
-        let LimiterState {
+    pub(crate) fn check(&self, channel: LoginChannel, ip: IpAddr) -> Result<(), Duration> {
+        let buckets = self.buckets();
+        let Bucket {
             limiter,
             last_cleanup_ms,
-        } = &*self.0;
+        } = &buckets.by_channel[channel as usize];
 
         let now = now_ms();
         let last = last_cleanup_ms.load(Ordering::Relaxed);
@@ -68,11 +117,9 @@ impl LoginLimiter {
     }
 }
 
-impl std::fmt::Debug for LoginLimiter {
+impl std::fmt::Debug for AuthLimiters {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("LoginLimiter")
-            .field("tracked_clients", &self.0.limiter.len())
-            .finish()
+        f.debug_struct("AuthLimiters").finish_non_exhaustive()
     }
 }
 
@@ -172,7 +219,7 @@ pub async fn login(
     body: Result<Json<LoginRequest>, JsonRejection>,
 ) -> Result<Json<ApiResponse<LoginResponse>>, HttpError> {
     let client = client_ip(peer.ip(), &headers, &state.config().server.trusted_proxies);
-    if let Err(wait) = state.login_limiter().check(client) {
+    if let Err(wait) = state.login_limiter().check(LoginChannel::Api, client) {
         state
             .metrics()
             .login(LoginChannel::Api, LoginOutcome::RateLimited);
@@ -195,7 +242,7 @@ pub async fn login(
         details.push(field_error(
             "device_name",
             "too_long",
-            "Must be at most 100 characters",
+            &format!("Must be at most {MAX_DEVICE_NAME_CHARS} characters"),
         ));
     }
     if !details.is_empty() {
@@ -373,10 +420,15 @@ pub async fn change_password(
     body: Result<Json<ChangePasswordRequest>, JsonRejection>,
 ) -> Result<StatusCode, HttpError> {
     let client = client_ip(peer.ip(), &headers, &state.config().server.trusted_proxies);
-    state
+    if let Err(wait) = state
         .login_limiter()
-        .check(client)
-        .map_err(HttpError::too_many_requests)?;
+        .check(LoginChannel::PasswordChange, client)
+    {
+        state
+            .metrics()
+            .login(LoginChannel::PasswordChange, LoginOutcome::RateLimited);
+        return Err(HttpError::too_many_requests(wait));
+    }
     let Json(request) = body?;
     match state
         .auth()
@@ -411,9 +463,14 @@ mod tests {
     use crate::config::Config;
     use crate::db::Database;
     use crate::http::build_router;
+    use crate::settings::Settings;
 
     async fn app() -> (Router, AppState) {
-        let state = AppState::new(Config::default(), Database::open_in_memory().await.unwrap());
+        let state = AppState::new(
+            Config::default(),
+            Settings::default(),
+            Database::open_in_memory().await.unwrap(),
+        );
         state
             .auth()
             .create_user("alice", "s3cret!!", false)
@@ -452,7 +509,7 @@ mod tests {
         let (app, _) = app().await;
         let bad = json!({ "username": "alice", "password": "nope", "device_name": "phone" });
 
-        for _ in 0..Config::default().auth.login_attempts_per_minute.get() {
+        for _ in 0..Settings::default().auth.login_attempts_per_minute.get() {
             let (status, _) = send(&app, login_request_from(&bad, "192.0.2.7:1")).await;
             assert_eq!(status, StatusCode::UNAUTHORIZED);
         }
@@ -476,10 +533,43 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn channels_have_separate_buckets_and_follow_the_quota_setting() {
+        let (_, state) = app().await;
+        let limiters = state.login_limiter();
+        let ip: IpAddr = "192.0.2.9".parse().unwrap();
+        let mut settings = Settings::default();
+        settings.auth.login_attempts_per_minute = NonZeroU32::new(2).unwrap();
+        state.settings().replace(settings.clone());
+
+        for _ in 0..2 {
+            limiters.check(LoginChannel::Api, ip).unwrap();
+        }
+        assert!(limiters.check(LoginChannel::Api, ip).is_err());
+        for channel in [
+            LoginChannel::Admin,
+            LoginChannel::Setup,
+            LoginChannel::PasswordChange,
+        ] {
+            assert!(limiters.check(channel, ip).is_ok(), "{channel:?}");
+        }
+
+        settings.auth.login_attempts_per_minute = NonZeroU32::new(3).unwrap();
+        state.settings().replace(settings);
+        for _ in 0..3 {
+            limiters.check(LoginChannel::Api, ip).unwrap();
+        }
+        assert!(limiters.check(LoginChannel::Api, ip).is_err());
+    }
+
+    #[tokio::test]
     async fn clients_behind_a_trusted_proxy_get_their_own_quota() {
         let mut config = Config::default();
         config.server.trusted_proxies = vec!["10.0.0.0/8".parse().unwrap()];
-        let state = AppState::new(config, Database::open_in_memory().await.unwrap());
+        let state = AppState::new(
+            config,
+            Settings::default(),
+            Database::open_in_memory().await.unwrap(),
+        );
         let app = build_router(state).unwrap();
         let bad = json!({ "username": "alice", "password": "nope", "device_name": "phone" });
         let via_proxy = |client: &str| {
@@ -490,7 +580,7 @@ mod tests {
             request
         };
 
-        for _ in 0..Config::default().auth.login_attempts_per_minute.get() {
+        for _ in 0..Settings::default().auth.login_attempts_per_minute.get() {
             send(&app, via_proxy("198.51.100.1")).await;
         }
         let (status, _) = send(&app, via_proxy("198.51.100.1")).await;

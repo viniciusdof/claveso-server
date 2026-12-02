@@ -264,7 +264,7 @@ pub struct ArtistListQuery {
     into_params(parameter_in = Query)
 )]
 pub struct SearchQuery {
-    /// Words to look for in names and titles; each matches as a prefix.
+    /// Words to look for in names and titles, at most 200 characters; each matches as a prefix.
     pub q: String,
     /// Only items from this library.
     pub library_id: Option<Id>,

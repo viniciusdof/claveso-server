@@ -1,12 +1,11 @@
+use std::fmt::Display;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
-use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::str::FromStr;
 
 use ipnet::IpNet;
 use serde::Deserialize;
 
-use crate::auth::AdminSessionLimits;
 use crate::error::ConfigError;
 
 pub const DEFAULT_CONFIG_FILE: &str = "claveso.toml";
@@ -14,7 +13,7 @@ pub const DEFAULT_CONFIG_FILE: &str = "claveso.toml";
 const DATABASE_FILE: &str = "claveso.db";
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
-#[serde(default)]
+#[serde(default, deny_unknown_fields)]
 pub struct Config {
     pub server: ServerConfig,
     pub logging: LoggingConfig,
@@ -23,114 +22,12 @@ pub struct Config {
 
     pub storage: StorageConfig,
 
-    pub auth: AuthConfig,
-
-    pub tags: TagsConfig,
-
-    pub connect: ConnectConfig,
-
-    pub scan: ScanConfig,
+    #[serde(skip)]
+    pub file: Option<PathBuf>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-#[serde(default)]
-pub struct ScanConfig {
-    /// Minutes between scans of every library, starting at boot; 0 turns them off.
-    pub interval_minutes: u32,
-}
-
-impl Default for ScanConfig {
-    fn default() -> Self {
-        Self {
-            interval_minutes: 60,
-        }
-    }
-}
-
-impl ScanConfig {
-    #[must_use]
-    pub fn interval(&self) -> Option<Duration> {
-        (self.interval_minutes > 0).then(|| Duration::from_mins(u64::from(self.interval_minutes)))
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-#[serde(default)]
-pub struct ConnectConfig {
-    /// How long a disconnected device stays in its session before it is dropped.
-    pub presence_grace_secs: u32,
-}
-
-impl Default for ConnectConfig {
-    fn default() -> Self {
-        Self {
-            presence_grace_secs: 30,
-        }
-    }
-}
-
-impl ConnectConfig {
-    #[must_use]
-    pub fn presence_grace(&self) -> Duration {
-        Duration::from_secs(u64::from(self.presence_grace_secs))
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-#[serde(default)]
-pub struct TagsConfig {
-    /// Only split single-valued artist tags; multi-valued `ARTISTS` are taken as they are.
-    pub artist_separators: Vec<String>,
-    pub role_separators: Vec<String>,
-    pub genre_separators: Vec<String>,
-    pub split_exceptions: Vec<String>,
-}
-
-impl Default for TagsConfig {
-    fn default() -> Self {
-        let strings = |values: &[&str]| values.iter().map(|&v| v.to_owned()).collect();
-        Self {
-            artist_separators: strings(&[" / ", " feat. ", " feat ", " ft. ", " ft ", ";"]),
-            role_separators: strings(&["/", ";"]),
-            genre_separators: strings(&[";", "/", ","]),
-            split_exceptions: strings(&["AC/DC"]),
-        }
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-#[serde(default)]
-pub struct AuthConfig {
-    /// Burst per client address (IPv6: per /64), refilled over a minute.
-    pub login_attempts_per_minute: NonZeroU32,
-    pub admin_session_idle_minutes: NonZeroU32,
-    pub admin_session_max_hours: NonZeroU32,
-    pub min_password_chars: NonZeroU32,
-}
-
-impl Default for AuthConfig {
-    fn default() -> Self {
-        Self {
-            login_attempts_per_minute: NonZeroU32::new(5).unwrap_or(NonZeroU32::MIN),
-            admin_session_idle_minutes: NonZeroU32::new(30).unwrap_or(NonZeroU32::MIN),
-            admin_session_max_hours: NonZeroU32::new(12).unwrap_or(NonZeroU32::MIN),
-            min_password_chars: NonZeroU32::new(8).unwrap_or(NonZeroU32::MIN),
-        }
-    }
-}
-
-impl AuthConfig {
-    #[must_use]
-    pub fn admin_session_limits(&self) -> AdminSessionLimits {
-        AdminSessionLimits {
-            idle: Duration::from_mins(u64::from(self.admin_session_idle_minutes.get())),
-            max: Duration::from_hours(u64::from(self.admin_session_max_hours.get())),
-        }
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-#[serde(default)]
+#[serde(default, deny_unknown_fields)]
 pub struct ServerConfig {
     pub host: IpAddr,
 
@@ -139,6 +36,8 @@ pub struct ServerConfig {
     pub cors_allowed_origins: Vec<String>,
     #[serde(deserialize_with = "deserialize_proxies")]
     pub trusted_proxies: Vec<IpNet>,
+    /// Origin browsers use to reach the server, e.g. `https://music.example.com`.
+    pub public_url: Option<String>,
 }
 
 impl Default for ServerConfig {
@@ -148,6 +47,7 @@ impl Default for ServerConfig {
             port: 3000,
             cors_allowed_origins: Vec::new(),
             trusted_proxies: Vec::new(),
+            public_url: None,
         }
     }
 }
@@ -156,6 +56,13 @@ impl ServerConfig {
     #[must_use]
     pub const fn socket_addr(&self) -> SocketAddr {
         SocketAddr::new(self.host, self.port)
+    }
+
+    #[must_use]
+    pub fn public_https(&self) -> bool {
+        self.public_url
+            .as_deref()
+            .is_some_and(|url| url.starts_with("https://"))
     }
 }
 
@@ -169,7 +76,7 @@ pub enum LogFormat {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-#[serde(default)]
+#[serde(default, deny_unknown_fields)]
 pub struct LoggingConfig {
     pub filter: String,
 
@@ -186,7 +93,7 @@ impl Default for LoggingConfig {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-#[serde(default)]
+#[serde(default, deny_unknown_fields)]
 pub struct OpenApiConfig {
     pub enabled: bool,
 }
@@ -198,7 +105,7 @@ impl Default for OpenApiConfig {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-#[serde(default)]
+#[serde(default, deny_unknown_fields)]
 pub struct StorageConfig {
     pub data_dir: PathBuf,
 }
@@ -226,49 +133,121 @@ impl StorageConfig {
 impl Config {
     /// Defaults, then `CLAVESO_CONFIG` or `claveso.toml`, then `CLAVESO_*` env.
     pub fn load() -> Result<Self, ConfigError> {
-        let toml_content = read_optional_config_file()?;
-        Self::load_from_parts(toml_content.as_deref(), non_empty_env)
+        let file = read_optional_config_file()?;
+        let file = file
+            .as_ref()
+            .map(|(path, content)| (path.as_path(), content.as_str()));
+        Self::load_from_parts(file, non_empty_env)
     }
 
+    /// A relative `data_dir` set in the file is relative to the file, otherwise to the working directory.
     pub fn load_from_parts(
-        toml_content: Option<&str>,
+        file: Option<(&Path, &str)>,
         env: impl Fn(&str) -> Option<String>,
     ) -> Result<Self, ConfigError> {
-        let mut config = match toml_content {
-            Some(content) => toml::from_str::<Self>(content)?,
+        let mut config = match file {
+            Some((path, content)) => {
+                let table: toml::Table = toml::from_str(content)?;
+                let sets_data_dir = table
+                    .get("storage")
+                    .and_then(|storage| storage.get("data_dir"))
+                    .is_some();
+                let mut config: Self = toml::Value::Table(table).try_into()?;
+                let absolute = absolute(path)?;
+                if sets_data_dir && let Some(folder) = absolute.parent() {
+                    config.storage.data_dir = folder.join(&config.storage.data_dir);
+                }
+                config.file = Some(absolute);
+                config
+            }
             None => Self::default(),
         };
 
         apply_env_overrides(&mut config, env)?;
+        config.storage.data_dir = absolute(&config.storage.data_dir)?;
+        config.validate()?;
         Ok(config)
     }
+
+    fn validate(&self) -> Result<(), ConfigError> {
+        let origins = &self.server.cors_allowed_origins;
+        if origins.len() > 1 && origins.iter().any(|origin| origin == "*") {
+            return Err(ConfigError::Invalid {
+                key: "server.cors_allowed_origins",
+                reason: "\"*\" must be the only entry".to_owned(),
+            });
+        }
+        for origin in origins.iter().filter(|origin| *origin != "*") {
+            validate_origin(origin).map_err(|reason| ConfigError::Invalid {
+                key: "server.cors_allowed_origins",
+                reason: format!("{origin:?} {reason}"),
+            })?;
+        }
+        if let Some(url) = &self.server.public_url {
+            validate_origin(url).map_err(|reason| ConfigError::Invalid {
+                key: "server.public_url",
+                reason: format!("{url:?} {reason}"),
+            })?;
+        }
+        Ok(())
+    }
+
+    pub fn log_summary(&self) {
+        tracing::info!(
+            config_file = self
+                .file
+                .as_deref()
+                .map_or_else(|| "none".to_owned(), |path| path.display().to_string()),
+            listen = %self.server.socket_addr(),
+            public_url = self.server.public_url.as_deref().unwrap_or("none"),
+            data_dir = %self.storage.data_dir.display(),
+            trusted_proxies = self.server.trusted_proxies.len(),
+            cors_allowed_origins = ?self.server.cors_allowed_origins,
+            openapi = self.openapi.enabled,
+            "configuration loaded"
+        );
+    }
+}
+
+fn validate_origin(origin: &str) -> Result<(), &'static str> {
+    let uri: axum::http::Uri = origin.parse().map_err(|_| "is not a valid origin")?;
+    let valid = matches!(uri.scheme_str(), Some("http" | "https"))
+        && uri
+            .authority()
+            .is_some_and(|authority| !authority.as_str().contains('@'))
+        && uri.path_and_query().is_none_or(|path| path.as_str() == "/")
+        && !origin.ends_with('/');
+    if !valid {
+        return Err("must be scheme://host[:port], without a path or trailing slash");
+    }
+    if origin != origin.to_ascii_lowercase() {
+        return Err("must be lowercase, as browsers send it");
+    }
+    Ok(())
+}
+
+fn absolute(path: &Path) -> Result<PathBuf, ConfigError> {
+    std::path::absolute(path).map_err(|source| ConfigError::ResolvePath {
+        path: path.to_path_buf(),
+        source,
+    })
 }
 
 fn non_empty_env(key: &str) -> Option<String> {
     std::env::var(key).ok().filter(|v| !v.trim().is_empty())
 }
 
-fn read_optional_config_file() -> Result<Option<String>, ConfigError> {
-    if let Some(explicit_path) = non_empty_env("CLAVESO_CONFIG") {
-        let path = PathBuf::from(explicit_path);
-        let content = std::fs::read_to_string(&path).map_err(|source| ConfigError::ReadFile {
-            path: path.clone(),
-            source,
-        })?;
-        return Ok(Some(content));
-    }
-
-    let default_path = Path::new(DEFAULT_CONFIG_FILE);
-    if default_path.exists() {
-        let content =
-            std::fs::read_to_string(default_path).map_err(|source| ConfigError::ReadFile {
-                path: default_path.to_path_buf(),
-                source,
-            })?;
-        return Ok(Some(content));
-    }
-
-    Ok(None)
+fn read_optional_config_file() -> Result<Option<(PathBuf, String)>, ConfigError> {
+    let path = match non_empty_env("CLAVESO_CONFIG") {
+        Some(explicit_path) => PathBuf::from(explicit_path),
+        None if Path::new(DEFAULT_CONFIG_FILE).exists() => PathBuf::from(DEFAULT_CONFIG_FILE),
+        None => return Ok(None),
+    };
+    let content = std::fs::read_to_string(&path).map_err(|source| ConfigError::ReadFile {
+        path: path.clone(),
+        source,
+    })?;
+    Ok(Some((path, content)))
 }
 
 fn apply_env_overrides(
@@ -276,163 +255,100 @@ fn apply_env_overrides(
     env: impl Fn(&str) -> Option<String>,
 ) -> Result<(), ConfigError> {
     let env = |key: &str| env(key).filter(|v| !v.trim().is_empty());
-
-    if let Some(value) = env("CLAVESO_HOST") {
-        config.server.host = value
-            .parse::<IpAddr>()
-            .map_err(|err| ConfigError::InvalidEnv {
-                key: "CLAVESO_HOST",
-                value,
-                reason: err.to_string(),
-            })?;
-    }
-
-    if let Some(value) = env("CLAVESO_PORT") {
-        config.server.port = value
-            .parse::<u16>()
-            .map_err(|err| ConfigError::InvalidEnv {
-                key: "CLAVESO_PORT",
-                value,
-                reason: err.to_string(),
-            })?;
-    }
-
-    if let Some(value) = env("CLAVESO_CORS_ALLOWED_ORIGINS") {
-        config.server.cors_allowed_origins = value
-            .split(',')
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(ToOwned::to_owned)
-            .collect();
-    }
-
-    if let Some(value) = env("CLAVESO_TRUSTED_PROXIES") {
-        config.server.trusted_proxies = value
-            .split(',')
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(parse_proxy)
-            .collect::<Result<_, _>>()
-            .map_err(|reason| ConfigError::InvalidEnv {
-                key: "CLAVESO_TRUSTED_PROXIES",
-                value: value.clone(),
-                reason,
-            })?;
-    }
-
-    if let Some(value) = env("CLAVESO_DATA_DIR") {
-        config.storage.data_dir = PathBuf::from(value);
-    }
-
-    if let Some(value) = env("CLAVESO_LOG_FILTER").or_else(|| env("RUST_LOG")) {
-        config.logging.filter = value;
-    }
-
-    if let Some(value) = env("CLAVESO_LOG_FORMAT") {
-        config.logging.format = match value.to_ascii_lowercase().as_str() {
-            "pretty" => LogFormat::Pretty,
-            "json" => LogFormat::Json,
-            _ => {
-                return Err(ConfigError::InvalidEnv {
-                    key: "CLAVESO_LOG_FORMAT",
-                    value,
-                    reason: "expected \"pretty\" or \"json\"".to_owned(),
-                });
-            }
-        };
-    }
-
-    if let Some(value) = env("CLAVESO_OPENAPI_ENABLED") {
-        config.openapi.enabled = parse_bool(&value).ok_or_else(|| ConfigError::InvalidEnv {
-            key: "CLAVESO_OPENAPI_ENABLED",
-            value,
-            reason: "expected \"true\", \"false\", \"1\", or \"0\"".to_owned(),
-        })?;
-    }
-
-    apply_tag_overrides(&mut config.tags, env)?;
-
-    let auth = &mut config.auth;
-    for (key, target) in [
-        (
-            "CLAVESO_LOGIN_ATTEMPTS_PER_MINUTE",
-            &mut auth.login_attempts_per_minute,
-        ),
-        (
-            "CLAVESO_ADMIN_SESSION_IDLE_MINUTES",
-            &mut auth.admin_session_idle_minutes,
-        ),
-        (
-            "CLAVESO_ADMIN_SESSION_MAX_HOURS",
-            &mut auth.admin_session_max_hours,
-        ),
-        ("CLAVESO_MIN_PASSWORD_CHARS", &mut auth.min_password_chars),
-    ] {
-        if let Some(value) = env(key) {
-            *target = value
-                .trim()
-                .parse()
-                .map_err(|err: std::num::ParseIntError| ConfigError::InvalidEnv {
-                    key,
-                    value,
-                    reason: err.to_string(),
-                })?;
-        }
-    }
-
-    apply_u32_overrides(config, env)
+    let server = &mut config.server;
+    override_from_env(&env, "CLAVESO_SERVER_HOST", &mut server.host, from_str)?;
+    override_from_env(&env, "CLAVESO_SERVER_PORT", &mut server.port, from_str)?;
+    override_from_env(
+        &env,
+        "CLAVESO_SERVER_CORS_ALLOWED_ORIGINS",
+        &mut server.cors_allowed_origins,
+        |value| csv(value, |origin| Ok(origin.to_owned())),
+    )?;
+    override_from_env(
+        &env,
+        "CLAVESO_SERVER_TRUSTED_PROXIES",
+        &mut server.trusted_proxies,
+        |value| csv(value, parse_proxy),
+    )?;
+    override_from_env(
+        &env,
+        "CLAVESO_SERVER_PUBLIC_URL",
+        &mut server.public_url,
+        |value| Ok(Some(value.to_owned())),
+    )?;
+    override_from_env(
+        &env,
+        "CLAVESO_STORAGE_DATA_DIR",
+        &mut config.storage.data_dir,
+        |value| Ok(PathBuf::from(value)),
+    )?;
+    let filter_key = if env("CLAVESO_LOGGING_FILTER").is_some() {
+        "CLAVESO_LOGGING_FILTER"
+    } else {
+        "RUST_LOG"
+    };
+    override_from_env(&env, filter_key, &mut config.logging.filter, |value| {
+        Ok(value.to_owned())
+    })?;
+    override_from_env(
+        &env,
+        "CLAVESO_LOGGING_FORMAT",
+        &mut config.logging.format,
+        parse_log_format,
+    )?;
+    override_from_env(
+        &env,
+        "CLAVESO_OPENAPI_ENABLED",
+        &mut config.openapi.enabled,
+        parse_bool,
+    )
 }
 
-fn apply_u32_overrides(
-    config: &mut Config,
-    env: impl Fn(&str) -> Option<String>,
+fn override_from_env<T>(
+    env: &impl Fn(&str) -> Option<String>,
+    key: &'static str,
+    target: &mut T,
+    parse: impl Fn(&str) -> Result<T, String>,
 ) -> Result<(), ConfigError> {
-    for (key, target) in [
-        (
-            "CLAVESO_CONNECT_PRESENCE_GRACE_SECS",
-            &mut config.connect.presence_grace_secs,
-        ),
-        (
-            "CLAVESO_SCAN_INTERVAL_MINUTES",
-            &mut config.scan.interval_minutes,
-        ),
-    ] {
-        if let Some(value) = env(key) {
-            *target = value
-                .trim()
-                .parse()
-                .map_err(|err: std::num::ParseIntError| ConfigError::InvalidEnv {
-                    key,
-                    value,
-                    reason: err.to_string(),
-                })?;
+    let Some(value) = env(key) else {
+        return Ok(());
+    };
+    match parse(value.trim()) {
+        Ok(parsed) => {
+            *target = parsed;
+            Ok(())
         }
+        Err(reason) => Err(ConfigError::InvalidEnv { key, value, reason }),
     }
-    Ok(())
 }
 
-fn apply_tag_overrides(
-    tags: &mut TagsConfig,
-    env: impl Fn(&str) -> Option<String>,
-) -> Result<(), ConfigError> {
-    for (key, target) in [
-        (
-            "CLAVESO_TAGS_ARTIST_SEPARATORS",
-            &mut tags.artist_separators,
-        ),
-        ("CLAVESO_TAGS_ROLE_SEPARATORS", &mut tags.role_separators),
-        ("CLAVESO_TAGS_GENRE_SEPARATORS", &mut tags.genre_separators),
-        ("CLAVESO_TAGS_SPLIT_EXCEPTIONS", &mut tags.split_exceptions),
-    ] {
-        if let Some(value) = env(key) {
-            *target = serde_json::from_str(&value).map_err(|err| ConfigError::InvalidEnv {
-                key,
-                value,
-                reason: format!("expected a JSON array of strings: {err}"),
-            })?;
-        }
+fn from_str<T: FromStr<Err: Display>>(value: &str) -> Result<T, String> {
+    value.parse().map_err(|err: T::Err| err.to_string())
+}
+
+fn csv<T>(value: &str, parse: impl Fn(&str) -> Result<T, String>) -> Result<Vec<T>, String> {
+    value
+        .split(',')
+        .map(str::trim)
+        .filter(|item| !item.is_empty())
+        .map(parse)
+        .collect()
+}
+
+fn parse_log_format(value: &str) -> Result<LogFormat, String> {
+    match value.to_ascii_lowercase().as_str() {
+        "pretty" => Ok(LogFormat::Pretty),
+        "json" => Ok(LogFormat::Json),
+        _ => Err("expected \"pretty\" or \"json\"".to_owned()),
     }
-    Ok(())
+}
+
+fn parse_bool(value: &str) -> Result<bool, String> {
+    match value.to_ascii_lowercase().as_str() {
+        "true" | "1" => Ok(true),
+        "false" | "0" => Ok(false),
+        _ => Err("expected \"true\", \"false\", \"1\", or \"0\"".to_owned()),
+    }
 }
 
 fn parse_proxy(value: &str) -> Result<IpNet, String> {
@@ -451,14 +367,6 @@ fn deserialize_proxies<'de, D: serde::Deserializer<'de>>(
         .collect()
 }
 
-fn parse_bool(value: &str) -> Option<bool> {
-    match value.trim().to_ascii_lowercase().as_str() {
-        "true" | "1" => Some(true),
-        "false" | "0" => Some(false),
-        _ => None,
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use std::collections::HashMap;
@@ -466,18 +374,33 @@ mod tests {
 
     use super::*;
 
+    const FILE: &str = "/etc/claveso/claveso.toml";
+
+    fn load_with_env(toml: Option<&str>, envs: &[(&str, &str)]) -> Result<Config, ConfigError> {
+        let envs: HashMap<&str, &str> = envs.iter().copied().collect();
+        Config::load_from_parts(toml.map(|toml| (Path::new(FILE), toml)), |k| {
+            envs.get(k).map(|v| (*v).to_owned())
+        })
+    }
+
+    fn load_toml(toml: &str) -> Result<Config, ConfigError> {
+        load_with_env(Some(toml), &[])
+    }
+
+    fn in_cwd(path: &str) -> PathBuf {
+        std::env::current_dir().unwrap().join(path)
+    }
+
     #[test]
     fn loads_defaults_when_no_file_or_env() {
-        let config = Config::load_from_parts(None, |_| None).unwrap();
+        let config = load_with_env(None, &[]).unwrap();
+        assert_eq!(config.file, None);
         assert_eq!(config.server.host, IpAddr::V4(Ipv4Addr::LOCALHOST));
         assert_eq!(config.server.port, 3000);
         assert_eq!(config.server.cors_allowed_origins, Vec::<String>::new());
         assert_eq!(config.logging.format, LogFormat::Pretty);
         assert!(config.openapi.enabled);
-        assert_eq!(
-            config.storage.database_path(),
-            Path::new("data").join("claveso.db")
-        );
+        assert_eq!(config.storage.database_path(), in_cwd("data/claveso.db"));
     }
 
     #[test]
@@ -497,18 +420,19 @@ enabled = false
 [storage]
 data_dir = "/srv/claveso"
 "#;
-        let envs = HashMap::from([
-            ("CLAVESO_PORT", "9090"),
-            (
-                "CLAVESO_CORS_ALLOWED_ORIGINS",
-                "https://a.example.com, https://b.example.com",
-            ),
-            ("CLAVESO_OPENAPI_ENABLED", "true"),
-            ("CLAVESO_DATA_DIR", "/var/lib/claveso"),
-        ]);
-
-        let config =
-            Config::load_from_parts(Some(toml), |k| envs.get(k).map(|v| (*v).to_owned())).unwrap();
+        let config = load_with_env(
+            Some(toml),
+            &[
+                ("CLAVESO_SERVER_PORT", "9090"),
+                (
+                    "CLAVESO_SERVER_CORS_ALLOWED_ORIGINS",
+                    "https://a.example.com, https://b.example.com",
+                ),
+                ("CLAVESO_OPENAPI_ENABLED", "true"),
+                ("CLAVESO_STORAGE_DATA_DIR", "/var/lib/claveso"),
+            ],
+        )
+        .unwrap();
 
         assert_eq!(config.server.host, IpAddr::V4(Ipv4Addr::UNSPECIFIED));
         assert_eq!(config.server.port, 9090);
@@ -522,56 +446,85 @@ data_dir = "/srv/claveso"
     }
 
     #[test]
-    fn tag_separators_come_from_toml_or_json_env() {
-        let toml = r#"
-[tags]
-artist_separators = [" & "]
-"#;
-        let config = Config::load_from_parts(Some(toml), |k| {
-            (k == "CLAVESO_TAGS_GENRE_SEPARATORS").then(|| r#"[",", " / "]"#.to_owned())
-        })
+    fn every_field_has_an_env_variable() {
+        let config = load_with_env(
+            None,
+            &[
+                ("CLAVESO_SERVER_HOST", "0.0.0.0"),
+                ("CLAVESO_SERVER_PORT", "9090"),
+                (
+                    "CLAVESO_SERVER_CORS_ALLOWED_ORIGINS",
+                    "https://a.example.com",
+                ),
+                ("CLAVESO_SERVER_TRUSTED_PROXIES", "10.0.0.0/8"),
+                ("CLAVESO_SERVER_PUBLIC_URL", "https://music.example.com"),
+                ("CLAVESO_STORAGE_DATA_DIR", "/srv/claveso"),
+                ("CLAVESO_LOGGING_FILTER", "debug"),
+                ("CLAVESO_LOGGING_FORMAT", "json"),
+                ("CLAVESO_OPENAPI_ENABLED", "false"),
+            ],
+        )
         .unwrap();
-        assert_eq!(config.tags.artist_separators, [" & "]);
-        assert_eq!(config.tags.genre_separators, [",", " / "]);
-        assert_eq!(
-            config.tags.split_exceptions,
-            ["AC/DC"],
-            "unset fields keep defaults"
-        );
+        let Config {
+            server:
+                ServerConfig {
+                    host,
+                    port,
+                    cors_allowed_origins,
+                    trusted_proxies,
+                    public_url,
+                },
+            logging: LoggingConfig { filter, format },
+            openapi: OpenApiConfig { enabled },
+            storage: StorageConfig { data_dir },
+            file: _,
+        } = config;
+        let defaults = Config::default();
+        assert_ne!(host, defaults.server.host);
+        assert_ne!(port, defaults.server.port);
+        assert_ne!(cors_allowed_origins, defaults.server.cors_allowed_origins);
+        assert_ne!(trusted_proxies, defaults.server.trusted_proxies);
+        assert_ne!(public_url, defaults.server.public_url);
+        assert_ne!(data_dir, defaults.storage.data_dir);
+        assert_ne!(filter, defaults.logging.filter);
+        assert_ne!(format, defaults.logging.format);
+        assert_ne!(enabled, defaults.openapi.enabled);
+    }
 
-        let err = Config::load_from_parts(None, |k| {
-            (k == "CLAVESO_TAGS_ROLE_SEPARATORS").then(|| "/,;".to_owned())
-        })
-        .unwrap_err();
-        assert!(matches!(
-            err,
-            ConfigError::InvalidEnv {
-                key: "CLAVESO_TAGS_ROLE_SEPARATORS",
-                ..
-            }
-        ));
+    #[test]
+    fn logging_filter_prefers_its_own_variable_over_rust_log() {
+        let rust_log = load_with_env(None, &[("RUST_LOG", "trace")]).unwrap();
+        assert_eq!(rust_log.logging.filter, "trace");
+
+        let both = load_with_env(
+            None,
+            &[("RUST_LOG", "trace"), ("CLAVESO_LOGGING_FILTER", "debug")],
+        )
+        .unwrap();
+        assert_eq!(both.logging.filter, "debug");
     }
 
     #[test]
     fn ignores_empty_env_overrides() {
-        let envs = HashMap::from([
-            ("CLAVESO_HOST", ""),
-            ("CLAVESO_PORT", "   "),
-            ("CLAVESO_LOG_FILTER", ""),
-            ("CLAVESO_LOG_FORMAT", ""),
-            ("CLAVESO_OPENAPI_ENABLED", " "),
-            ("CLAVESO_DATA_DIR", ""),
-        ]);
-
-        let config =
-            Config::load_from_parts(None, |k| envs.get(k).map(|v| (*v).to_owned())).unwrap();
-        assert_eq!(config, Config::default());
+        let config = load_with_env(
+            None,
+            &[
+                ("CLAVESO_SERVER_HOST", ""),
+                ("CLAVESO_SERVER_PORT", "   "),
+                ("CLAVESO_LOGGING_FILTER", ""),
+                ("CLAVESO_LOGGING_FORMAT", ""),
+                ("CLAVESO_OPENAPI_ENABLED", " "),
+                ("CLAVESO_STORAGE_DATA_DIR", ""),
+            ],
+        )
+        .unwrap();
+        assert_eq!(config, load_with_env(None, &[]).unwrap());
     }
 
     #[test]
     fn trusted_proxies_accept_addresses_and_ranges() {
         let toml = "[server]\ntrusted_proxies = [\"10.0.0.0/8\", \"::1\"]\n";
-        let config = Config::load_from_parts(Some(toml), |_| None).unwrap();
+        let config = load_toml(toml).unwrap();
         assert_eq!(
             config.server.trusted_proxies,
             [
@@ -580,9 +533,10 @@ artist_separators = [" & "]
             ]
         );
 
-        let config = Config::load_from_parts(Some(toml), |k| {
-            (k == "CLAVESO_TRUSTED_PROXIES").then(|| "172.16.0.0/12, 192.0.2.1".to_owned())
-        })
+        let config = load_with_env(
+            Some(toml),
+            &[("CLAVESO_SERVER_TRUSTED_PROXIES", "172.16.0.0/12, 192.0.2.1")],
+        )
         .unwrap();
         assert_eq!(
             config.server.trusted_proxies,
@@ -594,112 +548,129 @@ artist_separators = [" & "]
 
         let bad_toml = "[server]\ntrusted_proxies = [\"proxy.local\"]\n";
         assert!(matches!(
-            Config::load_from_parts(Some(bad_toml), |_| None),
+            load_toml(bad_toml),
             Err(ConfigError::ParseToml(_))
         ));
-        let err = Config::load_from_parts(None, |k| {
-            (k == "CLAVESO_TRUSTED_PROXIES").then(|| "10.0.0.0/33".to_owned())
-        })
-        .unwrap_err();
+        let err =
+            load_with_env(None, &[("CLAVESO_SERVER_TRUSTED_PROXIES", "10.0.0.0/33")]).unwrap_err();
         assert!(matches!(
             err,
             ConfigError::InvalidEnv {
-                key: "CLAVESO_TRUSTED_PROXIES",
+                key: "CLAVESO_SERVER_TRUSTED_PROXIES",
                 ..
             }
         ));
     }
 
     #[test]
-    fn admin_session_limits_layer_and_convert() {
-        assert_eq!(
-            Config::default().auth.admin_session_limits(),
-            AdminSessionLimits {
-                idle: Duration::from_mins(30),
-                max: Duration::from_hours(12),
-            }
-        );
-
-        let toml = "[auth]\nadmin_session_idle_minutes = 10\nadmin_session_max_hours = 2\n";
-        let config = Config::load_from_parts(Some(toml), |k| {
-            (k == "CLAVESO_ADMIN_SESSION_MAX_HOURS").then(|| "4".to_owned())
-        })
-        .unwrap();
-        assert_eq!(
-            config.auth.admin_session_limits(),
-            AdminSessionLimits {
-                idle: Duration::from_mins(10),
-                max: Duration::from_hours(4),
-            }
-        );
-
-        for key in [
-            "CLAVESO_ADMIN_SESSION_IDLE_MINUTES",
-            "CLAVESO_ADMIN_SESSION_MAX_HOURS",
-            "CLAVESO_MIN_PASSWORD_CHARS",
+    fn rejects_invalid_env_values_naming_the_variable() {
+        for (key, value) in [
+            ("CLAVESO_SERVER_HOST", "localhost"),
+            ("CLAVESO_SERVER_PORT", "not-a-port"),
+            ("CLAVESO_LOGGING_FORMAT", "xml"),
+            ("CLAVESO_OPENAPI_ENABLED", "yes"),
         ] {
-            let err = Config::load_from_parts(None, |k| (k == key).then(|| "0".to_owned()));
+            let err = load_with_env(None, &[(key, value)]).unwrap_err();
             assert!(
-                matches!(err, Err(ConfigError::InvalidEnv { key: k, .. }) if k == key),
+                matches!(err, ConfigError::InvalidEnv { key: k, .. } if k == key),
                 "{key}"
             );
         }
     }
 
     #[test]
-    fn min_password_chars_defaults_to_8_and_allows_1() {
-        assert_eq!(Config::default().auth.min_password_chars.get(), 8);
-        let config = Config::load_from_parts(None, |k| {
-            (k == "CLAVESO_MIN_PASSWORD_CHARS").then(|| "1".to_owned())
-        })
-        .unwrap();
-        assert_eq!(config.auth.min_password_chars.get(), 1);
+    fn rejects_unknown_keys() {
+        for toml in [
+            "[server]\ntrusted_proxys = [\"10.0.0.0/8\"]\n",
+            "[auth]\nmin_password_chars = 4\n",
+            "listen = \"0.0.0.0\"\n",
+        ] {
+            assert!(
+                matches!(load_toml(toml), Err(ConfigError::ParseToml(_))),
+                "{toml}"
+            );
+        }
     }
 
     #[test]
-    fn login_attempts_layer_and_reject_zero() {
-        assert_eq!(Config::default().auth.login_attempts_per_minute.get(), 5);
+    fn relative_data_dir_follows_its_source() {
+        let from_file = load_toml("[storage]\ndata_dir = \"state\"\n").unwrap();
+        assert_eq!(from_file.storage.data_dir, Path::new("/etc/claveso/state"));
+        assert_eq!(from_file.file.as_deref(), Some(Path::new(FILE)));
 
-        let toml = "[auth]\nlogin_attempts_per_minute = 20\n";
-        let config = Config::load_from_parts(Some(toml), |_| None).unwrap();
-        assert_eq!(config.auth.login_attempts_per_minute.get(), 20);
+        let unset_in_file = load_toml("[server]\nport = 4000\n").unwrap();
+        assert_eq!(unset_in_file.storage.data_dir, in_cwd("data"));
 
-        let config = Config::load_from_parts(Some(toml), |k| {
-            (k == "CLAVESO_LOGIN_ATTEMPTS_PER_MINUTE").then(|| "30".to_owned())
-        })
+        let from_env = load_with_env(
+            Some("[storage]\ndata_dir = \"state\"\n"),
+            &[("CLAVESO_STORAGE_DATA_DIR", "env-data")],
+        )
         .unwrap();
-        assert_eq!(config.auth.login_attempts_per_minute.get(), 30);
+        assert_eq!(from_env.storage.data_dir, in_cwd("env-data"));
 
-        let toml_zero = "[auth]\nlogin_attempts_per_minute = 0\n";
-        assert!(matches!(
-            Config::load_from_parts(Some(toml_zero), |_| None),
-            Err(ConfigError::ParseToml(_))
-        ));
-        let err = Config::load_from_parts(None, |k| {
-            (k == "CLAVESO_LOGIN_ATTEMPTS_PER_MINUTE").then(|| "0".to_owned())
-        })
-        .unwrap_err();
-        assert!(matches!(
-            err,
-            ConfigError::InvalidEnv {
-                key: "CLAVESO_LOGIN_ATTEMPTS_PER_MINUTE",
-                ..
-            }
-        ));
+        let absolute = load_toml("[storage]\ndata_dir = \"/srv/claveso\"\n").unwrap();
+        assert_eq!(absolute.storage.data_dir, Path::new("/srv/claveso"));
     }
 
     #[test]
-    fn rejects_invalid_port_env() {
-        let err = Config::load_from_parts(None, |k| {
-            (k == "CLAVESO_PORT").then(|| "not-a-port".to_owned())
-        })
-        .unwrap_err();
-        assert!(matches!(
-            err,
-            ConfigError::InvalidEnv {
-                key: "CLAVESO_PORT",
-                ..
-            }
-        ));
+    fn cors_origins_must_be_bare_lowercase_origins() {
+        for good in ["*", "https://app.example.com", "http://localhost:5173"] {
+            let config = load_with_env(None, &[("CLAVESO_SERVER_CORS_ALLOWED_ORIGINS", good)]);
+            assert!(config.is_ok(), "{good}");
+        }
+        for bad in [
+            "*, https://app.example.com",
+            "https://app.example.com/",
+            "https://app.example.com/path",
+            "app.example.com",
+            "ftp://app.example.com",
+            "https://user@app.example.com",
+            "https://App.example.com",
+        ] {
+            let err = load_with_env(None, &[("CLAVESO_SERVER_CORS_ALLOWED_ORIGINS", bad)]);
+            assert!(
+                matches!(
+                    err,
+                    Err(ConfigError::Invalid {
+                        key: "server.cors_allowed_origins",
+                        ..
+                    })
+                ),
+                "{bad}"
+            );
+        }
+    }
+
+    #[test]
+    fn public_url_must_be_a_bare_origin() {
+        let config = load_toml("[server]\npublic_url = \"https://music.example.com\"\n").unwrap();
+        assert!(config.server.public_https());
+        assert!(!Config::default().server.public_https());
+        for bad in ["https://music.example.com/", "music.example.com"] {
+            let err = load_with_env(None, &[("CLAVESO_SERVER_PUBLIC_URL", bad)]);
+            assert!(
+                matches!(
+                    err,
+                    Err(ConfigError::Invalid {
+                        key: "server.public_url",
+                        ..
+                    })
+                ),
+                "{bad}"
+            );
+        }
+    }
+
+    #[test]
+    fn documented_example_matches_the_defaults() {
+        let example = include_str!("../../../claveso.toml.example");
+        let mut config = load_toml(example).unwrap();
+        assert_eq!(config.storage.data_dir, Path::new("/etc/claveso/data"));
+        config.file = None;
+        config.storage.data_dir = in_cwd("data");
+        assert_eq!(config, load_with_env(None, &[]).unwrap());
+
+        let public_url = example.replace("# public_url", "public_url");
+        assert!(load_toml(&public_url).unwrap().server.public_url.is_some());
     }
 }

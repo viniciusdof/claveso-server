@@ -1,7 +1,5 @@
 <div id="scan-status"{% if scan.running %} hx-get="/admin/libraries/{{ scan.library_id }}/scan" hx-trigger="every 1s" hx-swap="outerHTML"{% endif %}>
   <p>{{ scan.stats }}</p>
   <p{% if scan.failed %} class="error"{% endif %}>{{ scan.summary }}</p>
-  <form method="post" action="/admin/libraries/{{ scan.library_id }}/scan" hx-post="/admin/libraries/{{ scan.library_id }}/scan" hx-target="#scan-status" hx-swap="outerHTML">
-    <button type="submit"{% if scan.running %} disabled{% endif %}>Scan now</button>
-  </form>
+  <button type="button" hx-post="/admin/libraries/{{ scan.library_id }}/scan" hx-target="#scan-status" hx-swap="outerHTML"{% if scan.running %} disabled{% endif %}>Scan now</button>
 </div>

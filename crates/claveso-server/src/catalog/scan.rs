@@ -13,9 +13,9 @@ use tracing::Instrument as _;
 
 use super::search;
 use super::tags::{self, TrackTags};
-use crate::config::TagsConfig;
 use crate::db::{Database, Tx, now_ms};
 use crate::library::Library;
+use crate::settings::TagRules;
 
 /// Files read in parallel and written in one transaction.
 const BATCH: usize = 32;
@@ -83,7 +83,7 @@ struct Plan {
 pub async fn scan_library(
     db: &Database,
     library: &Library,
-    rules: &TagsConfig,
+    rules: &TagRules,
     cancel: &CancellationToken,
     progress: impl Fn(ScanReport),
 ) -> Result<ScanReport, ScanError> {
@@ -204,6 +204,7 @@ async fn stored_fingerprint(db: &Database, library_id: i64) -> Result<Option<Str
     .with_operation("SELECT", "scan_state")
     .fetch_optional(db.pool())
     .await
+    .map(Option::flatten)
 }
 
 async fn save_fingerprint(
@@ -411,7 +412,7 @@ async fn existing(db: &Database, library_id: i64) -> Result<Vec<Existing>, sqlx:
 
 async fn read_batch(
     batch: &[(FoundFile, Option<i64>)],
-    rules: &Arc<TagsConfig>,
+    rules: &Arc<TagRules>,
 ) -> Result<Vec<Result<TrackTags, lofty::error::FileParseError>>, ScanError> {
     let mut set = JoinSet::new();
     for (index, (file, _)) in batch.iter().enumerate() {
@@ -1125,7 +1126,7 @@ mod tests {
         let err = scan_library(
             &db,
             &library,
-            &TagsConfig::default(),
+            &TagRules::default(),
             &CancellationToken::new(),
             |_| {},
         )
@@ -1151,7 +1152,7 @@ mod tests {
         let cancel = CancellationToken::new();
         cancel.cancel();
 
-        let err = scan_library(&db, &library, &TagsConfig::default(), &cancel, |_| {})
+        let err = scan_library(&db, &library, &TagRules::default(), &cancel, |_| {})
             .await
             .unwrap_err();
         assert!(matches!(err, ScanError::Cancelled), "{err}");
@@ -1237,7 +1238,7 @@ mod tests {
             )
             .await
         };
-        let run = |rules: TagsConfig| {
+        let run = |rules: TagRules| {
             let (db, library) = (db.clone(), library.clone());
             async move {
                 scan_library(&db, &library, &rules, &CancellationToken::new(), |_| {})
@@ -1246,13 +1247,13 @@ mod tests {
             }
         };
 
-        run(TagsConfig::default()).await;
+        run(TagRules::default()).await;
         assert_eq!(artists().await, 2);
-        assert_eq!(run(TagsConfig::default()).await.unchanged, 1);
+        assert_eq!(run(TagRules::default()).await.unchanged, 1);
 
-        let unsplit = TagsConfig {
+        let unsplit = TagRules {
             artist_separators: Vec::new(),
-            ..TagsConfig::default()
+            ..TagRules::default()
         };
         let report = run(unsplit.clone()).await;
         assert_eq!((report.unchanged, report.updated), (0, 1), "{report:?}");

@@ -9,6 +9,7 @@ pub mod history;
 pub mod id;
 pub mod info;
 pub mod library;
+pub mod limits;
 
 use serde::{Deserialize, Serialize};
 

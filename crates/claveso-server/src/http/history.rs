@@ -1,6 +1,7 @@
 use axum::Json;
 use axum::extract::rejection::{JsonRejection, QueryRejection};
 use axum::extract::{Query, State};
+use claveso_protocol::limits::MAX_HISTORY_BATCH;
 use claveso_protocol::{
     ApiErrorResponse, ApiResponse, HistoryEntry, HistoryQuery, HistoryReceipt, Page,
     RecordHistoryRequest,
@@ -12,8 +13,6 @@ use crate::history::{HistoryError, NewPlayback};
 use crate::http::catalog::page_request;
 use crate::http::error::{HttpError, field_error};
 use crate::state::AppState;
-
-const MAX_BATCH: usize = 500;
 
 impl From<HistoryError> for HttpError {
     fn from(err: HistoryError) -> Self {
@@ -43,11 +42,11 @@ pub async fn record(
     body: Result<Json<RecordHistoryRequest>, JsonRejection>,
 ) -> Result<Json<ApiResponse<HistoryReceipt>>, HttpError> {
     let Json(request) = body?;
-    if !(1..=MAX_BATCH).contains(&request.events.len()) {
+    if !(1..=MAX_HISTORY_BATCH).contains(&request.events.len()) {
         return Err(HttpError::validation(vec![field_error(
             "events",
             "out_of_range",
-            "Must hold 1 to 500 playbacks",
+            &format!("Must hold 1 to {MAX_HISTORY_BATCH} playbacks"),
         )]));
     }
     let mut details = Vec::new();
@@ -126,8 +125,10 @@ mod tests {
     use tower::ServiceExt as _;
 
     use crate::config::Config;
+
     use crate::db::Database;
     use crate::http::build_router;
+    use crate::settings::Settings;
     use crate::state::AppState;
     use crate::testing::{TempDir, put, scan};
 
@@ -167,7 +168,11 @@ mod tests {
 
     #[tokio::test]
     async fn playbacks_are_recorded_once_and_listed_newest_first() {
-        let state = AppState::new(Config::default(), Database::open_in_memory().await.unwrap());
+        let state = AppState::new(
+            Config::default(),
+            Settings::default(),
+            Database::open_in_memory().await.unwrap(),
+        );
         let alice = state
             .auth()
             .create_user("alice", "password", false)

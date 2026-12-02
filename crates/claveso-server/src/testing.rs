@@ -8,9 +8,9 @@ use tokio_util::sync::CancellationToken;
 
 use crate::catalog::ScanReport;
 use crate::catalog::scan::scan_library;
-use crate::config::TagsConfig;
 use crate::db::Database;
 use crate::library::Library;
+use crate::settings::TagRules;
 
 /// Removed on drop, even if a test panics.
 pub struct TempDir(PathBuf);
@@ -112,7 +112,7 @@ pub async fn scan(db: &Database, library: &Library) -> ScanReport {
     scan_library(
         db,
         library,
-        &TagsConfig::default(),
+        &TagRules::default(),
         &CancellationToken::new(),
         |_| {},
     )

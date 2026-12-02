@@ -1,0 +1,29 @@
+# Claveso server configuration. Every key is optional; the values below are the defaults.
+# Use it as ./claveso.toml or point CLAVESO_CONFIG at it. Each key can also be set with
+# the environment variable named above it, which wins over this file.
+
+[server]
+# CLAVESO_SERVER_HOST
+host = "127.0.0.1"
+# CLAVESO_SERVER_PORT
+port = 3000
+# CLAVESO_SERVER_CORS_ALLOWED_ORIGINS (comma-separated); ["*"] allows any origin.
+cors_allowed_origins = []
+# CLAVESO_SERVER_TRUSTED_PROXIES (comma-separated addresses or CIDR ranges)
+trusted_proxies = []
+# CLAVESO_SERVER_PUBLIC_URL: the origin browsers use; https makes admin cookies Secure.
+# public_url = "https://music.example.com"
+
+[storage]
+# CLAVESO_STORAGE_DATA_DIR; a relative path here is relative to this file.
+data_dir = "data"
+
+[logging]
+# CLAVESO_LOGGING_FILTER, or RUST_LOG
+filter = "warn,claveso_server=info"
+# CLAVESO_LOGGING_FORMAT: "pretty" or "json"
+format = "pretty"
+
+[openapi]
+# CLAVESO_OPENAPI_ENABLED: serves /api/docs and /api/openapi.json
+enabled = true

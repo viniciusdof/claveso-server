@@ -1,7 +1,6 @@
 use std::collections::{BTreeMap, HashMap};
 use std::future::Future;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::time::Duration;
 
 use axum::extract::ws::Utf8Bytes;
 use claveso_protocol::{ConnectDevice, Id, ServerMessage, SessionCommand, SessionState};
@@ -10,11 +9,14 @@ use tokio_util::sync::{CancellationToken, WaitForCancellationFuture};
 use tokio_util::task::TaskTracker;
 use tokio_util::task::task_tracker::TrackedFuture;
 
-use super::machine::{self, CommandError, Context, MAX_QUEUE_LEN};
+use claveso_protocol::limits::MAX_QUEUE_LEN;
+
+use super::machine::{self, CommandError, Context};
 use crate::auth::AuthService;
 use crate::catalog::CatalogService;
 use crate::db::now_ms;
 use crate::metrics::Metrics;
+use crate::settings::SettingsService;
 
 const UPDATE_BUFFER: usize = 64;
 
@@ -26,7 +28,7 @@ struct Inner {
     auth: AuthService,
     catalog: CatalogService,
     metrics: Metrics,
-    grace: Duration,
+    settings: SettingsService,
     cancel: CancellationToken,
     tasks: TaskTracker,
 }
@@ -70,14 +72,14 @@ impl ConnectService {
         auth: AuthService,
         catalog: CatalogService,
         metrics: Metrics,
-        grace: Duration,
+        settings: SettingsService,
     ) -> Self {
         Self(Arc::new(Inner {
             sessions: Mutex::new(HashMap::new()),
             auth,
             catalog,
             metrics,
-            grace,
+            settings,
             cancel: CancellationToken::new(),
             tasks: TaskTracker::new(),
         }))
@@ -96,6 +98,13 @@ impl ConnectService {
                 tracing::warn!(error = %err, "cannot check device");
                 false
             }
+        }
+    }
+
+    /// An open socket counts as use, so a player that only talks over Connect never expires.
+    pub async fn keep_alive(&self, device_id: i64) {
+        if let Err(err) = self.0.auth.touch_device(device_id).await {
+            tracing::warn!(error = %err, "cannot record device activity");
         }
     }
 
@@ -216,11 +225,12 @@ impl ConnectService {
             shared.next_epoch += 1;
             epoch
         };
+        let grace = self.0.settings.current().connect.presence_grace();
         let service = self.clone();
         let session = Arc::clone(session);
         self.0.tasks.spawn(async move {
             tokio::select! {
-                () = tokio::time::sleep(service.0.grace) => session.expire(device_id, epoch),
+                () = tokio::time::sleep(grace) => session.expire(device_id, epoch),
                 () = service.0.cancel.cancelled() => {}
             }
         });

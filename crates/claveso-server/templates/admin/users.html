@@ -9,20 +9,25 @@
   <tbody>
   {% for user in users %}
     <tr>
-      <td>{{ user.username }}{% if user.id == me %} (you){% endif %}</td>
+      <td><a href="/admin/users/{{ user.id }}">{{ user.username }}</a>{% if user.id == me %} (you){% endif %}</td>
       <td>{% if user.is_admin %}Admin{% else %}User{% endif %}</td>
       <td>{{ user.active_devices }}</td>
       <td>
-        <form method="post" action="/admin/users/{{ user.id }}/password" class="inline"{% if user.id == me %} onsubmit="return confirm('This signs you out everywhere.')"{% endif %}>
-          <input name="password" type="password" autocomplete="new-password" minlength="{{ min_password_chars }}" placeholder="New password" aria-label="New password for {{ user.username }}" required>
-          <button type="submit">Set password</button>
-        </form>
+        <span x-data="newPassword({{ min_password_chars }})">
+          <button type="button" x-show="!editing" @click="editing = true; $nextTick(() => $refs.password.focus())">Set password</button>
+          <form x-cloak x-show="editing" method="post" action="/admin/users/{{ user.id }}/password" class="inline" @keydown.escape="editing = false"{% if user.id == me %} @submit.prevent="$store.confirm.ask($el, 'This signs you out everywhere.')"{% endif %}>
+            <input x-ref="password" x-model="password" name="password" type="password" autocomplete="new-password" minlength="{{ min_password_chars }}" placeholder="New password" aria-label="New password for {{ user.username }}" required>
+            <button type="submit" :disabled="missing > 0">Save</button>
+            <button type="button" @click="editing = false; password = ''">Cancel</button>
+            <small class="hint-inline" x-show="password !== '' && missing > 0" x-text="`${missing} more characters`"></small>
+          </form>
+        </span>
       {% if user.id != me %}
         <form method="post" action="/admin/users/{{ user.id }}/role" class="inline">
           <input type="hidden" name="is_admin" value="{{ !user.is_admin }}">
           <button type="submit">{% if user.is_admin %}Remove admin{% else %}Make admin{% endif %}</button>
         </form>
-        <form method="post" action="/admin/users/{{ user.id }}/delete" class="inline" onsubmit="return confirm('Delete this user and all their devices and history?')">
+        <form method="post" action="/admin/users/{{ user.id }}/delete" class="inline" x-data @submit.prevent="$store.confirm.ask($el, 'Delete this user and all their devices and history?')">
           <button type="submit">Delete</button>
         </form>
       {% endif %}
@@ -33,14 +38,15 @@
 </table>
 
 <h2>New user</h2>
-<form method="post" action="/admin/users">
+<form method="post" action="/admin/users" x-data="newPassword({{ min_password_chars }})">
   <label>Username
     <input name="username" value="{{ new_username }}" autocomplete="off" required>
   </label>
-  <label>Password (at least {{ min_password_chars }} characters)
-    <input name="password" type="password" autocomplete="new-password" minlength="{{ min_password_chars }}" required>
+  <label>Password
+    <input name="password" x-model="password" type="password" autocomplete="new-password" minlength="{{ min_password_chars }}" required>
   </label>
+  <small x-text="missing > 0 ? `${missing} more characters` : 'Long enough'"></small>
   <label class="check"><input name="is_admin" type="checkbox"> Admin</label>
-  <button type="submit">Create user</button>
+  <button type="submit" :disabled="missing > 0">Create user</button>
 </form>
 {% endblock %}

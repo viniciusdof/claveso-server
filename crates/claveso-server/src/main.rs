@@ -22,13 +22,15 @@ fn main() -> ExitCode {
     };
 
     let exit_code = match tokio::runtime::Runtime::new() {
-        Ok(runtime) => match runtime.block_on(claveso_server::run(config)) {
-            Ok(()) => ExitCode::SUCCESS,
-            Err(err) => {
-                tracing::error!(error = %err, "server exited with error");
-                ExitCode::FAILURE
+        Ok(runtime) => {
+            match runtime.block_on(claveso_server::run(config, telemetry_guard.exporting())) {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(err) => {
+                    tracing::error!(error = %err, "server exited with error");
+                    ExitCode::FAILURE
+                }
             }
-        },
+        }
         Err(err) => {
             tracing::error!(error = %err, "failed to start the async runtime");
             ExitCode::FAILURE

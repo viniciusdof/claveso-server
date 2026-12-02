@@ -1,0 +1,742 @@
+use std::num::NonZeroU32;
+use std::sync::Arc;
+use std::time::Duration;
+
+use serde::de::DeserializeOwned;
+use serde_json::Value;
+use sqlx_otel::QueryAnnotateExt as _;
+use thiserror::Error;
+use tokio::sync::{Mutex, watch};
+
+use crate::auth::AdminSessionLimits;
+use crate::db::{ClockMovedBack, Database, now_ms};
+use crate::metrics::Metrics;
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Settings {
+    pub auth: AuthSettings,
+    pub tags: TagRules,
+    pub connect: ConnectSettings,
+    pub scan: ScanSettings,
+    pub storage: StorageSettings,
+    pub history: HistorySettings,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct HistorySettings {
+    /// 0 keeps playbacks forever.
+    pub retention_days: u32,
+}
+
+impl HistorySettings {
+    #[must_use]
+    pub fn retention(&self) -> Option<Duration> {
+        (self.retention_days > 0).then(|| Duration::from_hours(u64::from(self.retention_days) * 24))
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StorageSettings {
+    /// 0 lets the cover cache grow without limit.
+    pub cover_cache_max_mb: u32,
+}
+
+impl Default for StorageSettings {
+    fn default() -> Self {
+        Self {
+            cover_cache_max_mb: 1024,
+        }
+    }
+}
+
+impl StorageSettings {
+    #[must_use]
+    pub fn cover_cache_max_bytes(&self) -> Option<u64> {
+        (self.cover_cache_max_mb > 0).then(|| u64::from(self.cover_cache_max_mb) * 1024 * 1024)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ScanSettings {
+    /// Minutes between scans of every library, starting at boot; 0 turns them off.
+    pub interval_minutes: u32,
+}
+
+impl Default for ScanSettings {
+    fn default() -> Self {
+        Self {
+            interval_minutes: 60,
+        }
+    }
+}
+
+impl ScanSettings {
+    #[must_use]
+    pub fn interval(&self) -> Option<Duration> {
+        (self.interval_minutes > 0).then(|| Duration::from_mins(u64::from(self.interval_minutes)))
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConnectSettings {
+    /// How long a disconnected device stays in its session before it is dropped.
+    pub presence_grace_secs: u32,
+}
+
+impl Default for ConnectSettings {
+    fn default() -> Self {
+        Self {
+            presence_grace_secs: 30,
+        }
+    }
+}
+
+impl ConnectSettings {
+    #[must_use]
+    pub fn presence_grace(&self) -> Duration {
+        Duration::from_secs(u64::from(self.presence_grace_secs))
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TagRules {
+    /// Only split single-valued artist tags; multi-valued `ARTISTS` are taken as they are.
+    pub artist_separators: Vec<String>,
+    pub role_separators: Vec<String>,
+    pub genre_separators: Vec<String>,
+    pub split_exceptions: Vec<String>,
+}
+
+impl Default for TagRules {
+    fn default() -> Self {
+        let strings = |values: &[&str]| values.iter().map(|&v| v.to_owned()).collect();
+        Self {
+            artist_separators: strings(&["feat.", "feat", "ft.", "ft", ";"]),
+            role_separators: strings(&["/", ";"]),
+            genre_separators: strings(&[";", "/", ","]),
+            split_exceptions: Vec::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AuthSettings {
+    /// Burst per client address (IPv6: per /64), refilled over a minute.
+    pub login_attempts_per_minute: NonZeroU32,
+    pub admin_session_idle_minutes: NonZeroU32,
+    pub admin_session_max_hours: NonZeroU32,
+    pub min_password_chars: NonZeroU32,
+    /// 0 keeps unused device tokens forever.
+    pub device_token_idle_days: u32,
+}
+
+impl Default for AuthSettings {
+    fn default() -> Self {
+        Self {
+            login_attempts_per_minute: NonZeroU32::new(5).unwrap_or(NonZeroU32::MIN),
+            admin_session_idle_minutes: NonZeroU32::new(30).unwrap_or(NonZeroU32::MIN),
+            admin_session_max_hours: NonZeroU32::new(12).unwrap_or(NonZeroU32::MIN),
+            min_password_chars: NonZeroU32::new(8).unwrap_or(NonZeroU32::MIN),
+            device_token_idle_days: 90,
+        }
+    }
+}
+
+impl AuthSettings {
+    #[must_use]
+    pub fn device_token_idle(&self) -> Option<Duration> {
+        (self.device_token_idle_days > 0)
+            .then(|| Duration::from_hours(u64::from(self.device_token_idle_days) * 24))
+    }
+
+    #[must_use]
+    pub fn admin_session_limits(&self) -> AdminSessionLimits {
+        AdminSessionLimits {
+            idle: Duration::from_mins(u64::from(self.admin_session_idle_minutes.get())),
+            max: Duration::from_hours(u64::from(self.admin_session_max_hours.get())),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum SettingKey {
+    MinPasswordChars,
+    LoginAttemptsPerMinute,
+    AdminSessionIdleMinutes,
+    AdminSessionMaxHours,
+    DeviceTokenIdleDays,
+    PresenceGraceSecs,
+    ScanIntervalMinutes,
+    ArtistSeparators,
+    RoleSeparators,
+    GenreSeparators,
+    SplitExceptions,
+    CoverCacheMaxMb,
+    HistoryRetentionDays,
+}
+
+impl SettingKey {
+    pub const ALL: [Self; 13] = [
+        Self::MinPasswordChars,
+        Self::LoginAttemptsPerMinute,
+        Self::AdminSessionIdleMinutes,
+        Self::AdminSessionMaxHours,
+        Self::DeviceTokenIdleDays,
+        Self::PresenceGraceSecs,
+        Self::ScanIntervalMinutes,
+        Self::ArtistSeparators,
+        Self::RoleSeparators,
+        Self::GenreSeparators,
+        Self::SplitExceptions,
+        Self::CoverCacheMaxMb,
+        Self::HistoryRetentionDays,
+    ];
+
+    /// Stored in the database: never rename.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::MinPasswordChars => "auth.min_password_chars",
+            Self::LoginAttemptsPerMinute => "auth.login_attempts_per_minute",
+            Self::AdminSessionIdleMinutes => "auth.admin_session_idle_minutes",
+            Self::AdminSessionMaxHours => "auth.admin_session_max_hours",
+            Self::DeviceTokenIdleDays => "auth.device_token_idle_days",
+            Self::PresenceGraceSecs => "connect.presence_grace_secs",
+            Self::ScanIntervalMinutes => "scan.interval_minutes",
+            Self::ArtistSeparators => "tags.artist_separators",
+            Self::RoleSeparators => "tags.role_separators",
+            Self::GenreSeparators => "tags.genre_separators",
+            Self::SplitExceptions => "tags.split_exceptions",
+            Self::CoverCacheMaxMb => "storage.cover_cache_max_mb",
+            Self::HistoryRetentionDays => "history.retention_days",
+        }
+    }
+
+    #[must_use]
+    pub fn parse(key: &str) -> Option<Self> {
+        Self::ALL
+            .into_iter()
+            .find(|candidate| candidate.as_str() == key)
+    }
+
+    #[must_use]
+    pub fn group(self) -> &'static str {
+        self.as_str().split('.').next().unwrap_or_default()
+    }
+
+    #[must_use]
+    pub fn read(self, settings: &Settings) -> Value {
+        let auth = &settings.auth;
+        let tags = &settings.tags;
+        match self {
+            Self::MinPasswordChars => auth.min_password_chars.get().into(),
+            Self::LoginAttemptsPerMinute => auth.login_attempts_per_minute.get().into(),
+            Self::AdminSessionIdleMinutes => auth.admin_session_idle_minutes.get().into(),
+            Self::AdminSessionMaxHours => auth.admin_session_max_hours.get().into(),
+            Self::DeviceTokenIdleDays => auth.device_token_idle_days.into(),
+            Self::PresenceGraceSecs => settings.connect.presence_grace_secs.into(),
+            Self::ScanIntervalMinutes => settings.scan.interval_minutes.into(),
+            Self::ArtistSeparators => tags.artist_separators.clone().into(),
+            Self::RoleSeparators => tags.role_separators.clone().into(),
+            Self::GenreSeparators => tags.genre_separators.clone().into(),
+            Self::SplitExceptions => tags.split_exceptions.clone().into(),
+            Self::CoverCacheMaxMb => settings.storage.cover_cache_max_mb.into(),
+            Self::HistoryRetentionDays => settings.history.retention_days.into(),
+        }
+    }
+
+    pub fn write(self, settings: &mut Settings, value: Value) -> Result<(), String> {
+        let auth = &mut settings.auth;
+        let tags = &mut settings.tags;
+        match self {
+            Self::MinPasswordChars => auth.min_password_chars = parse(value)?,
+            Self::LoginAttemptsPerMinute => auth.login_attempts_per_minute = parse(value)?,
+            Self::AdminSessionIdleMinutes => auth.admin_session_idle_minutes = parse(value)?,
+            Self::AdminSessionMaxHours => auth.admin_session_max_hours = parse(value)?,
+            Self::DeviceTokenIdleDays => auth.device_token_idle_days = parse(value)?,
+            Self::PresenceGraceSecs => settings.connect.presence_grace_secs = parse(value)?,
+            Self::ScanIntervalMinutes => settings.scan.interval_minutes = parse(value)?,
+            Self::ArtistSeparators => tags.artist_separators = parse_strings(value)?,
+            Self::RoleSeparators => tags.role_separators = parse_strings(value)?,
+            Self::GenreSeparators => tags.genre_separators = parse_strings(value)?,
+            Self::SplitExceptions => tags.split_exceptions = parse_strings(value)?,
+            Self::CoverCacheMaxMb => settings.storage.cover_cache_max_mb = parse(value)?,
+            Self::HistoryRetentionDays => settings.history.retention_days = parse(value)?,
+        }
+        Ok(())
+    }
+}
+
+fn parse<T: DeserializeOwned>(value: Value) -> Result<T, String> {
+    serde_json::from_value(value).map_err(|err| err.to_string())
+}
+
+/// Surrounding spaces never matter to matching, so entries are stored trimmed.
+fn parse_strings(value: Value) -> Result<Vec<String>, String> {
+    let values: Vec<String> = parse(value)?;
+    let mut entries: Vec<String> = Vec::new();
+    for value in values {
+        let entry = value.trim();
+        if entry.is_empty() {
+            return Err("entries must not be empty".to_owned());
+        }
+        if !entries.iter().any(|seen| seen == entry) {
+            entries.push(entry.to_owned());
+        }
+    }
+    Ok(entries)
+}
+
+#[derive(Debug, Error)]
+pub enum SettingsError {
+    #[error("invalid {}: {reason}", key.as_str())]
+    Invalid { key: SettingKey, reason: String },
+
+    #[error("database error: {0}")]
+    Database(#[from] sqlx::Error),
+
+    #[error(transparent)]
+    Clock(#[from] ClockMovedBack),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AuditEntry {
+    pub key: String,
+    pub old_value: Option<String>,
+    pub new_value: Option<String>,
+    pub username: Option<String>,
+    pub at: i64,
+}
+
+/// `None` restores the default.
+pub type SettingChange = (SettingKey, Option<Value>);
+
+#[derive(Clone)]
+pub struct SettingsService(Arc<Inner>);
+
+struct Inner {
+    db: Database,
+    metrics: Metrics,
+    current: watch::Sender<Arc<Settings>>,
+    /// Keeps publication order equal to commit order.
+    writes: Mutex<()>,
+}
+
+impl std::fmt::Debug for SettingsService {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SettingsService").finish_non_exhaustive()
+    }
+}
+
+impl SettingsService {
+    #[must_use]
+    pub fn new(db: Database, metrics: Metrics, settings: Settings) -> Self {
+        Self(Arc::new(Inner {
+            db,
+            metrics,
+            current: watch::Sender::new(Arc::new(settings)),
+            writes: Mutex::new(()),
+        }))
+    }
+
+    /// Bad rows are skipped, so one cannot stop the server.
+    #[tracing::instrument(skip_all, err(level = "info"))]
+    pub async fn load(db: &Database) -> Result<Settings, sqlx::Error> {
+        let rows = sqlx::query!("SELECT key, value FROM settings")
+            .with_operation("SELECT", "settings")
+            .fetch_all(db.pool())
+            .await?;
+        let mut settings = Settings::default();
+        for row in rows {
+            let Some(key) = SettingKey::parse(&row.key) else {
+                tracing::warn!(key = row.key, "ignoring unknown setting");
+                continue;
+            };
+            let applied = serde_json::from_str(&row.value)
+                .map_err(|err| err.to_string())
+                .and_then(|value| key.write(&mut settings, value));
+            if let Err(reason) = applied {
+                tracing::warn!(key = key.as_str(), reason, "ignoring invalid setting");
+            }
+        }
+        Ok(settings)
+    }
+
+    #[must_use]
+    pub fn current(&self) -> Arc<Settings> {
+        Arc::clone(&self.0.current.borrow())
+    }
+
+    #[must_use]
+    pub fn subscribe(&self) -> watch::Receiver<Arc<Settings>> {
+        self.0.current.subscribe()
+    }
+
+    /// Newest first, with the total count.
+    #[tracing::instrument(skip(self), err(level = "info"))]
+    pub async fn history(
+        &self,
+        offset: i64,
+        limit: i64,
+    ) -> Result<(Vec<AuditEntry>, i64), sqlx::Error> {
+        let pool = self.0.db.pool();
+        let total = sqlx::query_scalar!(r#"SELECT COUNT(*) AS "n!: i64" FROM settings_audit"#)
+            .with_operation("SELECT", "settings_audit")
+            .fetch_one(pool)
+            .await?;
+        let entries = sqlx::query_as!(
+            AuditEntry,
+            r#"SELECT a.key, a.old_value, a.new_value, u.username AS "username?",
+                      a.at
+               FROM settings_audit a
+               LEFT JOIN users u ON u.id = a.user_id
+               ORDER BY a.at DESC, a.id DESC
+               LIMIT ? OFFSET ?"#,
+            limit,
+            offset,
+        )
+        .with_operation("SELECT", "settings_audit")
+        .fetch_all(pool)
+        .await?;
+        Ok((entries, total))
+    }
+
+    #[cfg(test)]
+    pub fn replace(&self, settings: Settings) {
+        self.0.current.send_replace(Arc::new(settings));
+    }
+
+    #[tracing::instrument(
+        name = "settings.update",
+        skip(self, changes),
+        fields(keys = ?changes.iter().map(|(key, _)| key.as_str()).collect::<Vec<_>>()),
+        err(level = "info")
+    )]
+    pub async fn update(
+        &self,
+        user_id: i64,
+        changes: &[SettingChange],
+    ) -> Result<Arc<Settings>, SettingsError> {
+        let _write = self.0.writes.lock().await;
+        let defaults = Settings::default();
+        let mut next = Settings::clone(&self.current());
+        for (key, value) in changes {
+            let value = value.clone().unwrap_or_else(|| key.read(&defaults));
+            key.write(&mut next, value)
+                .map_err(|reason| SettingsError::Invalid { key: *key, reason })?;
+        }
+
+        let now = now_ms();
+        let mut tx = self.0.db.pool().begin().await?;
+        let mut groups = std::collections::BTreeSet::new();
+        for (key, _) in changes {
+            let name = key.as_str();
+            // Stored as applied, and absent when that is the default, so nothing pins a default.
+            let applied = key.read(&next);
+            let new = (applied != key.read(&defaults)).then(|| applied.to_string());
+            let old = sqlx::query_scalar!("SELECT value FROM settings WHERE key = ?", name)
+                .with_operation("SELECT", "settings")
+                .fetch_optional(&mut tx)
+                .await?;
+            if old == new {
+                continue;
+            }
+            match &new {
+                Some(new) => {
+                    sqlx::query!(
+                        "INSERT INTO settings (key, value, updated_at, updated_by)
+                         VALUES (?1, ?2, ?3, ?4)
+                         ON CONFLICT (key) DO UPDATE
+                         SET value = ?2, updated_at = ?3, updated_by = ?4",
+                        name,
+                        new,
+                        now,
+                        user_id,
+                    )
+                    .with_operation("INSERT", "settings")
+                    .execute(&mut tx)
+                    .await?;
+                }
+                None => {
+                    sqlx::query!("DELETE FROM settings WHERE key = ?", name)
+                        .with_operation("DELETE", "settings")
+                        .execute(&mut tx)
+                        .await?;
+                }
+            }
+            let id = self.0.db.new_id()?;
+            sqlx::query!(
+                "INSERT INTO settings_audit (id, key, old_value, new_value, user_id, at)
+                 VALUES (?, ?, ?, ?, ?, ?)",
+                id,
+                name,
+                old,
+                new,
+                user_id,
+                now,
+            )
+            .with_operation("INSERT", "settings_audit")
+            .execute(&mut tx)
+            .await?;
+            groups.insert(key.group());
+        }
+        tx.commit().await?;
+        if groups.is_empty() {
+            return Ok(self.current());
+        }
+
+        for group in groups {
+            self.0.metrics.settings_update(group);
+        }
+        let next = Arc::new(next);
+        self.0.current.send_replace(Arc::clone(&next));
+        tracing::info!(%user_id, "settings updated");
+        Ok(next)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    async fn service() -> (SettingsService, i64) {
+        let db = Database::open_in_memory().await.unwrap();
+        let admin = db.new_id().unwrap();
+        sqlx::query(
+            "INSERT INTO users (id, username, password_hash, is_admin, created_at, updated_at)
+             VALUES (?, 'root', 'hash', 1, 0, 0)",
+        )
+        .bind(admin)
+        .execute(db.pool())
+        .await
+        .unwrap();
+        let settings = SettingsService::load(&db).await.unwrap();
+        (SettingsService::new(db, Metrics::new(), settings), admin)
+    }
+
+    async fn rows(service: &SettingsService, table: &str) -> Vec<(String, Option<String>)> {
+        let query = match table {
+            "settings" => "SELECT key, value FROM settings ORDER BY key",
+            _ => "SELECT key, new_value FROM settings_audit ORDER BY id",
+        };
+        sqlx::query_as(query)
+            .fetch_all(service.0.db.pool())
+            .await
+            .unwrap()
+    }
+
+    #[test]
+    fn every_key_round_trips_and_changes_its_own_field() {
+        for key in SettingKey::ALL {
+            assert_eq!(SettingKey::parse(key.as_str()), Some(key));
+            let defaults = Settings::default();
+            let mut changed = defaults.clone();
+            let value = match key.read(&defaults) {
+                Value::Number(n) => json!(n.as_u64().unwrap() + 1),
+                _ => json!(["+"]),
+            };
+            key.write(&mut changed, value.clone()).unwrap();
+            assert_ne!(changed, defaults, "{key:?}");
+            assert_eq!(key.read(&changed), value, "{key:?}");
+        }
+    }
+
+    #[test]
+    fn writes_are_validated() {
+        let mut settings = Settings::default();
+        for (key, value) in [
+            (SettingKey::MinPasswordChars, json!(0)),
+            (SettingKey::LoginAttemptsPerMinute, json!(-1)),
+            (SettingKey::ScanIntervalMinutes, json!("60")),
+            (SettingKey::GenreSeparators, json!([""])),
+            (SettingKey::SplitExceptions, json!("AC/DC")),
+        ] {
+            assert!(key.write(&mut settings, value).is_err(), "{key:?}");
+        }
+        assert_eq!(settings, Settings::default());
+    }
+
+    #[test]
+    fn list_entries_are_trimmed_and_deduplicated() {
+        let mut settings = Settings::default();
+        SettingKey::ArtistSeparators
+            .write(&mut settings, json!([" feat. ", "feat.", ";"]))
+            .unwrap();
+        assert_eq!(settings.tags.artist_separators, ["feat.", ";"]);
+        assert!(
+            SettingKey::GenreSeparators
+                .write(&mut settings, json!(["  "]))
+                .is_err()
+        );
+    }
+
+    #[tokio::test]
+    async fn loading_applies_valid_rows_and_skips_bad_ones() {
+        let db = Database::open_in_memory().await.unwrap();
+        for (key, value) in [
+            ("scan.interval_minutes", "15"),
+            ("auth.min_password_chars", "0"),
+            ("tags.genre_separators", "not json"),
+            ("removed.setting", "1"),
+        ] {
+            sqlx::query("INSERT INTO settings (key, value, updated_at) VALUES (?, ?, 0)")
+                .bind(key)
+                .bind(value)
+                .execute(db.pool())
+                .await
+                .unwrap();
+        }
+        let settings = SettingsService::load(&db).await.unwrap();
+        assert_eq!(settings.scan.interval_minutes, 15);
+        assert_eq!(settings.auth, AuthSettings::default());
+        assert_eq!(settings.tags, TagRules::default());
+    }
+
+    #[tokio::test]
+    async fn updates_store_audit_and_publish() {
+        let (service, admin) = service().await;
+        let mut updates = service.subscribe();
+
+        let next = service
+            .update(
+                admin,
+                &[
+                    (SettingKey::ScanIntervalMinutes, Some(json!(15))),
+                    (SettingKey::PresenceGraceSecs, Some(json!(30))),
+                ],
+            )
+            .await
+            .unwrap();
+        assert_eq!(next.scan.interval_minutes, 15);
+        assert!(updates.has_changed().unwrap());
+        assert_eq!(updates.borrow_and_update().scan.interval_minutes, 15);
+        assert_eq!(
+            rows(&service, "settings").await,
+            [("scan.interval_minutes".to_owned(), Some("15".to_owned()))],
+            "a default value is not stored"
+        );
+
+        service
+            .update(admin, &[(SettingKey::ScanIntervalMinutes, Some(json!(15)))])
+            .await
+            .unwrap();
+        assert_eq!(
+            rows(&service, "settings_audit").await.len(),
+            1,
+            "no-op is not audited"
+        );
+        assert!(!updates.has_changed().unwrap(), "no-op is not published");
+
+        let restored = service
+            .update(admin, &[(SettingKey::ScanIntervalMinutes, None)])
+            .await
+            .unwrap();
+        assert_eq!(restored.scan, ScanSettings::default());
+        assert_eq!(
+            rows(&service, "settings_audit").await.last(),
+            Some(&("scan.interval_minutes".to_owned(), None))
+        );
+        let reloaded = SettingsService::load(&service.0.db).await.unwrap();
+        assert_eq!(reloaded, *service.current());
+    }
+
+    #[tokio::test]
+    async fn lists_are_stored_as_applied_and_defaults_are_not_pinned() {
+        let (service, admin) = service().await;
+        service
+            .update(
+                admin,
+                &[(
+                    SettingKey::GenreSeparators,
+                    Some(json!([" ; ", ";", " , "])),
+                )],
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            rows(&service, "settings").await,
+            [(
+                "tags.genre_separators".to_owned(),
+                Some(r#"[";",","]"#.to_owned())
+            )]
+        );
+        assert_eq!(
+            rows(&service, "settings_audit").await,
+            [(
+                "tags.genre_separators".to_owned(),
+                Some(r#"[";",","]"#.to_owned())
+            )],
+            "the audit shows what took effect"
+        );
+
+        let spaced_defaults: Vec<String> = Settings::default()
+            .tags
+            .genre_separators
+            .iter()
+            .map(|entry| format!(" {entry} "))
+            .collect();
+        service
+            .update(
+                admin,
+                &[(SettingKey::GenreSeparators, Some(json!(spaced_defaults)))],
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            rows(&service, "settings").await.len(),
+            0,
+            "back to the default"
+        );
+    }
+
+    #[tokio::test]
+    async fn an_invalid_change_stores_nothing() {
+        let (service, admin) = service().await;
+        let err = service
+            .update(
+                admin,
+                &[
+                    (SettingKey::ScanIntervalMinutes, Some(json!(15))),
+                    (SettingKey::MinPasswordChars, Some(json!(0))),
+                ],
+            )
+            .await
+            .unwrap_err();
+        assert!(matches!(
+            err,
+            SettingsError::Invalid {
+                key: SettingKey::MinPasswordChars,
+                ..
+            }
+        ));
+        assert_eq!(rows(&service, "settings").await.len(), 0);
+        assert_eq!(*service.current(), Settings::default());
+    }
+
+    #[test]
+    fn defaults_match_the_documented_policy() {
+        let settings = Settings::default();
+        assert_eq!(settings.auth.login_attempts_per_minute.get(), 5);
+        assert_eq!(settings.auth.min_password_chars.get(), 8);
+        assert_eq!(
+            settings.auth.admin_session_limits(),
+            AdminSessionLimits {
+                idle: Duration::from_mins(30),
+                max: Duration::from_hours(12),
+            }
+        );
+        assert_eq!(settings.connect.presence_grace(), Duration::from_secs(30));
+        assert_eq!(settings.scan.interval(), Some(Duration::from_mins(60)));
+        assert_eq!(settings.tags.split_exceptions, Vec::<String>::new());
+    }
+
+    #[test]
+    fn zero_scan_interval_turns_scheduling_off() {
+        let scan = ScanSettings {
+            interval_minutes: 0,
+        };
+        assert_eq!(scan.interval(), None);
+    }
+}

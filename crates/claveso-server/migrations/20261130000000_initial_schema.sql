@@ -38,7 +38,6 @@ CREATE TABLE libraries (
     updated_at INTEGER NOT NULL
 ) STRICT;
 
--- Admins need explicit grants too.
 CREATE TABLE library_permissions (
     user_id    INTEGER NOT NULL REFERENCES users (id) ON DELETE CASCADE,
     library_id INTEGER NOT NULL REFERENCES libraries (id) ON DELETE CASCADE,
@@ -72,7 +71,8 @@ CREATE TABLE library_artists (
 
 CREATE TABLE scan_state (
     library_id       INTEGER PRIMARY KEY REFERENCES libraries (id) ON DELETE CASCADE,
-    tags_fingerprint TEXT    NOT NULL
+    tags_fingerprint TEXT,
+    last_scan        TEXT
 ) STRICT;
 
 CREATE INDEX library_artists_artist_id_idx ON library_artists (artist_id);
@@ -177,7 +177,6 @@ CREATE TABLE track_genres (
 
 CREATE INDEX track_genres_genre_id_idx ON track_genres (genre_id);
 
--- rowid is the entity id.
 CREATE VIRTUAL TABLE artists_fts USING fts5 (
     name,
     tokenize = 'unicode61 remove_diacritics 2', prefix = '2 3'
@@ -206,8 +205,24 @@ CREATE TABLE playback_events (
     UNIQUE (user_id, client_id)
 ) STRICT;
 
-CREATE INDEX playback_events_user_started_idx ON playback_events (user_id, started_at);
-
 CREATE INDEX playback_events_user_id_started_at_idx ON playback_events (user_id, started_at);
 CREATE INDEX playback_events_track_id_idx ON playback_events (track_id);
 CREATE INDEX playback_events_device_id_idx ON playback_events (device_id);
+
+CREATE TABLE settings (
+    key        TEXT    PRIMARY KEY,
+    value      TEXT    NOT NULL,
+    updated_at INTEGER NOT NULL,
+    updated_by INTEGER REFERENCES users (id) ON DELETE SET NULL
+) STRICT;
+
+CREATE TABLE settings_audit (
+    id        INTEGER PRIMARY KEY,
+    key       TEXT    NOT NULL,
+    old_value TEXT,
+    new_value TEXT,
+    user_id   INTEGER REFERENCES users (id) ON DELETE SET NULL,
+    at        INTEGER NOT NULL
+) STRICT;
+
+CREATE INDEX settings_audit_at_idx ON settings_audit (at);
