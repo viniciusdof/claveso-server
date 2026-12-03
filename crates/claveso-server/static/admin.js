@@ -22,7 +22,6 @@ document.addEventListener("alpine:init", () => {
         accept() {
             const form = this.form;
             document.getElementById("confirm").close();
-            // `submit()` skips the submit event, so this does not ask again.
             form?.submit();
         },
     });
@@ -35,7 +34,6 @@ document.addEventListener("alpine:init", () => {
         initial: {},
         initialRules: "",
         dirtyTabs: {},
-        // A plain field, so the save bar reacts to the first change.
         dirty: false,
         rescans: false,
         init() {
@@ -67,7 +65,6 @@ document.addEventListener("alpine:init", () => {
             this.$nextTick(() => {
                 for (const section of this.sections()) {
                     const tab = section.dataset.tab;
-                    // A rejected save rerenders what was typed, which is unsaved from the start.
                     this.dirtyTabs[tab] = unsaved.includes(tab) ||
                         this.snapshot(section) !== this.initial[tab];
                 }
@@ -117,7 +114,6 @@ document.addEventListener("alpine:init", () => {
         discard() {
             leaving = true;
             if (active) {
-                // Avoid `reload()`, which would resubmit the rejected POST.
                 const form = document.createElement("form");
                 form.action = `${location.pathname}#${this.current}`;
                 document.body.append(form);

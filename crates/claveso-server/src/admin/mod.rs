@@ -24,10 +24,11 @@ use crate::state::AppState;
 
 const SESSION_COOKIE: &str = "claveso_admin";
 /// Versioned paths, so browsers may cache them forever.
-pub(crate) const HTMX_PATH: &str = "/admin/static/htmx-2.0.11.min.js";
-pub(crate) const ALPINE_PATH: &str = "/admin/static/alpine-3.17.6.min.js";
+pub(crate) const HTMX_PATH: &str = "/admin/static/vendor/htmx-2.0.11.min.js";
+pub(crate) const ALPINE_PATH: &str = "/admin/static/vendor/alpine-3.17.6.min.js";
 /// Ours and unversioned, so they are revalidated instead.
 pub(crate) const ADMIN_JS_PATH: &str = "/admin/static/admin.js";
+pub(crate) const ADMIN_CSS_PATH: &str = "/admin/static/admin.css";
 const SPLIT_JS_PATH: &str = "/admin/static/split.js";
 
 pub fn router(state: AppState) -> Router {
@@ -67,11 +68,15 @@ pub fn router(state: AppState) -> Router {
         .route("/admin/settings/history", get(settings::history))
         .route(
             HTMX_PATH,
-            get(|| async { script(include_bytes!("../../static/htmx-2.0.11.min.js")) }),
+            get(|| async { script(include_bytes!("../../static/vendor/htmx-2.0.11.min.js")) }),
         )
         .route(
             ADMIN_JS_PATH,
             get(|| async { local_script(include_bytes!("../../static/admin.js")) }),
+        )
+        .route(
+            ADMIN_CSS_PATH,
+            get(|| async { stylesheet(include_bytes!("../../static/admin.css")) }),
         )
         .route(
             SPLIT_JS_PATH,
@@ -79,7 +84,7 @@ pub fn router(state: AppState) -> Router {
         )
         .route(
             ALPINE_PATH,
-            get(|| async { script(include_bytes!("../../static/alpine-3.17.6.min.js")) }),
+            get(|| async { script(include_bytes!("../../static/vendor/alpine-3.17.6.min.js")) }),
         )
         .layer(middleware::from_fn_with_state(
             state.clone(),
@@ -194,6 +199,16 @@ fn local_script(body: &'static [u8]) -> impl IntoResponse {
     (
         [
             (header::CONTENT_TYPE, "text/javascript; charset=utf-8"),
+            (header::CACHE_CONTROL, "no-cache"),
+        ],
+        body,
+    )
+}
+
+fn stylesheet(body: &'static [u8]) -> impl IntoResponse {
+    (
+        [
+            (header::CONTENT_TYPE, "text/css; charset=utf-8"),
             (header::CACHE_CONTROL, "no-cache"),
         ],
         body,
@@ -1013,7 +1028,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn scripts_are_served_with_long_caching() {
+    async fn static_assets_are_served_with_the_right_caching() {
         let (app, _) = app().await;
         for (path, start) in [(HTMX_PATH, "var htmx"), (ALPINE_PATH, "(()=>{")] {
             let (status, headers, body) = send(&app, get_with(path, None)).await;
@@ -1027,15 +1042,28 @@ mod tests {
             assert!(body.starts_with(start), "{path}");
         }
 
-        let (status, headers, body) = send(&app, get_with(SPLIT_JS_PATH, None)).await;
+        for (path, start) in [
+            (SPLIT_JS_PATH, "export function splitTag"),
+            (ADMIN_CSS_PATH, ":root {"),
+        ] {
+            let (status, headers, body) = send(&app, get_with(path, None)).await;
+            assert_eq!(status, StatusCode::OK);
+            assert_eq!(headers[header::CACHE_CONTROL], "no-cache");
+            assert!(body.contains(start), "{path}");
+        }
+
+        let (status, headers, _) = send(&app, get_with(ADMIN_CSS_PATH, None)).await;
         assert_eq!(status, StatusCode::OK);
-        assert_eq!(headers[header::CACHE_CONTROL], "no-cache");
-        assert!(body.contains("export function splitTag"));
+        assert_eq!(headers[header::CONTENT_TYPE], "text/css; charset=utf-8");
 
         let (_, _, page) = send(&app, get_with("/admin/setup", None)).await;
         for path in [HTMX_PATH, ADMIN_JS_PATH, ALPINE_PATH] {
             assert!(page.contains(&format!("src=\"{path}\"")), "{page}");
         }
+        assert!(
+            page.contains(&format!("href=\"{ADMIN_CSS_PATH}\"")),
+            "{page}"
+        );
     }
 
     #[tokio::test]
