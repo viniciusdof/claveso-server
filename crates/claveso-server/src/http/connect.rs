@@ -315,6 +315,40 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn only_the_active_player_reports_track_ends() {
+        let f = fixture(30).await;
+        let (mut phone, mut laptop, ..) = playing_on_phone(&f).await;
+
+        command(
+            &mut laptop,
+            3,
+            Some(2),
+            SessionCommand::TrackEnded { index: 0 },
+        )
+        .await;
+        assert_eq!(
+            rejection(&recv(&mut laptop).await),
+            (Some(3), "not_active_player")
+        );
+        command(
+            &mut phone,
+            4,
+            Some(2),
+            SessionCommand::TrackEnded { index: 0 },
+        )
+        .await;
+        let ServerMessage::Update { seq: 3, changes } = recv(&mut laptop).await else {
+            panic!("expected the queue to advance");
+        };
+        assert!(matches!(
+            changes[..],
+            [SessionChange::Playback {
+                playback: Playback::Playing { index: 1, .. }
+            }]
+        ));
+    }
+
+    #[tokio::test]
     async fn an_active_player_that_stays_away_pauses_the_session() {
         let f = fixture(0).await;
         let (mut phone, mut laptop, ..) = playing_on_phone(&f).await;

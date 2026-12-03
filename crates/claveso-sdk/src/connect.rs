@@ -103,18 +103,14 @@ impl Connect {
         self.state.clone()
     }
 
-    /// Sends a command and waits until the local state includes it; index commands carry the current revision.
+    /// Sends a command and waits until the local state includes it, with the current revision when it needs one.
     ///
     /// # Errors
     ///
     /// [`SdkError::Rejected`] if the server refused it, [`SdkError::Disconnected`] if the
     /// session is not connected.
     pub async fn send(&self, command: SessionCommand) -> Result<(), SdkError> {
-        let names_index = matches!(
-            command,
-            SessionCommand::SkipTo { .. } | SessionCommand::Remove { .. }
-        );
-        let expected_seq = names_index.then(|| self.state.borrow().session.seq);
+        let expected_seq = command.needs_seq().then(|| self.state.borrow().session.seq);
         let (reply, response) = oneshot::channel();
         let request = Request {
             command,

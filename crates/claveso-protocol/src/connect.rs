@@ -28,6 +28,13 @@ pub enum Playback {
         /// Position in the track.
         position_ms: u64,
     },
+    /// Queue entry `index` should play but its player is waiting for data at `position_ms`.
+    Buffering {
+        /// Index into the queue.
+        index: usize,
+        /// Position in the track.
+        position_ms: u64,
+    },
     /// Queue entry `index` was at `position_ms` at server time `anchored_at_ms` and keeps moving.
     Playing {
         /// Index into the queue.
@@ -45,7 +52,9 @@ impl Playback {
     pub fn index(&self) -> Option<usize> {
         match *self {
             Self::Stopped => None,
-            Self::Paused { index, .. } | Self::Playing { index, .. } => Some(index),
+            Self::Paused { index, .. }
+            | Self::Buffering { index, .. }
+            | Self::Playing { index, .. } => Some(index),
         }
     }
 
@@ -54,7 +63,9 @@ impl Playback {
     pub fn position_at(&self, now_ms: i64) -> Option<u64> {
         match *self {
             Self::Stopped => None,
-            Self::Paused { position_ms, .. } => Some(position_ms),
+            Self::Paused { position_ms, .. } | Self::Buffering { position_ms, .. } => {
+                Some(position_ms)
+            }
             Self::Playing {
                 position_ms,
                 anchored_at_ms,
@@ -65,6 +76,19 @@ impl Playback {
             }
         }
     }
+}
+
+/// What plays when a track ends.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Repeat {
+    /// The queue stops after its last entry.
+    #[default]
+    Off,
+    /// The queue starts over after its last entry.
+    All,
+    /// The current track plays again.
+    One,
 }
 
 /// A playback session; the server holds the authoritative copy.
@@ -80,6 +104,10 @@ pub struct SessionState {
     pub active_device: Option<Id>,
     /// Volume, 0 to 100.
     pub volume: u8,
+    /// Play order as queue indices while shuffled.
+    pub shuffle: Option<Vec<usize>>,
+    /// What plays when a track ends.
+    pub repeat: Repeat,
 }
 
 impl SessionState {
@@ -92,6 +120,8 @@ impl SessionState {
                 SessionChange::Playback { playback } => self.playback = playback,
                 SessionChange::Volume { volume } => self.volume = volume,
                 SessionChange::ActiveDevice { device_id } => self.active_device = device_id,
+                SessionChange::Shuffle { order } => self.shuffle = order,
+                SessionChange::Repeat { repeat } => self.repeat = repeat,
             }
         }
     }
@@ -105,6 +135,8 @@ impl Default for SessionState {
             playback: Playback::Stopped,
             active_device: None,
             volume: crate::limits::MAX_VOLUME,
+            shuffle: None,
+            repeat: Repeat::Off,
         }
     }
 }
@@ -129,9 +161,9 @@ pub enum SessionCommand {
         /// Target position.
         position_ms: u64,
     },
-    /// Goes to the next entry; stops after the last.
+    /// Goes to the next entry in play order; stops after the last unless repeating all.
     Next,
-    /// Restarts the track, or goes to the previous entry near its start.
+    /// Restarts the track, or goes to the previous entry in play order near its start.
     Previous,
     /// Plays entry `index`; needs the session revision it was based on.
     SkipTo {
@@ -158,6 +190,44 @@ pub enum SessionCommand {
         /// Device that should render the audio.
         device_id: Id,
     },
+    /// Shuffles the play order, keeping the current entry, or restores queue order.
+    SetShuffle {
+        /// Whether to shuffle.
+        enabled: bool,
+    },
+    /// Sets what plays when a track ends.
+    SetRepeat {
+        /// New mode.
+        repeat: Repeat,
+    },
+    /// Active player only: entry `index` played to its end; needs the session revision it was based on.
+    TrackEnded {
+        /// Index of the entry that ended.
+        index: usize,
+    },
+    /// Active player only: where entry `index` really is; needs the session revision it was based on.
+    PlayerReport {
+        /// Index of the entry being played.
+        index: usize,
+        /// Position the player is at.
+        position_ms: u64,
+        /// Whether the player is waiting for data.
+        buffering: bool,
+    },
+}
+
+impl SessionCommand {
+    /// Whether the command must carry the session revision it was based on.
+    #[must_use]
+    pub fn needs_seq(&self) -> bool {
+        matches!(
+            self,
+            Self::SkipTo { .. }
+                | Self::Remove { .. }
+                | Self::TrackEnded { .. }
+                | Self::PlayerReport { .. }
+        )
+    }
 }
 
 /// One part of a session that changed.
@@ -183,6 +253,16 @@ pub enum SessionChange {
     ActiveDevice {
         /// New active device.
         device_id: Option<Id>,
+    },
+    /// Shuffle was turned on or off, or the play order changed.
+    Shuffle {
+        /// New play order as queue indices; `None` when not shuffled.
+        order: Option<Vec<usize>>,
+    },
+    /// The repeat mode changed.
+    Repeat {
+        /// New mode.
+        repeat: Repeat,
     },
 }
 
@@ -293,6 +373,14 @@ mod tests {
         };
         assert_eq!(paused.position_at(99_999), Some(7));
         assert_eq!(Playback::Stopped.position_at(1), None);
+        let buffering = Playback::Buffering {
+            index: 1,
+            position_ms: 7,
+        };
+        assert_eq!(
+            (buffering.index(), buffering.position_at(99_999)),
+            (Some(1), Some(7))
+        );
     }
 
     #[test]
@@ -310,6 +398,14 @@ mod tests {
         assert_eq!(
             serde_json::to_string(&change).unwrap(),
             r#"{"type":"playback","playback":{"state":"paused","index":1,"position_ms":2}}"#
+        );
+        let command: SessionCommand =
+            serde_json::from_str(r#"{"type":"set_repeat","repeat":"one"}"#).unwrap();
+        assert_eq!(
+            command,
+            SessionCommand::SetRepeat {
+                repeat: Repeat::One
+            }
         );
     }
 }

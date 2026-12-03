@@ -1,8 +1,9 @@
 use claveso_protocol::limits::{MAX_QUEUE_LEN, MAX_VOLUME};
-use claveso_protocol::{Id, Playback, SessionChange, SessionCommand, SessionState};
+use claveso_protocol::{Id, Playback, Repeat, SessionChange, SessionCommand, SessionState};
 use thiserror::Error;
 
 const RESTART_THRESHOLD_MS: u64 = 3_000;
+const DRIFT_TOLERANCE_MS: u64 = 1_000;
 
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum CommandError {
@@ -14,6 +15,9 @@ pub enum CommandError {
 
     #[error("no device is playing this session")]
     NoActiveDevice,
+
+    #[error("only the device playing this session can report playback")]
+    NotActivePlayer,
 
     #[error("device is not connected")]
     UnknownDevice,
@@ -47,6 +51,7 @@ impl CommandError {
             Self::StaleSeq { .. } => "stale_seq",
             Self::SeqRequired => "seq_required",
             Self::NoActiveDevice => "no_active_device",
+            Self::NotActivePlayer => "not_active_player",
             Self::UnknownDevice => "unknown_device",
             Self::NothingToPlay => "nothing_to_play",
             Self::NothingPlaying => "nothing_playing",
@@ -73,6 +78,10 @@ pub fn command_name(command: &SessionCommand) -> &'static str {
         SessionCommand::Remove { .. } => "remove",
         SessionCommand::SetVolume { .. } => "set_volume",
         SessionCommand::TransferTo { .. } => "transfer_to",
+        SessionCommand::SetShuffle { .. } => "set_shuffle",
+        SessionCommand::SetRepeat { .. } => "set_repeat",
+        SessionCommand::TrackEnded { .. } => "track_ended",
+        SessionCommand::PlayerReport { .. } => "player_report",
     }
 }
 
@@ -80,6 +89,8 @@ pub fn command_name(command: &SessionCommand) -> &'static str {
 pub struct Context<'a> {
     pub now_ms: i64,
     pub players: &'a [Id],
+    pub sender: Id,
+    pub seed: u64,
 }
 
 pub fn apply(
@@ -88,13 +99,9 @@ pub fn apply(
     expected_seq: Option<u64>,
     ctx: Context<'_>,
 ) -> Result<(SessionState, Vec<SessionChange>), CommandError> {
-    let names_index = matches!(
-        command,
-        SessionCommand::SkipTo { .. } | SessionCommand::Remove { .. }
-    );
     match expected_seq {
         Some(seq) if seq != state.seq => return Err(CommandError::StaleSeq { current: state.seq }),
-        None if names_index => return Err(CommandError::SeqRequired),
+        None if command.needs_seq() => return Err(CommandError::SeqRequired),
         _ => {}
     }
     Ok(revise(state, execute(state, command, ctx)?))
@@ -109,12 +116,7 @@ pub fn device_left(
     let mut next = state.clone();
     if state.active_device == Some(device_id) {
         next.active_device = None;
-        if let Playback::Playing { index, .. } = state.playback {
-            next.playback = Playback::Paused {
-                index,
-                position_ms: position(state, now_ms),
-            };
-        }
+        next.playback = paused(state, now_ms);
     }
     revise(state, next)
 }
@@ -133,6 +135,7 @@ fn execute(
     ctx: Context<'_>,
 ) -> Result<SessionState, CommandError> {
     let now = ctx.now_ms;
+    let mut rng = Rng(ctx.seed);
     let mut next = state.clone();
     match command {
         SessionCommand::PlayQueue {
@@ -142,50 +145,35 @@ fn execute(
             check_len(tracks.len())?;
             check_index(start_index, tracks.len())?;
             require_player(state)?;
+            if state.shuffle.is_some() {
+                next.shuffle = Some(shuffled(tracks.len(), Some(start_index), &mut rng));
+            }
             next.queue = tracks;
             next.playback = playing(start_index, 0, now);
         }
-        SessionCommand::Resume => match state.playback {
-            Playback::Playing { .. } => {}
-            Playback::Paused { index, position_ms } => {
-                require_player(state)?;
-                next.playback = playing(index, position_ms, now);
-            }
-            Playback::Stopped if state.queue.is_empty() => return Err(CommandError::NothingToPlay),
-            Playback::Stopped => {
-                require_player(state)?;
-                next.playback = playing(0, 0, now);
-            }
-        },
-        SessionCommand::Pause => {
-            if let Playback::Playing { index, .. } = state.playback {
-                next.playback = Playback::Paused {
-                    index,
-                    position_ms: position(state, now),
-                };
-            }
-        }
+        SessionCommand::Resume => next.playback = resume(state, now)?,
+        SessionCommand::Pause => next.playback = paused(state, now),
         SessionCommand::Seek { position_ms } => {
             next.playback = match state.playback {
                 Playback::Stopped => return Err(CommandError::NothingPlaying),
                 Playback::Paused { index, .. } => Playback::Paused { index, position_ms },
-                Playback::Playing { index, .. } => playing(index, position_ms, now),
+                Playback::Playing { index, .. } | Playback::Buffering { index, .. } => {
+                    playing(index, position_ms, now)
+                }
             };
         }
         SessionCommand::Next => {
-            let index = current(state)? + 1;
-            next.playback = if index < state.queue.len() {
-                restart(state.playback, index, now)
-            } else {
-                Playback::Stopped
+            next.playback = match neighbor(state, current(state)?, true) {
+                Some(index) => restart(state.playback, index, now),
+                None => Playback::Stopped,
             };
         }
         SessionCommand::Previous => {
             let index = current(state)?;
-            let target = if index == 0 || position(state, now) > RESTART_THRESHOLD_MS {
+            let target = if position(state, now) > RESTART_THRESHOLD_MS {
                 index
             } else {
-                index - 1
+                neighbor(state, index, false).unwrap_or(index)
             };
             next.playback = restart(state.playback, target, now);
         }
@@ -196,19 +184,15 @@ fn execute(
         }
         SessionCommand::Enqueue { tracks } => {
             check_len(state.queue.len() + tracks.len())?;
+            if let Some(order) = &mut next.shuffle {
+                let added = state.queue.len()..state.queue.len() + tracks.len();
+                shuffle_in(order, state.playback.index(), added, &mut rng);
+            }
             next.queue.extend(tracks);
         }
         SessionCommand::Remove { index } => {
             check_index(index, state.queue.len())?;
-            next.queue.remove(index);
-            next.playback = match state.playback.index() {
-                Some(current) if index < current => with_index(state.playback, current - 1),
-                Some(current) if index == current && current < next.queue.len() => {
-                    restart(state.playback, current, now)
-                }
-                Some(current) if index == current => Playback::Stopped,
-                _ => state.playback,
-            };
+            next = remove(state, index, now);
         }
         SessionCommand::SetVolume { volume } => {
             if volume > MAX_VOLUME {
@@ -216,20 +200,211 @@ fn execute(
             }
             next.volume = volume;
         }
-        SessionCommand::TransferTo { device_id } => {
-            if !ctx.players.contains(&device_id) {
-                return Err(CommandError::UnknownDevice);
-            }
-            if state.active_device == Some(device_id) {
-                return Ok(next);
-            }
-            next.active_device = Some(device_id);
-            if let Playback::Playing { index, .. } = state.playback {
-                next.playback = playing(index, position(state, now), now);
-            }
+        SessionCommand::TransferTo { device_id } => next = transfer(state, device_id, ctx)?,
+        SessionCommand::SetShuffle { enabled } => {
+            next.shuffle = match (enabled, &state.shuffle) {
+                (true, None) => Some(shuffled(
+                    state.queue.len(),
+                    state.playback.index(),
+                    &mut rng,
+                )),
+                (true, order) => order.clone(),
+                (false, _) => None,
+            };
+        }
+        SessionCommand::SetRepeat { repeat } => next.repeat = repeat,
+        SessionCommand::TrackEnded { index } => {
+            require_sender(state, ctx)?;
+            next.playback = track_ended(state, index, now);
+        }
+        SessionCommand::PlayerReport {
+            index,
+            position_ms,
+            buffering,
+        } => {
+            require_sender(state, ctx)?;
+            next.playback = report(state.playback, index, position_ms, buffering, now);
         }
     }
     Ok(next)
+}
+
+fn paused(state: &SessionState, now: i64) -> Playback {
+    match state.playback {
+        Playback::Playing { index, .. } | Playback::Buffering { index, .. } => Playback::Paused {
+            index,
+            position_ms: position(state, now),
+        },
+        playback => playback,
+    }
+}
+
+fn resume(state: &SessionState, now: i64) -> Result<Playback, CommandError> {
+    match state.playback {
+        Playback::Playing { .. } | Playback::Buffering { .. } => Ok(state.playback),
+        Playback::Stopped if state.queue.is_empty() => Err(CommandError::NothingToPlay),
+        Playback::Paused { index, position_ms } => {
+            require_player(state)?;
+            Ok(playing(index, position_ms, now))
+        }
+        Playback::Stopped => {
+            require_player(state)?;
+            let first = state.shuffle.as_ref().and_then(|order| order.first());
+            Ok(playing(first.copied().unwrap_or(0), 0, now))
+        }
+    }
+}
+
+fn transfer(
+    state: &SessionState,
+    device_id: Id,
+    ctx: Context<'_>,
+) -> Result<SessionState, CommandError> {
+    if !ctx.players.contains(&device_id) {
+        return Err(CommandError::UnknownDevice);
+    }
+    let mut next = state.clone();
+    if state.active_device == Some(device_id) {
+        return Ok(next);
+    }
+    next.active_device = Some(device_id);
+    if let Playback::Playing { index, .. } | Playback::Buffering { index, .. } = state.playback {
+        next.playback = playing(index, position(state, ctx.now_ms), ctx.now_ms);
+    }
+    Ok(next)
+}
+
+fn remove(state: &SessionState, index: usize, now: i64) -> SessionState {
+    let shift = |i: usize| if i > index { i - 1 } else { i };
+    let mut next = state.clone();
+    next.queue.remove(index);
+    if let Some(order) = &mut next.shuffle {
+        order.retain(|&i| i != index);
+        for i in order.iter_mut() {
+            *i = shift(*i);
+        }
+    }
+    next.playback = match state.playback.index() {
+        Some(current) if index < current => with_index(state.playback, current - 1),
+        Some(current) if index == current => match neighbor(state, current, true) {
+            Some(following) if following != current => {
+                restart(state.playback, shift(following), now)
+            }
+            _ => Playback::Stopped,
+        },
+        _ => state.playback,
+    };
+    next
+}
+
+fn track_ended(state: &SessionState, index: usize, now: i64) -> Playback {
+    match state.playback {
+        Playback::Playing { index: current, .. } | Playback::Buffering { index: current, .. }
+            if current == index =>
+        {
+            let target = if state.repeat == Repeat::One {
+                Some(index)
+            } else {
+                neighbor(state, index, true)
+            };
+            target.map_or(Playback::Stopped, |i| playing(i, 0, now))
+        }
+        playback => playback,
+    }
+}
+
+fn shuffle_in(
+    order: &mut Vec<usize>,
+    current: Option<usize>,
+    added: std::ops::Range<usize>,
+    rng: &mut Rng,
+) {
+    let after = current
+        .and_then(|current| order.iter().position(|&i| i == current))
+        .map_or(0, |at| at + 1);
+    for entry in added {
+        let at = after + rng.below(order.len() - after + 1);
+        order.insert(at, entry);
+    }
+}
+
+fn report(
+    playback: Playback,
+    index: usize,
+    position_ms: u64,
+    buffering: bool,
+    now: i64,
+) -> Playback {
+    match playback {
+        Playback::Paused { index: current, .. } if current == index => {
+            Playback::Paused { index, position_ms }
+        }
+        Playback::Playing { index: current, .. } | Playback::Buffering { index: current, .. }
+            if current == index && buffering =>
+        {
+            Playback::Buffering { index, position_ms }
+        }
+        Playback::Playing { index: current, .. }
+            if current == index
+                && playback.position_at(now).is_some_and(|expected| {
+                    expected.abs_diff(position_ms) <= DRIFT_TOLERANCE_MS
+                }) =>
+        {
+            playback
+        }
+        Playback::Playing { index: current, .. } | Playback::Buffering { index: current, .. }
+            if current == index =>
+        {
+            playing(index, position_ms, now)
+        }
+        _ => playback,
+    }
+}
+
+fn neighbor(state: &SessionState, index: usize, forward: bool) -> Option<usize> {
+    let len = state.queue.len();
+    let at = match &state.shuffle {
+        Some(order) => order.iter().position(|&i| i == index)?,
+        None => index,
+    };
+    let wrap = state.repeat == Repeat::All;
+    let target = match (forward, at) {
+        (true, at) if at + 1 < len => at + 1,
+        (true, _) if wrap => 0,
+        (false, 0) if wrap => len.checked_sub(1)?,
+        (false, at) if at > 0 => at - 1,
+        _ => return None,
+    };
+    match &state.shuffle {
+        Some(order) => order.get(target).copied(),
+        None => Some(target),
+    }
+}
+
+fn shuffled(len: usize, first: Option<usize>, rng: &mut Rng) -> Vec<usize> {
+    let mut order: Vec<usize> = (0..len).filter(|&i| Some(i) != first).collect();
+    for i in (1..order.len()).rev() {
+        order.swap(i, rng.below(i + 1));
+    }
+    if let Some(first) = first.filter(|&first| first < len) {
+        order.insert(0, first);
+    }
+    order
+}
+
+/// `SplitMix64`, seeded by the shell so the core stays deterministic.
+struct Rng(u64);
+
+impl Rng {
+    fn below(&mut self, n: usize) -> usize {
+        self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        let mut z = self.0;
+        z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        z ^= z >> 31;
+        let n = u64::try_from(n).unwrap_or(u64::MAX).max(1);
+        usize::try_from(z % n).unwrap_or(0)
+    }
 }
 
 fn playing(index: usize, position_ms: u64, now: i64) -> Playback {
@@ -242,7 +417,7 @@ fn playing(index: usize, position_ms: u64, now: i64) -> Playback {
 
 fn restart(playback: Playback, index: usize, now: i64) -> Playback {
     match playback {
-        Playback::Playing { .. } => playing(index, 0, now),
+        Playback::Playing { .. } | Playback::Buffering { .. } => playing(index, 0, now),
         _ => Playback::Paused {
             index,
             position_ms: 0,
@@ -254,6 +429,7 @@ fn with_index(playback: Playback, index: usize) -> Playback {
     match playback {
         Playback::Stopped => Playback::Stopped,
         Playback::Paused { position_ms, .. } => Playback::Paused { index, position_ms },
+        Playback::Buffering { position_ms, .. } => Playback::Buffering { index, position_ms },
         Playback::Playing {
             position_ms,
             anchored_at_ms,
@@ -279,6 +455,14 @@ fn require_player(state: &SessionState) -> Result<(), CommandError> {
         .active_device
         .map(drop)
         .ok_or(CommandError::NoActiveDevice)
+}
+
+fn require_sender(state: &SessionState, ctx: Context<'_>) -> Result<(), CommandError> {
+    if state.active_device == Some(ctx.sender) {
+        Ok(())
+    } else {
+        Err(CommandError::NotActivePlayer)
+    }
 }
 
 fn check_index(index: usize, len: usize) -> Result<(), CommandError> {
@@ -317,6 +501,14 @@ fn changes(old: &SessionState, new: &SessionState) -> Vec<SessionChange> {
             device_id: new.active_device,
         });
     }
+    if old.shuffle != new.shuffle {
+        changes.push(SessionChange::Shuffle {
+            order: new.shuffle.clone(),
+        });
+    }
+    if old.repeat != new.repeat {
+        changes.push(SessionChange::Repeat { repeat: new.repeat });
+    }
     changes
 }
 
@@ -338,10 +530,22 @@ mod tests {
         expected_seq: Option<u64>,
         now_ms: i64,
     ) -> Result<(SessionState, Vec<SessionChange>), CommandError> {
+        apply_from(state, command, expected_seq, now_ms, phone())
+    }
+
+    fn apply_from(
+        state: &SessionState,
+        command: SessionCommand,
+        expected_seq: Option<u64>,
+        now_ms: i64,
+        sender: Id,
+    ) -> Result<(SessionState, Vec<SessionChange>), CommandError> {
         let players = [phone(), speaker()];
         let ctx = Context {
             now_ms,
             players: &players,
+            sender,
+            seed: 7,
         };
         apply(state, command, expected_seq, ctx)
     }
@@ -364,8 +568,259 @@ mod tests {
             queue: tracks(3),
             playback: playing(index, position_ms, 0),
             active_device: Some(phone()),
-            volume: 100,
+            ..SessionState::default()
         }
+    }
+
+    fn with(mut state: SessionState, shuffle: Option<Vec<usize>>, repeat: Repeat) -> SessionState {
+        state.shuffle = shuffle;
+        state.repeat = repeat;
+        state
+    }
+
+    fn ended(index: usize) -> SessionCommand {
+        SessionCommand::TrackEnded { index }
+    }
+
+    fn report(index: usize, position_ms: u64, buffering: bool) -> SessionCommand {
+        SessionCommand::PlayerReport {
+            index,
+            position_ms,
+            buffering,
+        }
+    }
+
+    #[test]
+    fn a_track_end_advances_once_and_only_from_the_active_player() {
+        let state = playing_at(0, 0);
+        let advanced = run(&state, ended(0), 9);
+        assert_eq!(advanced.playback, playing(1, 0, 9));
+        assert_eq!(
+            apply_at(&advanced, ended(0), Some(state.seq), 10),
+            Err(CommandError::StaleSeq {
+                current: advanced.seq
+            }),
+            "a late or repeated end is stale"
+        );
+        assert_eq!(
+            apply_at(&state, ended(0), None, 9),
+            Err(CommandError::SeqRequired)
+        );
+        assert_eq!(
+            apply_from(&state, ended(0), Some(state.seq), 9, speaker()),
+            Err(CommandError::NotActivePlayer)
+        );
+        let (same, changes) = apply_at(&advanced, ended(0), Some(advanced.seq), 10).unwrap();
+        assert_eq!(
+            (same, changes),
+            (advanced.clone(), vec![]),
+            "an end for an entry that is not current changes nothing"
+        );
+        let paused = run(&state, SessionCommand::Pause, 5);
+        assert_eq!(run(&paused, ended(0), 9).playback, paused.playback);
+        assert_eq!(
+            run(&playing_at(2, 0), ended(2), 9).playback,
+            Playback::Stopped
+        );
+    }
+
+    #[test]
+    fn repeat_modes_decide_what_follows_the_end() {
+        let one = with(playing_at(1, 0), None, Repeat::One);
+        assert_eq!(run(&one, ended(1), 9).playback, playing(1, 0, 9));
+        assert_eq!(
+            run(&one, SessionCommand::Next, 9).playback,
+            playing(2, 0, 9),
+            "skipping by hand still moves on"
+        );
+
+        let all = with(playing_at(2, 0), None, Repeat::All);
+        assert_eq!(run(&all, ended(2), 9).playback, playing(0, 0, 9));
+        assert_eq!(
+            run(&all, SessionCommand::Next, 9).playback,
+            playing(0, 0, 9)
+        );
+        let first = with(playing_at(0, 0), None, Repeat::All);
+        assert_eq!(
+            run(&first, SessionCommand::Previous, 0).playback,
+            playing(2, 0, 0)
+        );
+        assert_eq!(
+            run(&all, SessionCommand::Remove { index: 2 }, 9).playback,
+            playing(0, 0, 9)
+        );
+
+        let (state, changes) = apply_at(
+            &playing_at(0, 0),
+            SessionCommand::SetRepeat {
+                repeat: Repeat::All,
+            },
+            None,
+            0,
+        )
+        .unwrap();
+        assert_eq!(state.repeat, Repeat::All);
+        assert_eq!(
+            changes,
+            [SessionChange::Repeat {
+                repeat: Repeat::All
+            }]
+        );
+    }
+
+    #[test]
+    fn player_reports_freeze_and_correct_the_position() {
+        let state = playing_at(0, 0);
+        let stalled = run(&state, report(0, 4_000, true), 5_000);
+        assert_eq!(
+            stalled.playback,
+            Playback::Buffering {
+                index: 0,
+                position_ms: 4_000
+            }
+        );
+        assert_eq!(stalled.playback.position_at(60_000), Some(4_000));
+        let flowing = run(&stalled, report(0, 4_000, false), 9_000);
+        assert_eq!(flowing.playback, playing(0, 4_000, 9_000));
+
+        let (same, changes) =
+            apply_at(&flowing, report(0, 4_800, false), Some(flowing.seq), 10_000).unwrap();
+        assert_eq!(
+            (same.seq, changes),
+            (flowing.seq, vec![]),
+            "small drift is not news"
+        );
+        assert_eq!(
+            run(&flowing, report(0, 2_000, false), 10_000).playback,
+            playing(0, 2_000, 10_000)
+        );
+
+        assert_eq!(
+            run(&stalled, SessionCommand::Pause, 99_000).playback,
+            Playback::Paused {
+                index: 0,
+                position_ms: 4_000
+            }
+        );
+        let paused = run(&state, SessionCommand::Pause, 5_000);
+        assert_eq!(
+            run(&paused, report(0, 4_900, false), 6_000).playback,
+            Playback::Paused {
+                index: 0,
+                position_ms: 4_900
+            },
+            "a paused player can correct the position"
+        );
+        assert_eq!(
+            run(&state, report(1, 0, true), 1).playback,
+            state.playback,
+            "reports about another entry are ignored"
+        );
+        assert_eq!(
+            apply_from(&state, report(0, 0, true), Some(state.seq), 0, speaker()),
+            Err(CommandError::NotActivePlayer)
+        );
+    }
+
+    #[test]
+    fn reports_sent_before_a_change_cannot_undo_it() {
+        let state = playing_at(0, 0);
+        let late = report(0, 120_000, false);
+        let commands = [
+            SessionCommand::Seek {
+                position_ms: 10_000,
+            },
+            SessionCommand::SkipTo { index: 0 },
+            SessionCommand::Pause,
+            SessionCommand::PlayQueue {
+                tracks: tracks(2),
+                start_index: 0,
+            },
+        ];
+        for command in commands {
+            let changed = run(&state, command, 120_000);
+            assert_eq!(
+                apply_at(&changed, late.clone(), Some(state.seq), 120_050),
+                Err(CommandError::StaleSeq {
+                    current: changed.seq
+                })
+            );
+        }
+    }
+
+    #[test]
+    fn shuffle_keeps_the_current_entry_and_walks_a_permutation() {
+        let mut state = playing_at(2, 0);
+        state.queue = tracks(6);
+        let shuffled = run(&state, SessionCommand::SetShuffle { enabled: true }, 0);
+        let order = shuffled.shuffle.clone().unwrap();
+        assert_eq!(order[0], 2);
+        let mut sorted = order.clone();
+        sorted.sort_unstable();
+        assert_eq!(sorted, [0, 1, 2, 3, 4, 5]);
+        assert_eq!(shuffled.queue, state.queue, "the queue keeps its order");
+
+        let mut walked = vec![2];
+        let mut at = shuffled.clone();
+        for _ in 1..6 {
+            at = run(&at, SessionCommand::Next, 0);
+            walked.push(at.playback.index().unwrap());
+        }
+        assert_eq!(walked, order);
+        assert_eq!(
+            run(&at, SessionCommand::Next, 0).playback,
+            Playback::Stopped
+        );
+        assert_eq!(
+            run(&at, SessionCommand::Previous, 0).playback.index(),
+            Some(order[4])
+        );
+
+        let plain = run(&at, SessionCommand::SetShuffle { enabled: false }, 0);
+        assert_eq!(plain.shuffle, None);
+        assert_eq!(plain.playback, at.playback);
+    }
+
+    #[test]
+    fn shuffled_queues_stay_consistent_through_edits() {
+        let state = with(playing_at(1, 0), Some(vec![1, 2, 0]), Repeat::Off);
+        let grown = run(&state, SessionCommand::Enqueue { tracks: tracks(2) }, 0);
+        let order = grown.shuffle.clone().unwrap();
+        assert_eq!(order.len(), 5);
+        assert_eq!(order[0], 1, "new entries come after the current one");
+        assert!(order.contains(&3) && order.contains(&4));
+
+        let removed = run(&state, SessionCommand::Remove { index: 0 }, 0);
+        assert_eq!(removed.shuffle, Some(vec![0, 1]));
+        assert_eq!(removed.playback, playing(0, 0, 0));
+        let current_removed = run(&state, SessionCommand::Remove { index: 1 }, 4);
+        assert_eq!(current_removed.shuffle, Some(vec![1, 0]));
+        assert_eq!(
+            current_removed.playback,
+            playing(1, 0, 4),
+            "the next entry in play order takes over"
+        );
+
+        let replaced = run(
+            &state,
+            SessionCommand::PlayQueue {
+                tracks: tracks(4),
+                start_index: 3,
+            },
+            0,
+        );
+        assert_eq!(
+            replaced.shuffle.as_ref().map(|o| (o.len(), o[0])),
+            Some((4, 3))
+        );
+
+        let mut stopped = state.clone();
+        stopped.playback = Playback::Stopped;
+        assert_eq!(
+            run(&stopped, SessionCommand::Resume, 3).playback,
+            playing(1, 0, 3),
+            "a stopped shuffled queue starts at its first entry in play order"
+        );
     }
 
     #[test]

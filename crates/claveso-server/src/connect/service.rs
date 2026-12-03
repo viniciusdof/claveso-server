@@ -185,7 +185,7 @@ impl ConnectService {
     ) -> Utf8Bytes {
         let name = machine::command_name(&command);
         let result = match self.check_tracks(user_id, &command).await {
-            Ok(()) => session.apply(command, expected_seq),
+            Ok(()) => session.apply(device_id, command, expected_seq),
             Err(err) => Err(err),
         };
         let outcome = match &result {
@@ -279,14 +279,18 @@ impl Session {
 
     fn apply(
         &self,
+        sender: Id,
         command: SessionCommand,
         expected_seq: Option<u64>,
     ) -> Result<bool, CommandError> {
+        let seed = getrandom::u64().unwrap_or_else(|_| now_ms().cast_unsigned());
         let mut shared = lock(&self.shared);
         let players = shared.players();
         let ctx = Context {
             now_ms: now_ms(),
             players: &players,
+            sender,
+            seed,
         };
         let (state, changes) = machine::apply(&shared.state, command, expected_seq, ctx)?;
         if changes.is_empty() {

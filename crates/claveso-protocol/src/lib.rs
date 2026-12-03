@@ -21,7 +21,7 @@ pub use catalog::{
     Credit, ListQuery, Page, Role, SearchQuery, SearchResults, Track,
 };
 pub use connect::{
-    ClientMessage, ConnectDevice, Playback, ServerMessage, SessionChange, SessionCommand,
+    ClientMessage, ConnectDevice, Playback, Repeat, ServerMessage, SessionChange, SessionCommand,
     SessionState,
 };
 pub use error::{ApiError, ApiErrorResponse, FieldError};
