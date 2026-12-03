@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO albums_fts (rowid, title, artists)\n         SELECT al.id, al.title,\n                COALESCE((SELECT group_concat(ar.name, ' ') FROM album_artists aa\n                          JOIN artists ar ON ar.id = aa.artist_id\n                          WHERE aa.album_id = al.id), '')\n         FROM albums al WHERE al.id = ?",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": []
+  },
+  "hash": "ac847fe3a15e8139b0d66513ce35678b4928882c7d248c7f1014c3ce7675b56c"
+}

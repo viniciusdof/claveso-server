@@ -192,6 +192,14 @@ CREATE VIRTUAL TABLE tracks_fts USING fts5 (
     tokenize = 'unicode61 remove_diacritics 2', prefix = '2 3'
 );
 
+CREATE TRIGGER albums_fts_delete AFTER DELETE ON albums BEGIN
+    DELETE FROM albums_fts WHERE rowid = old.id;
+END;
+
+CREATE TRIGGER tracks_fts_delete AFTER DELETE ON tracks BEGIN
+    DELETE FROM tracks_fts WHERE rowid = old.id;
+END;
+
 CREATE TABLE playback_events (
     id          INTEGER PRIMARY KEY,
     client_id   BLOB    NOT NULL CHECK (length(client_id) = 16),

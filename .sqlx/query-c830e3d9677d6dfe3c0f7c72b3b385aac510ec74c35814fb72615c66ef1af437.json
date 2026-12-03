@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO artists_fts (rowid, name) VALUES (?, ?)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": []
+  },
+  "hash": "c830e3d9677d6dfe3c0f7c72b3b385aac510ec74c35814fb72615c66ef1af437"
+}

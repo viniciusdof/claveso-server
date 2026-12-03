@@ -16,33 +16,36 @@ pub fn match_expression(query: &str) -> Option<String> {
     (!terms.is_empty()).then(|| terms.join(" "))
 }
 
-// shortcut: full rebuild after every scan; make it incremental if huge libraries make scans slow.
-#[tracing::instrument(name = "search.rebuild", skip_all, err(level = "info"))]
-pub async fn rebuild(tx: &mut Tx) -> Result<(), sqlx::Error> {
-    sqlx::query!("DELETE FROM artists_fts")
-        .with_operation("DELETE", "artists_fts")
-        .execute(&mut *tx)
-        .await?;
-    sqlx::query!("INSERT INTO artists_fts (rowid, name) SELECT id, name FROM artists")
-        .with_operation("INSERT", "artists_fts")
-        .execute(&mut *tx)
-        .await?;
-    sqlx::query!("DELETE FROM albums_fts")
-        .with_operation("DELETE", "albums_fts")
-        .execute(&mut *tx)
-        .await?;
+pub async fn index_artist(tx: &mut Tx, id: i64, name: &str) -> Result<(), sqlx::Error> {
+    sqlx::query!(
+        "INSERT INTO artists_fts (rowid, name) VALUES (?, ?)",
+        id,
+        name
+    )
+    .with_operation("INSERT", "artists_fts")
+    .execute(&mut *tx)
+    .await?;
+    Ok(())
+}
+
+pub async fn index_album(tx: &mut Tx, id: i64) -> Result<(), sqlx::Error> {
     sqlx::query!(
         "INSERT INTO albums_fts (rowid, title, artists)
          SELECT al.id, al.title,
                 COALESCE((SELECT group_concat(ar.name, ' ') FROM album_artists aa
                           JOIN artists ar ON ar.id = aa.artist_id
                           WHERE aa.album_id = al.id), '')
-         FROM albums al"
+         FROM albums al WHERE al.id = ?",
+        id
     )
     .with_operation("INSERT", "albums_fts")
     .execute(&mut *tx)
     .await?;
-    sqlx::query!("DELETE FROM tracks_fts")
+    Ok(())
+}
+
+pub async fn index_track(tx: &mut Tx, id: i64) -> Result<(), sqlx::Error> {
+    sqlx::query!("DELETE FROM tracks_fts WHERE rowid = ?", id)
         .with_operation("DELETE", "tracks_fts")
         .execute(&mut *tx)
         .await?;
@@ -54,7 +57,9 @@ pub async fn rebuild(tx: &mut Tx) -> Result<(), sqlx::Error> {
                           WHERE ta.track_id = t.id AND ta.role IN ('artist', 'composer')), ''),
                 COALESCE(al.title, '')
          FROM tracks t
-         LEFT JOIN albums al ON al.id = t.album_id"
+         LEFT JOIN albums al ON al.id = t.album_id
+         WHERE t.id = ?",
+        id
     )
     .with_operation("INSERT", "tracks_fts")
     .execute(&mut *tx)

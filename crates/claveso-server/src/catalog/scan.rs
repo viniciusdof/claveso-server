@@ -257,12 +257,10 @@ async fn reconcile(
     sync_library_artists(&mut tx, library_id).await?;
     sync_album_covers(&mut tx, library_id, walked).await?;
     sync_unreadable_files(&mut tx, library_id, failures).await?;
-    search::rebuild(&mut tx).await?;
     tx.commit().await?;
     Ok(())
 }
 
-// shortcut: symlinks are skipped: inside the root they duplicate files, outside they escape it.
 fn walk(root: &Path, cancel: &CancellationToken) -> Result<Walk, ScanError> {
     if let Err(source) = std::fs::read_dir(root) {
         return Err(ScanError::Unreadable {
@@ -271,13 +269,22 @@ fn walk(root: &Path, cancel: &CancellationToken) -> Result<Walk, ScanError> {
         });
     }
     let mut walked = Walk::default();
+    let mut linked_dirs: Vec<PathBuf> = Vec::new();
+    let mut seen: HashMap<PathBuf, usize> = HashMap::new();
+    let link_root = root.to_path_buf();
     let entries = WalkBuilder::new(root)
         .standard_filters(false)
         .hidden(true)
+        .follow_links(true)
         .add_custom_ignore_filename(IGNORE_FILE)
-        .filter_entry(|entry| {
-            !(entry.file_type().is_some_and(|kind| kind.is_dir())
-                && entry.path().join(NO_MEDIA_FILE).exists())
+        .filter_entry(move |entry| {
+            let is_dir = entry.file_type().is_some_and(|kind| kind.is_dir());
+            if is_dir && entry.path_is_symlink() && link_target(&link_root, entry.path()).is_none()
+            {
+                tracing::debug!(path = %entry.path().display(), "skipping link outside the library");
+                return false;
+            }
+            !(is_dir && entry.path().join(NO_MEDIA_FILE).exists())
         })
         .build();
     for entry in entries {
@@ -288,8 +295,8 @@ fn walk(root: &Path, cancel: &CancellationToken) -> Result<Walk, ScanError> {
             Ok(entry) => entry,
             Err(err) => {
                 tracing::warn!(error = %err, "skipping unreadable folder");
-                if let Some(relative) =
-                    error_path(&err).and_then(|path| path.strip_prefix(root).ok())
+                if let Some(path) = error_path(&err).filter(|path| path.exists())
+                    && let Ok(relative) = path.strip_prefix(root)
                 {
                     walked.unreadable.push(relative.to_path_buf());
                 }
@@ -299,16 +306,35 @@ fn walk(root: &Path, cancel: &CancellationToken) -> Result<Walk, ScanError> {
         if let Some(err) = entry.error() {
             tracing::warn!(error = %err, path = %entry.path().display(), "invalid ignore file");
         }
+        let path = entry.path();
+        while linked_dirs.last().is_some_and(|dir| !path.starts_with(dir)) {
+            linked_dirs.pop();
+        }
+        if entry.file_type().is_some_and(|kind| kind.is_dir()) {
+            if entry.path_is_symlink() {
+                linked_dirs.push(path.to_path_buf());
+            }
+            continue;
+        }
         if !entry.file_type().is_some_and(|kind| kind.is_file()) {
             continue;
         }
-        let path = entry.path();
         let (Some(folder), Some(relative)) = (
             path.parent()
                 .and_then(|parent| parent.strip_prefix(root).ok()),
             path.strip_prefix(root).ok().and_then(Path::to_str),
         ) else {
             continue;
+        };
+        let linked = entry.path_is_symlink() || !linked_dirs.is_empty();
+        let real = if linked {
+            let Some(real) = link_target(root, path) else {
+                tracing::debug!(path = %path.display(), "skipping link outside the library");
+                continue;
+            };
+            real
+        } else {
+            path.to_path_buf()
         };
         if let Some(rank) = tags::cover_rank(path) {
             let best = walked
@@ -318,25 +344,59 @@ fn walk(root: &Path, cancel: &CancellationToken) -> Result<Walk, ScanError> {
             if rank < best.0 {
                 *best = (rank, relative.to_owned());
             }
-        } else if tags::is_audio(path) {
-            let Ok(meta) = entry.metadata() else {
-                continue;
-            };
-            walked.files.push(FoundFile {
-                relative_path: relative.to_owned(),
-                size: i64::try_from(meta.len()).unwrap_or(i64::MAX),
-                modified_ms: meta
-                    .modified()
-                    .ok()
-                    .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
-                    .map_or(0, |since| {
-                        i64::try_from(since.as_millis()).unwrap_or(i64::MAX)
-                    }),
-                absolute: path.to_path_buf(),
-            });
+        } else if tags::is_audio(path)
+            && let Ok(meta) = entry.metadata()
+        {
+            walked.add_file(&mut seen, real, found_file(relative, path, &meta));
         }
     }
     Ok(walked)
+}
+
+fn found_file(relative: &str, path: &Path, meta: &std::fs::Metadata) -> FoundFile {
+    FoundFile {
+        relative_path: relative.to_owned(),
+        size: i64::try_from(meta.len()).unwrap_or(i64::MAX),
+        modified_ms: meta
+            .modified()
+            .ok()
+            .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
+            .map_or(0, |since| {
+                i64::try_from(since.as_millis()).unwrap_or(i64::MAX)
+            }),
+        absolute: path.to_path_buf(),
+    }
+}
+
+impl Walk {
+    fn add_file(&mut self, seen: &mut HashMap<PathBuf, usize>, real: PathBuf, file: FoundFile) {
+        match seen.get(&real) {
+            Some(&index) if prefer(&file, &self.files[index], &real) => self.files[index] = file,
+            Some(_) => {}
+            None => {
+                seen.insert(real, self.files.len());
+                self.files.push(file);
+            }
+        }
+    }
+}
+
+fn link_target(root: &Path, path: &Path) -> Option<PathBuf> {
+    std::fs::canonicalize(path)
+        .ok()
+        .filter(|real| real.starts_with(root))
+}
+
+/// The same file reached twice keeps its real path, else the shortest alias, so ids stay stable.
+fn prefer(candidate: &FoundFile, current: &FoundFile, real: &Path) -> bool {
+    let rank = |file: &FoundFile| {
+        (
+            file.absolute != real,
+            file.relative_path.len(),
+            file.relative_path.clone(),
+        )
+    };
+    rank(candidate) < rank(current)
 }
 
 fn error_path(err: &ignore::Error) -> Option<&Path> {
@@ -452,6 +512,7 @@ async fn write_track(
     let replace = existing_id.is_some();
     link_artists(tx, cache, track_id, tags, replace).await?;
     link_genres(tx, cache, track_id, tags, replace).await?;
+    search::index_track(tx, track_id).await?;
     Ok(())
 }
 
@@ -662,6 +723,7 @@ async fn resolve_artist(
         .with_operation("INSERT", "artists")
         .execute(&mut *tx)
         .await?;
+        search::index_artist(tx, id, name).await?;
         id
     };
     cache.artists.insert(key, id);
@@ -765,6 +827,7 @@ async fn resolve_album(
             .execute(&mut *tx)
             .await?;
         }
+        search::index_album(tx, id).await?;
         id
     };
     cache.albums.insert(key, id);
@@ -1318,22 +1381,72 @@ mod tests {
 
     #[cfg(unix)]
     #[tokio::test]
-    async fn symlinks_are_skipped() {
+    async fn symlinks_inside_the_library_are_followed_once() {
+        use std::os::unix::fs::symlink;
+
         let dir = TempDir::new();
         let root = PathBuf::from(dir.child("music"));
         put(&root, "real/a.flac", "silence.flac", &[]);
+        put(&root, ".stash/c.flac", "silence.flac", &[]);
         put(
             Path::new(dir.path()),
             "elsewhere/b.flac",
             "silence.flac",
             &[],
         );
-        std::os::unix::fs::symlink(root.join("real"), root.join("alias")).unwrap();
-        std::os::unix::fs::symlink(dir.join("elsewhere/b.flac"), root.join("b.flac")).unwrap();
-        let (db, library) = library(&root).await;
+        symlink(root.join("real"), root.join("alias")).unwrap();
+        symlink(root.join(".stash/c.flac"), root.join("c.flac")).unwrap();
+        symlink(dir.join("elsewhere"), root.join("outside")).unwrap();
+        symlink(dir.join("elsewhere/b.flac"), root.join("b.flac")).unwrap();
+        symlink(root.join("nowhere.flac"), root.join("broken.flac")).unwrap();
+        symlink(&root, root.join("real/loop")).unwrap();
 
-        let report = scan(&db, &library).await;
-        assert_eq!((report.found, report.added), (1, 1), "{report:?}");
+        let walked = walk(&root, &CancellationToken::new()).unwrap();
+        let mut found: Vec<_> = walked
+            .files
+            .iter()
+            .map(|f| f.relative_path.as_str())
+            .collect();
+        found.sort_unstable();
+        assert_eq!(found, ["c.flac", "real/a.flac"]);
+        assert!(walked.unreadable.is_empty(), "{:?}", walked.unreadable);
+    }
+
+    #[tokio::test]
+    async fn search_index_follows_edits_and_deleted_libraries() {
+        let dir = TempDir::new();
+        let root = PathBuf::from(dir.child("music"));
+        put(&root, "a/01.flac", "silence.flac", ONE);
+        let (db, library) = library(&root).await;
+        let hits = |term: &'static str| {
+            let db = db.clone();
+            async move {
+                sqlx::query_scalar::<_, i64>(
+                    "SELECT COUNT(*) FROM tracks_fts WHERE tracks_fts MATCH ?",
+                )
+                .bind(term)
+                .fetch_one(db.pool())
+                .await
+                .unwrap()
+            }
+        };
+
+        scan(&db, &library).await;
+        assert_eq!((hits("one").await, hits("alice").await), (1, 1));
+        assert_eq!(count(&db, "SELECT COUNT(*) FROM albums_fts").await, 1);
+        assert_eq!(count(&db, "SELECT COUNT(*) FROM artists_fts").await, 1);
+
+        retag(&root.join("a/01.flac"), &[(ItemKey::TrackTitle, "Uno")]);
+        scan(&db, &library).await;
+        assert_eq!((hits("one").await, hits("uno").await), (0, 1));
+        assert_eq!(count(&db, "SELECT COUNT(*) FROM tracks_fts").await, 1);
+
+        LibraryService::new(db.clone())
+            .delete(library.id)
+            .await
+            .unwrap();
+        assert_eq!(count(&db, "SELECT COUNT(*) FROM tracks_fts").await, 0);
+        assert_eq!(count(&db, "SELECT COUNT(*) FROM albums_fts").await, 0);
     }
 
     fn found(path: &str, size: i64, modified_ms: i64) -> FoundFile {
