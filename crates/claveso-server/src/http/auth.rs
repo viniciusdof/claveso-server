@@ -9,7 +9,7 @@ use axum::extract::rejection::{JsonRejection, PathRejection};
 use axum::extract::{ConnectInfo, FromRequestParts, Path, State};
 use axum::http::request::Parts;
 use axum::http::{HeaderMap, StatusCode, header};
-use claveso_protocol::limits::MAX_DEVICE_NAME_CHARS;
+use claveso_protocol::limits::{MAX_DEVICE_NAME_CHARS, MAX_USERNAME_CHARS};
 use claveso_protocol::{
     ApiErrorResponse, ApiResponse, ChangePasswordRequest, CurrentUser, Device, Id, LoginRequest,
     LoginResponse, UpdateProfileRequest,
@@ -140,10 +140,10 @@ impl From<AuthError> for HttpError {
             AuthError::InvalidToken => {
                 Self::unauthorized("unauthorized", "Missing, invalid or revoked Bearer token")
             }
-            AuthError::EmptyUsername => Self::validation(vec![field_error(
+            AuthError::InvalidUsername => Self::validation(vec![field_error(
                 "username",
-                "required",
-                "Must not be empty",
+                "invalid",
+                &format!("Must be 1 to {MAX_USERNAME_CHARS} characters"),
             )]),
             AuthError::PasswordTooShort(_) => {
                 Self::validation(vec![field_error("password", "too_short", &err.to_string())])

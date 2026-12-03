@@ -28,7 +28,11 @@ const STALE_PART: Duration = Duration::from_hours(1);
 const FIRST_AUDIO: Duration = Duration::from_secs(30);
 /// After this long waiting for one encode, a second request starts its own.
 const FOLLOW_WAIT: Duration = Duration::from_secs(30);
+/// Paused live streams keep their slot, so waiting for one is bounded.
+const SLOT_WAIT: Duration = Duration::from_secs(15);
 const FFMPEG_PROBE: Duration = Duration::from_secs(5);
+/// ffmpeg closes its output before it finishes cleaning up.
+const EXIT_WAIT: Duration = Duration::from_secs(5);
 
 pub const PROFILES: [Profile; 2] = [Profile::Opus128, Profile::Aac256];
 
@@ -274,7 +278,11 @@ impl Transcoder {
             }
             let (notify, is_owner) = join(&self.inflight, &key);
             if is_owner {
-                owned = Some(notify);
+                owned = Some(Claim {
+                    inflight: Arc::clone(&self.inflight),
+                    key: key.clone(),
+                    notify,
+                });
                 break;
             }
             let notified = notify.notified();
@@ -292,18 +300,16 @@ impl Transcoder {
             }
         }
         if owned.is_some() && is_cached(&path).await {
-            if let Some(notify) = owned.take() {
-                leave(&self.inflight, &key, &notify);
-            }
             return Ok(self.cache_hit(profile, path));
         }
 
-        let permit = self.gate.acquire().await;
-        if let Some(notify) = &owned
-            && is_cached(&path).await
-        {
-            let notify = Arc::clone(notify);
-            leave(&self.inflight, &key, &notify);
+        let Ok(permit) = tokio::time::timeout(SLOT_WAIT, self.gate.acquire()).await else {
+            self.metrics.transcode(profile.id(), "busy");
+            return Err(StreamingError::Ffmpeg(std::io::Error::other(
+                "no transcode slot became free in time",
+            )));
+        };
+        if owned.is_some() && is_cached(&path).await {
             return Ok(self.cache_hit(profile, path));
         }
 
@@ -328,14 +334,12 @@ impl Transcoder {
         let mut child = match command.spawn() {
             Ok(child) => child,
             Err(err) => {
-                leave_owned(&self.inflight, &key, owned.as_ref());
                 self.metrics.transcode(profile.id(), "failed");
                 return Err(StreamingError::Ffmpeg(err));
             }
         };
         self.metrics.transcode(profile.id(), "started");
         let Some(stdout) = child.stdout.take() else {
-            leave_owned(&self.inflight, &key, owned.as_ref());
             return Err(StreamingError::Ffmpeg(std::io::Error::other(
                 "ffmpeg stdout is not piped",
             )));
@@ -352,8 +356,6 @@ impl Transcoder {
         let cancel = self.cancel.child_token();
         let task_cancel = cancel.clone();
         let span = tracing::Span::current();
-        let inflight = Arc::clone(&self.inflight);
-        let task_key = key.clone();
         let cache_dir = self.cache_dir.clone();
         self.tasks.spawn(
             async move {
@@ -369,8 +371,15 @@ impl Transcoder {
                     &mut started,
                 )
                 .await;
-                let _ = child.start_kill();
-                let status = child.wait().await;
+                if !completed {
+                    let _ = child.start_kill();
+                }
+                let status = if let Ok(status) = tokio::time::timeout(EXIT_WAIT, child.wait()).await {
+                    status
+                } else {
+                    let _ = child.start_kill();
+                    child.wait().await
+                };
                 let ok = completed && status.as_ref().is_ok_and(std::process::ExitStatus::success);
                 if let Some(started) = started.take() {
                     let _ = started.send(false);
@@ -383,7 +392,7 @@ impl Transcoder {
                 }
                 let stored = store(&partial, &path, ok, writer).await;
                 drop(permit);
-                leave_owned(&inflight, &task_key, owned.as_ref());
+                drop(owned);
                 if stored
                     && let Some(max_bytes) = max_bytes
                     && let Err(err) = trim_cache(&cache_dir, Some(max_bytes)).await
@@ -391,9 +400,11 @@ impl Transcoder {
                     tracing::warn!(error = %err, "cannot trim the transcode cache");
                 }
                 if completed && !ok {
-                    let _ = tx
-                        .send(Err(std::io::Error::other("ffmpeg stopped before the end")))
-                        .await;
+                    let broken = std::io::Error::other("ffmpeg stopped before the end");
+                    tokio::select! {
+                        () = task_cancel.cancelled() => {}
+                        _ = tx.send(Err(broken)) => {}
+                    }
                 }
                 drop(tx);
             }
@@ -461,11 +472,19 @@ fn leave(inflight: &Inflight, key: &str, notify: &Arc<Notify>) {
     notify.notify_waiters();
 }
 
-fn leave_owned(inflight: &Inflight, key: &str, notify: Option<&Arc<Notify>>) {
-    if let Some(notify) = notify {
-        leave(inflight, key, notify);
+/// Released on drop, so an abandoned request cannot block its key.
+struct Claim {
+    inflight: Arc<Inflight>,
+    key: String,
+    notify: Arc<Notify>,
+}
+
+impl Drop for Claim {
+    fn drop(&mut self) {
+        leave(&self.inflight, &self.key, &self.notify);
     }
 }
+
 fn cache_key(track_id: i64, version: &str, profile: Profile, start_ms: u64) -> String {
     format!("{track_id}-{version}-{}-{start_ms}", profile.id())
 }
@@ -544,11 +563,11 @@ async fn stream_stdout(
             tracing::warn!(error = %err, "cannot write the transcode cache");
             *writer = None;
         }
-        if tx
-            .send(Ok(Bytes::copy_from_slice(&buffer[..n])))
-            .await
-            .is_err()
-        {
+        let sent = tokio::select! {
+            () = cancel.cancelled() => return false,
+            sent = tx.send(Ok(Bytes::copy_from_slice(&buffer[..n]))) => sent,
+        };
+        if sent.is_err() {
             return false;
         }
         if let Some(started) = started.take() {
@@ -577,7 +596,11 @@ pub async fn trim_cache(dir: &Path, max_bytes: Option<u64>) -> std::io::Result<u
     let mut removed = 0;
     let mut finished = Vec::new();
     while let Some(entry) = entries.next_entry().await? {
-        let meta = entry.metadata().await?;
+        let meta = match entry.metadata().await {
+            Ok(meta) => meta,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(err) => return Err(err),
+        };
         if !meta.is_file() {
             continue;
         }
@@ -630,6 +653,24 @@ mod tests {
         assert_eq!(seek(0), "0.000");
         assert_eq!(seek(1), "0.001");
         assert_eq!(seek(142_500), "142.500");
+    }
+
+    #[test]
+    fn an_abandoned_claim_frees_its_key() {
+        let inflight = Arc::new(StdMutex::new(HashMap::new()));
+        let (notify, is_owner) = join(&inflight, "k");
+        assert!(is_owner);
+        let claim = Claim {
+            inflight: Arc::clone(&inflight),
+            key: "k".to_owned(),
+            notify,
+        };
+        assert!(!join(&inflight, "k").1, "a second request follows");
+        drop(claim);
+        assert!(
+            join(&inflight, "k").1,
+            "the next request owns the key again"
+        );
     }
 
     #[tokio::test]

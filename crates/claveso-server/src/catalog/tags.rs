@@ -32,13 +32,13 @@ const AUDIO_TYPES: [(&str, &str); 15] = [
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct TrackTags {
     pub title: String,
-    pub sort_title: Option<String>,
     pub artists: Vec<String>,
     pub artist_mbids: Vec<String>,
     pub album: Option<String>,
     pub sort_album: Option<String>,
     pub album_artists: Vec<String>,
     pub album_artist_mbids: Vec<String>,
+    pub album_artists_tagged: bool,
     pub track_number: Option<u32>,
     pub disc_number: Option<u32>,
     pub release_date: Option<String>,
@@ -193,9 +193,14 @@ fn from_tag(tag: Option<&Tag>, file_stem: &str, rules: &TagRules) -> TrackTags {
     let ids = |key: ItemKey| split(key, &[";".to_owned()]);
 
     let artists = artists_of(ItemKey::TrackArtists, ItemKey::TrackArtist);
+    let is_compilation = text(ItemKey::FlagCompilation).is_some_and(|flag| flag == "1");
+    let artist_mbids = ids(ItemKey::MusicBrainzArtistId);
     let mut album_artists = artists_of(ItemKey::AlbumArtists, ItemKey::AlbumArtist);
-    if album_artists.is_empty() {
+    let mut album_artist_mbids = ids(ItemKey::MusicBrainzReleaseArtistId);
+    let album_artists_tagged = !album_artists.is_empty();
+    if !album_artists_tagged && !is_compilation {
         album_artists.clone_from(&artists);
+        album_artist_mbids.clone_from(&artist_mbids);
     }
     let release_date = [
         ItemKey::ReleaseDate,
@@ -212,20 +217,20 @@ fn from_tag(tag: Option<&Tag>, file_stem: &str, rules: &TagRules) -> TrackTags {
             .map(|title| title.trim().to_owned())
             .filter(|title| !title.is_empty())
             .unwrap_or_else(|| file_stem.to_owned()),
-        sort_title: text(ItemKey::TrackTitleSortOrder),
         artists,
-        artist_mbids: ids(ItemKey::MusicBrainzArtistId),
+        artist_mbids,
         album: tag
             .album()
             .map(|album| album.trim().to_owned())
             .filter(|album| !album.is_empty()),
         sort_album: text(ItemKey::AlbumTitleSortOrder),
         album_artists,
-        album_artist_mbids: ids(ItemKey::MusicBrainzReleaseArtistId),
+        album_artist_mbids,
+        album_artists_tagged,
         track_number: tag.track(),
         disc_number: tag.disk(),
         release_date,
-        is_compilation: text(ItemKey::FlagCompilation).is_some_and(|flag| flag == "1"),
+        is_compilation,
         genres: split_values(
             tag.get_strings(ItemKey::Genre),
             &rules.genre_separators,
@@ -464,9 +469,9 @@ mod tests {
             ["Alice", "Bob"],
             "deduplicated case-insensitively"
         );
-        assert_eq!(
-            tags.album_artists, tags.artists,
-            "fall back to track artists"
+        assert!(
+            tags.album_artists.is_empty(),
+            "a compilation does not fall back to track artists"
         );
         assert_eq!(tags.genres, ["Rock", "Jazz"]);
         assert_eq!((tags.track_number, tags.disc_number), (Some(3), Some(2)));

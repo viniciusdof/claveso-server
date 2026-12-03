@@ -35,7 +35,7 @@ pub async fn connect(
         .map_or_else(String::new, |device| device.name);
     let connect = state.connect().clone();
     let request_span = tracing::Span::current();
-    Ok(upgrade.on_upgrade(move |socket| {
+    Ok(upgrade.max_message_size(1 << 20).on_upgrade(move |socket| {
         let serve = crate::connect::serve(connect.clone(), socket, user, name);
         connect.track(serve.instrument(request_span))
     }))
@@ -346,6 +346,59 @@ mod tests {
                 playback: Playback::Playing { index: 1, .. }
             }]
         ));
+    }
+
+    #[tokio::test]
+    async fn a_second_socket_for_a_device_updates_it_and_closing_one_keeps_it() {
+        let f = fixture(0).await;
+        let (mut phone, _) = open(&f.url, &f.phone, true).await;
+        let (_controller, welcome) = open(&f.url, &f.laptop, false).await;
+        let laptop_id = welcome_device(&welcome);
+        recv(&mut phone).await;
+        let (player, _) = open(&f.url, &f.laptop, true).await;
+        let ServerMessage::Devices { devices } = recv(&mut phone).await else {
+            panic!("expected the laptop to become a player");
+        };
+        assert!(devices.iter().any(|d| d.id == laptop_id && d.player));
+        let (_late_controller, _) = open(&f.url, &f.laptop, false).await;
+        assert!(
+            next(&mut phone, Duration::from_millis(300)).await.is_none(),
+            "a later controller socket does not demote the player"
+        );
+
+        command(
+            &mut phone,
+            1,
+            None,
+            SessionCommand::TransferTo {
+                device_id: laptop_id,
+            },
+        )
+        .await;
+        assert!(matches!(
+            recv(&mut phone).await,
+            ServerMessage::Update { seq: 1, .. }
+        ));
+        drop(player);
+        assert!(
+            next(&mut phone, Duration::from_millis(300)).await.is_none(),
+            "the device is still connected through its other socket"
+        );
+    }
+
+    #[tokio::test]
+    async fn oversized_frames_close_the_socket() {
+        let f = fixture(30).await;
+        let (mut phone, _) = open(&f.url, &f.phone, true).await;
+        let huge = "x".repeat(2 << 20);
+        let _ = phone.send(Message::Text(huge.into())).await;
+        let reply = tokio::time::timeout(Duration::from_secs(5), phone.next())
+            .await
+            .unwrap();
+        assert!(
+            !matches!(reply, Some(Ok(Message::Text(_)))),
+            "the server drops the connection instead of parsing the frame: {reply:?}"
+        );
     }
 
     #[tokio::test]

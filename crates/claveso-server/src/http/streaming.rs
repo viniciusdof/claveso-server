@@ -28,7 +28,7 @@ pub struct StreamQuery {
     path = "/api/v1/tracks/{id}/stream",
     operation_id = "streamTrack",
     summary = "Stream a track's original file or a live transcode",
-    description = "Without `profile`, the file as stored. Honors single `Range` requests, `If-None-Match` and `If-Modified-Since`; several ranges get the whole file. With `profile`, a live FFmpeg transcode from `start_ms`, or a finished one reused from the disk cache; byte ranges only work on the cached file. `HEAD` returns only the headers and starts no transcoder.",
+    description = "Without `profile`, the file as stored. Honors single `Range` requests, `If-None-Match` and `If-Modified-Since`; several ranges, or a range with `If-Range`, get the whole file. With `profile`, a live FFmpeg transcode from `start_ms`, or a finished one reused from the disk cache; byte ranges only work on the cached file. `HEAD` returns only the headers and starts no transcoder.",
     tag = "streaming",
     security(("bearer_auth" = [])),
     params(
@@ -44,7 +44,7 @@ pub struct StreamQuery {
         (status = 401, description = "Missing, invalid or revoked token", body = ApiErrorResponse),
         (status = 404, description = "No such track in the user's libraries, or its file is gone", body = ApiErrorResponse),
         (status = 416, description = "Range outside the file"),
-        (status = 503, description = "FFmpeg is missing or cannot be started", body = ApiErrorResponse)
+        (status = 503, description = "FFmpeg is missing, cannot be started, or no transcode slot freed up in time", body = ApiErrorResponse)
     )
 )]
 pub async fn stream_track(
@@ -52,10 +52,14 @@ pub async fn stream_track(
     user: AuthUser,
     id: Result<Path<Id>, PathRejection>,
     params: Result<Query<StreamQuery>, QueryRejection>,
-    request: Request,
+    mut request: Request,
 ) -> Result<Response, HttpError> {
     let Query(params) = params?;
     let track_id = id?.0.get();
+    // ServeFile ignores If-Range; a full response is always a valid answer to it.
+    if request.headers().contains_key(header::IF_RANGE) {
+        request.headers_mut().remove(header::RANGE);
+    }
     if let Some(profile) = params.profile.as_deref() {
         let profile = Profile::from_id(profile).ok_or_else(|| {
             HttpError::new(
@@ -213,6 +217,7 @@ mod tests {
 
     struct Fixture {
         dir: TempDir,
+        state: AppState,
         app: axum::Router,
         alice: String,
         bob: String,
@@ -265,6 +270,7 @@ mod tests {
         Fixture {
             dir,
             app: build_router(state.clone()).unwrap(),
+            state,
             alice,
             bob,
             uri: format!("/api/v1/tracks/{track_id}/stream"),
@@ -479,6 +485,64 @@ mod tests {
 
     #[cfg(unix)]
     #[tokio::test]
+    async fn ffmpeg_may_finish_cleaning_up_after_its_last_byte() {
+        let Fixture {
+            dir,
+            app,
+            alice,
+            uri,
+            ..
+        } = fixture_with("printf 'fake-transcode'\nexec 1>&-\nsleep 0.2\n").await;
+        let response = send(
+            &app,
+            Method::GET,
+            &format!("{uri}?profile=opus-128"),
+            &alice,
+            &[],
+        )
+        .await;
+        assert_eq!(bytes(response).await, b"fake-transcode".to_vec());
+        for _ in 0..50 {
+            if cache_files(&dir) == 1 {
+                return;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        panic!("the finished transcode was not cached");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn shutdown_stops_a_paused_transcode_at_once() {
+        let Fixture {
+            dir: _dir,
+            state,
+            app,
+            alice,
+            uri,
+            ..
+        } = fixture_with("head -c 1000000 /dev/zero\nexec sleep 30\n").await;
+        let paused = send(
+            &app,
+            Method::GET,
+            &format!("{uri}?profile=opus-128"),
+            &alice,
+            &[],
+        )
+        .await;
+        assert_eq!(paused.status(), StatusCode::OK);
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        tokio::time::timeout(
+            std::time::Duration::from_secs(3),
+            state.streaming().shutdown(),
+        )
+        .await
+        .expect("shutdown waited for the paused stream");
+        drop(paused);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
     async fn simultaneous_requests_for_one_position_spawn_once() {
         let Fixture {
             dir,
@@ -545,6 +609,18 @@ mod tests {
         let several = [(header::RANGE, "bytes=0-9,20-29")];
         let whole = send(&app, Method::GET, &uri, &alice, &several).await;
         assert_eq!(whole.status(), StatusCode::OK);
+        assert_eq!(bytes(whole).await, original);
+
+        let resume = [
+            (header::RANGE, "bytes=10-19"),
+            (header::IF_RANGE, "\"stale\""),
+        ];
+        let whole = send(&app, Method::GET, &uri, &alice, &resume).await;
+        assert_eq!(
+            whole.status(),
+            StatusCode::OK,
+            "a stale resume gets the whole file"
+        );
         assert_eq!(bytes(whole).await, original);
 
         let since = [(header::IF_MODIFIED_SINCE, last_modified.as_str())];

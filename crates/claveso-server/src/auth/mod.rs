@@ -10,6 +10,7 @@ use std::num::NonZeroUsize;
 use std::sync::Arc;
 use std::time::Duration;
 
+use claveso_protocol::limits::MAX_USERNAME_CHARS;
 use thiserror::Error;
 use tokio::sync::Semaphore;
 use uuid::Uuid;
@@ -29,8 +30,8 @@ pub enum AuthError {
     #[error("missing, malformed or revoked token")]
     InvalidToken,
 
-    #[error("username must not be empty")]
-    EmptyUsername,
+    #[error("username must be 1 to {MAX_USERNAME_CHARS} characters")]
+    InvalidUsername,
 
     #[error("password must be at least {0} characters")]
     PasswordTooShort(usize),
@@ -87,8 +88,8 @@ pub struct DeviceSummary {
 
 fn valid_username(username: &str) -> Result<&str, AuthError> {
     let username = username.trim();
-    if username.is_empty() {
-        return Err(AuthError::EmptyUsername);
+    if username.is_empty() || username.chars().count() > MAX_USERNAME_CHARS {
+        return Err(AuthError::InvalidUsername);
     }
     Ok(username)
 }
@@ -480,7 +481,7 @@ pub(crate) mod tests {
             .create_user("   ", "password", false)
             .await
             .unwrap_err();
-        assert!(matches!(err, AuthError::EmptyUsername), "{err}");
+        assert!(matches!(err, AuthError::InvalidUsername), "{err}");
     }
 
     #[tokio::test]

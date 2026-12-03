@@ -198,7 +198,7 @@ impl LibraryService {
 
     #[tracing::instrument(skip(self), err(level = "info"))]
     pub async fn set_access(&self, library_id: i64, user_ids: &[i64]) -> Result<(), LibraryError> {
-        let mut tx = self.db.pool().begin().await?;
+        let mut tx = self.db.begin_write().await?;
         let exists = sqlx::query_scalar!(
             r#"SELECT EXISTS (SELECT 1 FROM libraries WHERE id = ?) AS "exists!: bool""#,
             library_id

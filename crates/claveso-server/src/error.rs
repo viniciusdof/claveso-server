@@ -76,12 +76,6 @@ pub enum DatabaseError {
 #[derive(Debug, Error)]
 pub enum ServerError {
     #[error(transparent)]
-    Config(#[from] ConfigError),
-
-    #[error(transparent)]
-    Telemetry(#[from] TelemetryError),
-
-    #[error(transparent)]
     Database(#[from] DatabaseError),
 
     #[error("failed to load settings: {0}")]

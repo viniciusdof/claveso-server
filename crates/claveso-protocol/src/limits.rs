@@ -24,6 +24,9 @@ pub const MAX_HISTORY_BATCH: usize = 500;
 /// Longest device name, in characters.
 pub const MAX_DEVICE_NAME_CHARS: usize = 100;
 
+/// Longest username, in characters.
+pub const MAX_USERNAME_CHARS: usize = 100;
+
 /// Most tracks a Connect queue may hold.
 pub const MAX_QUEUE_LEN: usize = 10_000;
 

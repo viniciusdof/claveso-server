@@ -1,6 +1,8 @@
+use tokio_util::sync::CancellationToken;
+
 use crate::state::AppState;
 
-pub async fn shutdown_signal(state: AppState) {
+pub async fn shutdown_signal(state: AppState, signalled: CancellationToken) {
     let ctrl_c = async {
         if let Err(err) = tokio::signal::ctrl_c().await {
             tracing::error!(error = %err, "failed to install Ctrl+C signal handler");
@@ -34,4 +36,6 @@ pub async fn shutdown_signal(state: AppState) {
     }
 
     state.set_ready(false);
+    state.streaming().shutdown().await;
+    signalled.cancel();
 }

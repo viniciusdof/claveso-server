@@ -34,7 +34,7 @@ pub async fn serve(connect: ConnectService, mut socket: WebSocket, user: AuthUse
     let mut last_heard = Instant::now();
     let mut last_touched = Instant::now();
 
-    if socket.send(Message::Text(joined.welcome)).await.is_ok() {
+    if send(&mut socket, Message::Text(joined.welcome)).await {
         loop {
             tokio::select! {
                 () = connect.cancelled() => {
@@ -64,14 +64,14 @@ pub async fn serve(connect: ConnectService, mut socket: WebSocket, user: AuthUse
                         _ => None,
                     };
                     if let Some(reply) = reply
-                        && socket.send(Message::Text(reply)).await.is_err()
+                        && !send(&mut socket, Message::Text(reply)).await
                     {
                         break;
                     }
                 }
                 update = updates.recv() => match update {
                     Ok(frame) => {
-                        if socket.send(Message::Text(frame)).await.is_err() {
+                        if !send(&mut socket, Message::Text(frame)).await {
                             break;
                         }
                     }
@@ -87,7 +87,7 @@ pub async fn serve(connect: ConnectService, mut socket: WebSocket, user: AuthUse
                         break;
                     }
                     if last_heard.elapsed() > IDLE_TIMEOUT
-                        || socket.send(Message::Ping(axum::body::Bytes::new())).await.is_err()
+                        || !send(&mut socket, Message::Ping(axum::body::Bytes::new())).await
                     {
                         break;
                     }
@@ -128,5 +128,12 @@ async fn close(socket: &mut WebSocket, code: u16, reason: &'static str) {
         code,
         reason: Utf8Bytes::from_static(reason),
     };
-    let _ = socket.send(Message::Close(Some(frame))).await;
+    send(socket, Message::Close(Some(frame))).await;
+}
+
+async fn send(socket: &mut WebSocket, message: Message) -> bool {
+    matches!(
+        timeout(IDLE_TIMEOUT, socket.send(message)).await,
+        Ok(Ok(()))
+    )
 }

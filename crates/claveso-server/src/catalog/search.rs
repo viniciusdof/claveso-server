@@ -17,6 +17,10 @@ pub fn match_expression(query: &str) -> Option<String> {
 }
 
 pub async fn index_artist(tx: &mut Tx, id: i64, name: &str) -> Result<(), sqlx::Error> {
+    sqlx::query!("DELETE FROM artists_fts WHERE rowid = ?", id)
+        .with_operation("DELETE", "artists_fts")
+        .execute(&mut *tx)
+        .await?;
     sqlx::query!(
         "INSERT INTO artists_fts (rowid, name) VALUES (?, ?)",
         id,
@@ -29,6 +33,10 @@ pub async fn index_artist(tx: &mut Tx, id: i64, name: &str) -> Result<(), sqlx::
 }
 
 pub async fn index_album(tx: &mut Tx, id: i64) -> Result<(), sqlx::Error> {
+    sqlx::query!("DELETE FROM albums_fts WHERE rowid = ?", id)
+        .with_operation("DELETE", "albums_fts")
+        .execute(&mut *tx)
+        .await?;
     sqlx::query!(
         "INSERT INTO albums_fts (rowid, title, artists)
          SELECT al.id, al.title,

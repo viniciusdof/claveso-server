@@ -23,13 +23,20 @@ pub mod telemetry;
 #[cfg(test)]
 mod testing;
 
+use std::future::IntoFuture as _;
+use std::time::Duration;
+
 use tokio::net::TcpListener;
+use tokio_util::sync::CancellationToken;
 
 use crate::config::Config;
 use crate::db::Database;
 use crate::error::ServerError;
 use crate::settings::SettingsService;
 use crate::state::AppState;
+
+/// Under Docker's 10 s stop timeout, so the rest of shutdown still runs.
+const DRAIN_TIMEOUT: Duration = Duration::from_secs(5);
 
 pub async fn run(config: Config, otel_export: bool) -> Result<(), ServerError> {
     config.log_summary();
@@ -80,8 +87,17 @@ async fn serve(addr: std::net::SocketAddr, state: AppState) -> Result<(), Server
 
     // For the login rate limiter.
     let app = router.into_make_service_with_connect_info::<std::net::SocketAddr>();
-    axum::serve(listener, app)
-        .with_graceful_shutdown(shutdown::shutdown_signal(state))
-        .await?;
+    let signalled = CancellationToken::new();
+    let server = axum::serve(listener, app)
+        .with_graceful_shutdown(shutdown::shutdown_signal(state, signalled.clone()))
+        .into_future();
+    let deadline = async {
+        signalled.cancelled().await;
+        tokio::time::sleep(DRAIN_TIMEOUT).await;
+    };
+    tokio::select! {
+        result = server => result?,
+        () = deadline => tracing::warn!("connections still open after the drain timeout; closing them"),
+    }
     Ok(())
 }

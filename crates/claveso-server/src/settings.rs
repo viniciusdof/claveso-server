@@ -472,7 +472,7 @@ impl SettingsService {
         }
 
         let now = now_ms();
-        let mut tx = self.0.db.pool().begin().await?;
+        let mut tx = self.0.db.begin_write().await?;
         let mut groups = std::collections::BTreeSet::new();
         for (key, _) in changes {
             let name = key.as_str();

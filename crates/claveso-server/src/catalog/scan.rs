@@ -134,7 +134,7 @@ pub async fn scan_library(
         let batch_span = tracing::info_span!("scan.batch", files = batch.len());
         async {
             let read = read_batch(batch, &rules).await?;
-            let mut tx = db.pool().begin().await?;
+            let mut tx = db.begin_write().await?;
             for ((file, same_path), tags) in batch.iter().zip(read) {
                 report.pending -= 1;
                 let tags = match tags {
@@ -234,7 +234,7 @@ async fn reconcile(
     report: &mut ScanReport,
 ) -> Result<(), ScanError> {
     let now = now_ms();
-    let mut tx = db.pool().begin().await?;
+    let mut tx = db.begin_write().await?;
     for id in restore {
         sqlx::query!(
             "UPDATE tracks SET missing_at = NULL, updated_at = ? WHERE id = ?",
@@ -529,8 +529,7 @@ async fn save_track_row(
     let pid = tags.pid();
     if let Some(id) = existing_id {
         sqlx::query!(
-            "UPDATE tracks SET relative_path = ?, album_id = ?, title = ?, sort_title = ?,
-                        track_number = ?, disc_number = ?, duration_ms = ?, format = ?,
+            "UPDATE tracks SET relative_path = ?, album_id = ?, title = ?, track_number = ?, disc_number = ?, duration_ms = ?, format = ?,
                         bitrate_kbps = ?, sample_rate_hz = ?, bit_depth = ?, channels = ?,
                         file_size_bytes = ?, file_modified_at = ?, isrc = ?,
                         musicbrainz_recording_id = ?, musicbrainz_track_id = ?, has_cover = ?, pid = ?,
@@ -539,7 +538,6 @@ async fn save_track_row(
             file.relative_path,
             album_id,
             tags.title,
-            tags.sort_title,
             tags.track_number,
             tags.disc_number,
             tags.duration_ms,
@@ -565,18 +563,16 @@ async fn save_track_row(
     }
     let id = db.new_id()?;
     sqlx::query!(
-        "INSERT INTO tracks (id, library_id, album_id, relative_path, title, sort_title,
-                        track_number, disc_number, duration_ms, format, bitrate_kbps,
+        "INSERT INTO tracks (id, library_id, album_id, relative_path, title, track_number, disc_number, duration_ms, format, bitrate_kbps,
                         sample_rate_hz, bit_depth, channels, file_size_bytes, file_modified_at,
                         isrc, musicbrainz_recording_id, musicbrainz_track_id, has_cover, pid,
                         created_at, updated_at)
-                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         id,
         library_id,
         album_id,
         file.relative_path,
         tags.title,
-        tags.sort_title,
         tags.track_number,
         tags.disc_number,
         tags.duration_ms,
@@ -684,28 +680,36 @@ async fn resolve_artist(
     mbid: Option<&str>,
 ) -> Result<i64, ScanError> {
     let key = mbid.map_or_else(
-        || format!("name:{}", name.to_lowercase()),
+        || format!("name:{}", name.to_ascii_lowercase()),
         |id| format!("mb:{id}"),
     );
     if let Some(id) = cache.artists.get(&key) {
         return Ok(*id);
     }
-    let found =
-        match mbid {
-            Some(mbid) => {
-                sqlx::query_scalar!(r#"SELECT id AS "id" FROM artists WHERE musicbrainz_id = ?"#, mbid)
-                    .with_operation("SELECT", "artists")
-                    .fetch_optional(&mut *tx)
-                    .await?
-            }
-            None => sqlx::query_scalar!(
-                r#"SELECT id AS "id" FROM artists WHERE name = ? COLLATE NOCASE ORDER BY created_at LIMIT 1"#,
-                name
+    let found = match mbid {
+        Some(mbid) => {
+            let row = sqlx::query!(
+                r#"SELECT id AS "id!", name FROM artists WHERE musicbrainz_id = ?"#,
+                mbid
             )
             .with_operation("SELECT", "artists")
             .fetch_optional(&mut *tx)
-            .await?,
-        };
+            .await?;
+            if let Some(row) = &row
+                && row.name != name
+            {
+                rename_artist(tx, row.id, name).await?;
+            }
+            row.map(|row| row.id)
+        }
+        None => sqlx::query_scalar!(
+            r#"SELECT id AS "id" FROM artists WHERE name = ? COLLATE NOCASE ORDER BY created_at LIMIT 1"#,
+            name
+        )
+        .with_operation("SELECT", "artists")
+        .fetch_optional(&mut *tx)
+        .await?,
+    };
     let id = if let Some(id) = found {
         id
     } else {
@@ -730,6 +734,41 @@ async fn resolve_artist(
     Ok(id)
 }
 
+async fn rename_artist(tx: &mut Tx, id: i64, name: &str) -> Result<(), sqlx::Error> {
+    let now = now_ms();
+    sqlx::query!(
+        "UPDATE artists SET name = ?, updated_at = ? WHERE id = ?",
+        name,
+        now,
+        id
+    )
+    .with_operation("UPDATE", "artists")
+    .execute(&mut *tx)
+    .await?;
+    search::index_artist(tx, id, name).await?;
+    let albums = sqlx::query_scalar!(
+        r#"SELECT album_id AS "album_id!" FROM album_artists WHERE artist_id = ?"#,
+        id
+    )
+    .with_operation("SELECT", "album_artists")
+    .fetch_all(&mut *tx)
+    .await?;
+    for album in albums {
+        search::index_album(tx, album).await?;
+    }
+    let tracks = sqlx::query_scalar!(
+        r#"SELECT DISTINCT track_id AS "track_id!" FROM track_artists WHERE artist_id = ?"#,
+        id
+    )
+    .with_operation("SELECT", "track_artists")
+    .fetch_all(&mut *tx)
+    .await?;
+    for track in tracks {
+        search::index_track(tx, track).await?;
+    }
+    Ok(())
+}
+
 async fn resolve_album(
     tx: &mut Tx,
     cache: &mut Cache,
@@ -747,7 +786,7 @@ async fn resolve_album(
         Some(id) => format!("mb:{id}"),
         None => format!(
             "{}\u{1f}{}",
-            title.to_lowercase(),
+            title.to_ascii_lowercase(),
             first_artist.unwrap_or_default()
         ),
     };
@@ -756,45 +795,37 @@ async fn resolve_album(
         return Ok(*id);
     }
 
-    let found = match &tags.mb_release_id {
-        Some(mb) => sqlx::query_scalar!(
-            r#"SELECT id AS "id" FROM albums WHERE library_id = ? AND musicbrainz_release_id = ?"#,
-            library_id,
-            mb
-        )
-        .with_operation("SELECT", "albums")
-        .fetch_optional(&mut *tx)
-        .await?,
-        None => {
-            sqlx::query_scalar!(
-                r#"SELECT al.id AS "id!" FROM albums al
-                   LEFT JOIN album_artists aa ON aa.album_id = al.id AND aa.position = 0
-                   WHERE al.library_id = ? AND al.title = ? COLLATE NOCASE
-                     AND al.musicbrainz_release_id IS NULL AND aa.artist_id IS ?"#,
-                library_id,
-                title,
-                first_artist
-            )
-            .with_operation("SELECT", "albums")
-            .fetch_optional(&mut *tx)
-            .await?
-        }
-    };
+    let found = find_album(
+        tx,
+        library_id,
+        title,
+        tags.mb_release_id.as_deref(),
+        first_artist,
+    )
+    .await?;
 
-    let id = if let Some(id) = found {
+    let id = if let Some(found) = &found {
         sqlx::query!(
-            "UPDATE albums SET release_date = COALESCE(?, release_date),
-                    is_compilation = ?, missing_at = NULL, updated_at = ?
+            "UPDATE albums SET title = ?, sort_title = COALESCE(?, sort_title),
+                    release_date = COALESCE(?, release_date), is_compilation = ?,
+                    musicbrainz_release_group_id = COALESCE(?, musicbrainz_release_group_id),
+                    missing_at = NULL, updated_at = ?
              WHERE id = ?",
+            title,
+            tags.sort_album,
             tags.release_date,
             tags.is_compilation,
+            tags.mb_release_group_id,
             now,
-            id,
+            found.id,
         )
         .with_operation("UPDATE", "albums")
         .execute(&mut *tx)
         .await?;
-        id
+        if tags.album_artists_tagged {
+            link_album_artists(tx, found.id, &artist_ids, true).await?;
+        }
+        found.id
     } else {
         let id = cache.db.new_id()?;
         sqlx::query!(
@@ -815,27 +846,92 @@ async fn resolve_album(
         .with_operation("INSERT", "albums")
         .execute(&mut *tx)
         .await?;
-        for (position, artist_id) in (0_i64..).zip(&artist_ids) {
-            sqlx::query!(
-                "INSERT OR IGNORE INTO album_artists (album_id, artist_id, position)
-                 VALUES (?, ?, ?)",
-                id,
-                artist_id,
-                position,
-            )
-            .with_operation("INSERT", "album_artists")
-            .execute(&mut *tx)
-            .await?;
-        }
-        search::index_album(tx, id).await?;
+        link_album_artists(tx, id, &artist_ids, false).await?;
         id
     };
+    search::index_album(tx, id).await?;
+    if found.is_some_and(|found| found.title != title) {
+        let tracks = sqlx::query_scalar!("SELECT id FROM tracks WHERE album_id = ?", id)
+            .with_operation("SELECT", "tracks")
+            .fetch_all(&mut *tx)
+            .await?;
+        for track in tracks {
+            search::index_track(tx, track).await?;
+        }
+    }
     cache.albums.insert(key, id);
     Ok(id)
 }
 
+async fn link_album_artists(
+    tx: &mut Tx,
+    album_id: i64,
+    artist_ids: &[i64],
+    replace: bool,
+) -> Result<(), sqlx::Error> {
+    if replace {
+        sqlx::query!("DELETE FROM album_artists WHERE album_id = ?", album_id)
+            .with_operation("DELETE", "album_artists")
+            .execute(&mut *tx)
+            .await?;
+    }
+    for (position, artist_id) in (0_i64..).zip(artist_ids) {
+        sqlx::query!(
+            "INSERT OR IGNORE INTO album_artists (album_id, artist_id, position)
+             VALUES (?, ?, ?)",
+            album_id,
+            artist_id,
+            position,
+        )
+        .with_operation("INSERT", "album_artists")
+        .execute(&mut *tx)
+        .await?;
+    }
+    Ok(())
+}
+
+async fn find_album(
+    tx: &mut Tx,
+    library_id: i64,
+    title: &str,
+    mb_release_id: Option<&str>,
+    first_artist: Option<i64>,
+) -> Result<Option<Found>, sqlx::Error> {
+    Ok(match mb_release_id {
+        Some(mb) => sqlx::query_as!(
+            Found,
+            r#"SELECT id AS "id!", title FROM albums WHERE library_id = ? AND musicbrainz_release_id = ?"#,
+            library_id,
+            mb
+        )
+        .with_operation("SELECT", "albums")
+        .fetch_optional(&mut *tx)
+        .await?,
+        None => {
+            sqlx::query_as!(
+                Found,
+                r#"SELECT al.id AS "id!", al.title FROM albums al
+                   LEFT JOIN album_artists aa ON aa.album_id = al.id AND aa.position = 0
+                   WHERE al.library_id = ? AND al.title = ? COLLATE NOCASE
+                     AND al.musicbrainz_release_id IS NULL AND aa.artist_id IS ?"#,
+                library_id,
+                title,
+                first_artist
+            )
+            .with_operation("SELECT", "albums")
+            .fetch_optional(&mut *tx)
+            .await?
+        }
+    })
+}
+
+struct Found {
+    id: i64,
+    title: String,
+}
+
 async fn resolve_genre(tx: &mut Tx, cache: &mut Cache, name: &str) -> Result<i64, sqlx::Error> {
-    let key = name.to_lowercase();
+    let key = name.to_ascii_lowercase();
     if let Some(id) = cache.genres.get(&key) {
         return Ok(*id);
     }
@@ -1410,6 +1506,140 @@ mod tests {
         found.sort_unstable();
         assert_eq!(found, ["c.flac", "real/a.flac"]);
         assert!(walked.unreadable.is_empty(), "{:?}", walked.unreadable);
+    }
+
+    #[tokio::test]
+    async fn tag_corrections_reach_known_albums_artists_and_search() {
+        let dir = TempDir::new();
+        let root = PathBuf::from(dir.child("music"));
+        let tags = |title: &'static str, album: &'static str, artist: &'static str| {
+            [
+                (ItemKey::TrackTitle, title),
+                (ItemKey::TrackArtist, artist),
+                (ItemKey::MusicBrainzArtistId, "art-1"),
+                (ItemKey::AlbumTitle, album),
+                (ItemKey::MusicBrainzReleaseId, "rel-1"),
+            ]
+        };
+        put(
+            &root,
+            "a/1.flac",
+            "silence.flac",
+            &tags("One", "Abbey Raod", "Beyonce"),
+        );
+        put(
+            &root,
+            "a/2.flac",
+            "silence.flac",
+            &tags("Two", "Abbey Raod", "Beyonce"),
+        );
+        let (db, library) = library(&root).await;
+        scan(&db, &library).await;
+
+        retag(
+            &root.join("a/1.flac"),
+            &tags("One", "Abbey Road", "Beyoncé"),
+        );
+        scan(&db, &library).await;
+
+        let album: String = sqlx::query_scalar("SELECT title FROM albums")
+            .fetch_one(db.pool())
+            .await
+            .unwrap();
+        assert_eq!(album, "Abbey Road");
+        let artists: Vec<String> = sqlx::query_scalar("SELECT name FROM artists")
+            .fetch_all(db.pool())
+            .await
+            .unwrap();
+        assert_eq!(artists, ["Beyoncé"]);
+        assert_eq!(
+            count(
+                &db,
+                "SELECT COUNT(*) FROM albums_fts WHERE albums_fts MATCH 'road'"
+            )
+            .await,
+            1
+        );
+        assert_eq!(
+            count(
+                &db,
+                "SELECT COUNT(*) FROM tracks_fts WHERE tracks_fts MATCH 'album:road'"
+            )
+            .await,
+            2,
+            "the untouched track follows its album's new title"
+        );
+        assert_eq!(
+            count(
+                &db,
+                "SELECT COUNT(*) FROM tracks_fts WHERE tracks_fts MATCH 'artists:beyonce'"
+            )
+            .await,
+            2,
+            "the untouched track follows its artist's new name"
+        );
+    }
+
+    #[tokio::test]
+    async fn rereading_a_file_without_album_tags_keeps_the_album_tags() {
+        let dir = TempDir::new();
+        let root = PathBuf::from(dir.child("music"));
+        let bare = |title: &'static str| {
+            vec![
+                (ItemKey::TrackTitle, title),
+                (ItemKey::TrackArtist, "Bob"),
+                (ItemKey::AlbumTitle, "Mix"),
+                (ItemKey::MusicBrainzReleaseId, "rel-1"),
+            ]
+        };
+        let mut full = bare("One");
+        full.extend([
+            (ItemKey::AlbumArtist, "Various Artists"),
+            (ItemKey::AlbumTitleSortOrder, "Mix, The"),
+        ]);
+        put(&root, "mix/1.flac", "silence.flac", &full);
+        put(&root, "mix/2.flac", "silence.flac", &bare("Two"));
+        let (db, library) = library(&root).await;
+        scan(&db, &library).await;
+
+        retag(&root.join("mix/2.flac"), &bare("Deux"));
+        scan(&db, &library).await;
+
+        let sort: Option<String> = sqlx::query_scalar("SELECT sort_title FROM albums")
+            .fetch_one(db.pool())
+            .await
+            .unwrap();
+        assert_eq!(sort.as_deref(), Some("Mix, The"));
+        let artists: Vec<String> = sqlx::query_scalar(
+            "SELECT ar.name FROM album_artists aa JOIN artists ar ON ar.id = aa.artist_id",
+        )
+        .fetch_all(db.pool())
+        .await
+        .unwrap();
+        assert_eq!(artists, ["Various Artists"]);
+    }
+
+    #[tokio::test]
+    async fn compilations_without_album_artists_stay_one_album() {
+        let dir = TempDir::new();
+        let root = PathBuf::from(dir.child("music"));
+        for (file, artist) in [("1.flac", "Alice"), ("2.flac", "Bob")] {
+            put(
+                &root,
+                &format!("now/{file}"),
+                "silence.flac",
+                &[
+                    (ItemKey::TrackTitle, file),
+                    (ItemKey::TrackArtist, artist),
+                    (ItemKey::AlbumTitle, "Now 50"),
+                    (ItemKey::FlagCompilation, "1"),
+                ],
+            );
+        }
+        let (db, library) = library(&root).await;
+        scan(&db, &library).await;
+        assert_eq!(count(&db, "SELECT COUNT(*) FROM albums").await, 1);
+        assert_eq!(count(&db, "SELECT COUNT(*) FROM tracks").await, 2);
     }
 
     #[tokio::test]

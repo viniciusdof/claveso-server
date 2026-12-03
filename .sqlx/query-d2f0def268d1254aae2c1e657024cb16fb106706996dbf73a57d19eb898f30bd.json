@@ -1,0 +1,38 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT al.id AS \"id!\", al.title FROM albums al\n                   LEFT JOIN album_artists aa ON aa.album_id = al.id AND aa.position = 0\n                   WHERE al.library_id = ? AND al.title = ? COLLATE NOCASE\n                     AND al.musicbrainz_release_id IS NULL AND aa.artist_id IS ?",
+  "describe": {
+    "columns": [
+      {
+        "name": "id!",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "albums",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "name": "title",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "albums",
+            "name": "title"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": [
+      false,
+      false
+    ]
+  },
+  "hash": "d2f0def268d1254aae2c1e657024cb16fb106706996dbf73a57d19eb898f30bd"
+}

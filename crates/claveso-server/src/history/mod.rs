@@ -46,7 +46,7 @@ impl HistoryService {
         playbacks: &[NewPlayback],
     ) -> Result<usize, HistoryError> {
         let now = now_ms();
-        let mut tx = self.db.pool().begin().await?;
+        let mut tx = self.db.begin_write().await?;
         let mut recorded = 0;
         for playback in playbacks {
             let id = self.db.new_id()?;

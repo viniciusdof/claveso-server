@@ -96,7 +96,7 @@ CREATE TABLE albums (
     updated_at                   INTEGER NOT NULL
 ) STRICT;
 
-CREATE INDEX albums_library_id_idx ON albums (library_id);
+CREATE INDEX albums_library_title_idx ON albums (library_id, title COLLATE NOCASE);
 CREATE INDEX albums_sort_idx ON albums (COALESCE(sort_title, title) COLLATE NOCASE, id);
 CREATE INDEX albums_musicbrainz_release_id_idx ON albums (musicbrainz_release_id);
 
@@ -115,7 +115,6 @@ CREATE TABLE tracks (
     album_id                 INTEGER REFERENCES albums (id) ON DELETE SET NULL,
     relative_path            TEXT    NOT NULL,
     title                    TEXT    NOT NULL,
-    sort_title               TEXT,
     track_number             INTEGER,
     disc_number              INTEGER,
     duration_ms              INTEGER NOT NULL CHECK (duration_ms >= 0),
@@ -146,9 +145,6 @@ CREATE TABLE unreadable_files (
 ) STRICT, WITHOUT ROWID;
 
 CREATE INDEX tracks_album_id_idx ON tracks (album_id);
-CREATE INDEX tracks_pid_idx ON tracks (pid);
-CREATE INDEX tracks_isrc_idx ON tracks (isrc);
-CREATE INDEX tracks_musicbrainz_recording_id_idx ON tracks (musicbrainz_recording_id);
 
 CREATE TABLE track_artists (
     track_id   INTEGER NOT NULL REFERENCES tracks (id) ON DELETE CASCADE,

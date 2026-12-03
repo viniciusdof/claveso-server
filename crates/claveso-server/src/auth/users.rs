@@ -97,7 +97,7 @@ impl AuthService {
     ) -> Result<(), AuthError> {
         let password_hash = self.hash_new_password(password).await?;
         let now = now_ms();
-        let mut tx = self.db.pool().begin().await?;
+        let mut tx = self.db.begin_write().await?;
         let updated = sqlx::query!(
             "UPDATE users SET password_hash = ?, updated_at = ? WHERE id = ?",
             password_hash,
@@ -317,7 +317,11 @@ mod tests {
         ));
         assert!(matches!(
             auth.rename_user(alice, " ").await,
-            Err(AuthError::EmptyUsername)
+            Err(AuthError::InvalidUsername)
+        ));
+        assert!(matches!(
+            auth.rename_user(alice, &"x".repeat(101)).await,
+            Err(AuthError::InvalidUsername)
         ));
         auth.login("ally", "password", "phone").await.unwrap();
     }

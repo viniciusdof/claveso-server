@@ -1,6 +1,7 @@
 use std::collections::{BTreeMap, HashMap};
 use std::future::Future;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
 
 use axum::extract::ws::Utf8Bytes;
 use claveso_protocol::{ConnectDevice, Id, ServerMessage, SessionCommand, SessionState};
@@ -19,6 +20,8 @@ use crate::metrics::Metrics;
 use crate::settings::SettingsService;
 
 const UPDATE_BUFFER: usize = 64;
+/// A socket stuck sending to a frozen client must not hold up shutdown.
+const SHUTDOWN_WAIT: Duration = Duration::from_secs(3);
 
 #[derive(Clone)]
 pub struct ConnectService(Arc<Inner>);
@@ -120,7 +123,7 @@ impl ConnectService {
     pub async fn shutdown(&self) {
         self.0.cancel.cancel();
         self.0.tasks.close();
-        self.0.tasks.wait().await;
+        let _ = tokio::time::timeout(SHUTDOWN_WAIT, self.0.tasks.wait()).await;
     }
 
     #[tracing::instrument(skip(self, device), fields(device_id = %device.id))]
@@ -134,10 +137,20 @@ impl ConnectService {
         let device_id = device.id;
         if let Some(Presence {
             link: Link::Connected { sockets },
-            ..
+            device: current,
         }) = shared.devices.get_mut(&device_id)
         {
             *sockets += 1;
+            let merged = ConnectDevice {
+                player: current.player || device.player,
+                ..device
+            };
+            if *current != merged {
+                *current = merged;
+                session.send(&ServerMessage::Devices {
+                    devices: shared.device_list(),
+                });
+            }
         } else {
             let changed = shared
                 .devices
@@ -184,9 +197,9 @@ impl ConnectService {
         command: SessionCommand,
     ) -> Utf8Bytes {
         let name = machine::command_name(&command);
-        let result = match self.check_tracks(user_id, &command).await {
+        let (result, seq) = match self.check_tracks(user_id, &command).await {
             Ok(()) => session.apply(device_id, command, expected_seq),
-            Err(err) => Err(err),
+            Err(err) => (Err(err), session.seq()),
         };
         let outcome = match &result {
             Ok(true) => "applied",
@@ -195,7 +208,6 @@ impl ConnectService {
         };
         tracing::Span::current().record("result", outcome);
         self.0.metrics.connect_command(name, outcome);
-        let seq = session.seq();
         frame(&match result {
             Ok(_) => ServerMessage::Accepted { id, seq },
             Err(err) => ServerMessage::Rejected {
@@ -282,7 +294,7 @@ impl Session {
         sender: Id,
         command: SessionCommand,
         expected_seq: Option<u64>,
-    ) -> Result<bool, CommandError> {
+    ) -> (Result<bool, CommandError>, u64) {
         let seed = getrandom::u64().unwrap_or_else(|_| now_ms().cast_unsigned());
         let mut shared = lock(&self.shared);
         let players = shared.players();
@@ -292,16 +304,20 @@ impl Session {
             sender,
             seed,
         };
-        let (state, changes) = machine::apply(&shared.state, command, expected_seq, ctx)?;
-        if changes.is_empty() {
-            return Ok(false);
-        }
-        shared.state = state;
-        self.send(&ServerMessage::Update {
-            seq: shared.state.seq,
-            changes,
-        });
-        Ok(true)
+        let result = machine::apply(&shared.state, command, expected_seq, ctx);
+        let applied = match result {
+            Ok((state, changes)) if !changes.is_empty() => {
+                shared.state = state;
+                self.send(&ServerMessage::Update {
+                    seq: shared.state.seq,
+                    changes,
+                });
+                Ok(true)
+            }
+            Ok(_) => Ok(false),
+            Err(err) => Err(err),
+        };
+        (applied, shared.state.seq)
     }
 
     fn expire(&self, device_id: Id, epoch: u64) {

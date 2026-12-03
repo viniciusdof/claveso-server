@@ -125,7 +125,7 @@ async fn failed(
     new_username: String,
 ) -> Response {
     let status = match err {
-        AuthError::EmptyUsername | AuthError::PasswordTooShort(_) => {
+        AuthError::InvalidUsername | AuthError::PasswordTooShort(_) => {
             StatusCode::UNPROCESSABLE_ENTITY
         }
         AuthError::UsernameTaken(_) | AuthError::CannotChangeSelf | AuthError::LastAdmin => {

@@ -310,6 +310,7 @@ mod tests {
         use claveso_protocol::limits::{
             COVER_SIZES, DEFAULT_PAGE_LIMIT, DEFAULT_SEARCH_LIMIT, MAX_DEVICE_NAME_CHARS,
             MAX_HISTORY_BATCH, MAX_PAGE_LIMIT, MAX_SEARCH_LIMIT, MAX_SEARCH_QUERY_CHARS,
+            MAX_USERNAME_CHARS,
         };
 
         let app = build_router(test_state(Config::default()).await).unwrap();
@@ -367,6 +368,10 @@ mod tests {
             (
                 property("LoginRequest", "device_name"),
                 vec![format!("at most {MAX_DEVICE_NAME_CHARS} characters")],
+            ),
+            (
+                property("UpdateProfileRequest", "username"),
+                vec![format!("1 to {MAX_USERNAME_CHARS} characters")],
             ),
         ];
         for (description, expected) in cases {

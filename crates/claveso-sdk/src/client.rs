@@ -495,9 +495,12 @@ impl Client {
         profile: &str,
         start_ms: u64,
     ) -> Result<TrackStream, SdkError> {
-        let path = format!("/tracks/{track_id}/stream?profile={profile}&start_ms={start_ms}");
+        let request = self
+            .untimed_request(Method::GET, &format!("/tracks/{track_id}/stream"))
+            .query(&[("profile", profile)])
+            .query(&[("start_ms", start_ms)]);
         Ok(TrackStream {
-            response: self.send(self.untimed_request(Method::GET, &path)).await?,
+            response: self.send(request).await?,
         })
     }
 

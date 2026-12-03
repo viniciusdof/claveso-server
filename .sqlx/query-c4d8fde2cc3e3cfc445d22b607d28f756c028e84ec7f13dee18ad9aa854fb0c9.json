@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "DELETE FROM artists_fts WHERE rowid = ?",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": []
+  },
+  "hash": "c4d8fde2cc3e3cfc445d22b607d28f756c028e84ec7f13dee18ad9aa854fb0c9"
+}

@@ -51,7 +51,7 @@ impl std::fmt::Debug for LoginResponse {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct UpdateProfileRequest {
-    /// New username (case-insensitive, unique).
+    /// New username (case-insensitive, unique); 1 to 100 characters.
     pub username: String,
 }
 

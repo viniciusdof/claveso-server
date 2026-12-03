@@ -68,23 +68,35 @@ pub fn router(state: AppState) -> Router {
         .route("/admin/settings/history", get(settings::history))
         .route(
             HTMX_PATH,
-            get(|| async { script(include_bytes!("../../static/vendor/htmx-2.0.11.min.js")) }),
+            get(|| async {
+                asset(
+                    JS,
+                    IMMUTABLE,
+                    include_bytes!("../../static/vendor/htmx-2.0.11.min.js"),
+                )
+            }),
         )
         .route(
             ADMIN_JS_PATH,
-            get(|| async { local_script(include_bytes!("../../static/admin.js")) }),
+            get(|| async { asset(JS, "no-cache", include_bytes!("../../static/admin.js")) }),
         )
         .route(
             ADMIN_CSS_PATH,
-            get(|| async { stylesheet(include_bytes!("../../static/admin.css")) }),
+            get(|| async { asset(CSS, "no-cache", include_bytes!("../../static/admin.css")) }),
         )
         .route(
             SPLIT_JS_PATH,
-            get(|| async { local_script(include_bytes!("../../static/split.js")) }),
+            get(|| async { asset(JS, "no-cache", include_bytes!("../../static/split.js")) }),
         )
         .route(
             ALPINE_PATH,
-            get(|| async { script(include_bytes!("../../static/vendor/alpine-3.17.6.min.js")) }),
+            get(|| async {
+                asset(
+                    JS,
+                    IMMUTABLE,
+                    include_bytes!("../../static/vendor/alpine-3.17.6.min.js"),
+                )
+            }),
         )
         .layer(middleware::from_fn_with_state(
             state.clone(),
@@ -195,31 +207,20 @@ async fn reject_cross_site(
     }
 }
 
-fn local_script(body: &'static [u8]) -> impl IntoResponse {
-    (
-        [
-            (header::CONTENT_TYPE, "text/javascript; charset=utf-8"),
-            (header::CACHE_CONTROL, "no-cache"),
-        ],
-        body,
-    )
-}
+const JS: &str = "text/javascript; charset=utf-8";
+const CSS: &str = "text/css; charset=utf-8";
+/// Vendored files have versioned names, so they never change under one URL.
+const IMMUTABLE: &str = "public, max-age=31536000, immutable";
 
-fn stylesheet(body: &'static [u8]) -> impl IntoResponse {
+fn asset(
+    content_type: &'static str,
+    cache: &'static str,
+    body: &'static [u8],
+) -> impl IntoResponse {
     (
         [
-            (header::CONTENT_TYPE, "text/css; charset=utf-8"),
-            (header::CACHE_CONTROL, "no-cache"),
-        ],
-        body,
-    )
-}
-
-fn script(body: &'static [u8]) -> impl IntoResponse {
-    (
-        [
-            (header::CONTENT_TYPE, "text/javascript; charset=utf-8"),
-            (header::CACHE_CONTROL, "public, max-age=31536000, immutable"),
+            (header::CONTENT_TYPE, content_type),
+            (header::CACHE_CONTROL, cache),
         ],
         body,
     )
@@ -269,7 +270,7 @@ async fn setup_submit(
         Err(AuthError::SetupComplete) => return Redirect::to("/admin/login").into_response(),
         Err(
             err @ (AuthError::InvalidSetupCode
-            | AuthError::EmptyUsername
+            | AuthError::InvalidUsername
             | AuthError::PasswordTooShort(_)),
         ) => {
             let page = setup_form(&state, form.username, Some(capitalize(&err.to_string())));
@@ -627,7 +628,7 @@ mod tests {
             ),
             (
                 "username=+&password=password1&password_confirm=password1",
-                "Username must not be empty",
+                "Username must be 1 to 100 characters",
             ),
         ] {
             let body = format!("{code}{body}");

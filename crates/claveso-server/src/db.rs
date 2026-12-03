@@ -118,6 +118,15 @@ impl Database {
         &self.pool
     }
 
+    pub async fn begin_write(&self) -> Result<Tx, sqlx::Error> {
+        let mut tx = self.pool.begin().await?;
+        sqlx::query("DELETE FROM scan_state WHERE 0")
+            .with_operation("DELETE", "scan_state")
+            .execute(&mut tx)
+            .await?;
+        Ok(tx)
+    }
+
     #[tracing::instrument(skip_all)]
     pub async fn close(&self) {
         if let Err(err) = sqlx::query("PRAGMA wal_checkpoint(TRUNCATE)")
@@ -239,6 +248,35 @@ mod tests {
         }
 
         Database::open(&path).await.unwrap().close().await;
+    }
+
+    #[tokio::test]
+    async fn a_write_transaction_that_reads_first_survives_other_writers() {
+        let dir = TempDir::new();
+        let db = Database::open(&dir.join("claveso.db")).await.unwrap();
+
+        let mut tx = db.begin_write().await.unwrap();
+        count_in(&mut tx).await;
+        let other = db.clone();
+        let meanwhile = tokio::spawn(async move { insert_user(&other, 1, "meanwhile").await });
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        sqlx::query(
+            "INSERT INTO users (id, username, password_hash, created_at, updated_at)
+             VALUES (2, 'after read', 'hash', 0, 0)",
+        )
+        .execute(&mut tx)
+        .await
+        .unwrap();
+        tx.commit().await.unwrap();
+        meanwhile.await.unwrap().unwrap();
+        assert_eq!(count(&db, "users").await, 2);
+    }
+
+    async fn count_in(tx: &mut Tx) -> i64 {
+        sqlx::query_scalar("SELECT count(*) FROM users")
+            .fetch_one(&mut *tx)
+            .await
+            .unwrap()
     }
 
     #[cfg(unix)]
