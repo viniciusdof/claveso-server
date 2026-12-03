@@ -22,6 +22,8 @@ pub struct Config {
 
     pub storage: StorageConfig,
 
+    pub streaming: StreamingConfig,
+
     #[serde(skip)]
     pub file: Option<PathBuf>,
 }
@@ -127,6 +129,26 @@ impl StorageConfig {
     #[must_use]
     pub fn covers_dir(&self) -> PathBuf {
         self.data_dir.join("cache").join("covers")
+    }
+
+    #[must_use]
+    pub fn transcodes_dir(&self) -> PathBuf {
+        self.data_dir.join("cache").join("transcodes")
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct StreamingConfig {
+    /// Executable used for on-demand transcoding.
+    pub ffmpeg_path: PathBuf,
+}
+
+impl Default for StreamingConfig {
+    fn default() -> Self {
+        Self {
+            ffmpeg_path: PathBuf::from("ffmpeg"),
+        }
     }
 }
 
@@ -280,6 +302,12 @@ fn apply_env_overrides(
         &env,
         "CLAVESO_STORAGE_DATA_DIR",
         &mut config.storage.data_dir,
+        |value| Ok(PathBuf::from(value)),
+    )?;
+    override_from_env(
+        &env,
+        "CLAVESO_STREAMING_FFMPEG_PATH",
+        &mut config.streaming.ffmpeg_path,
         |value| Ok(PathBuf::from(value)),
     )?;
     let filter_key = if env("CLAVESO_LOGGING_FILTER").is_some() {
@@ -459,6 +487,7 @@ data_dir = "/srv/claveso"
                 ("CLAVESO_SERVER_TRUSTED_PROXIES", "10.0.0.0/8"),
                 ("CLAVESO_SERVER_PUBLIC_URL", "https://music.example.com"),
                 ("CLAVESO_STORAGE_DATA_DIR", "/srv/claveso"),
+                ("CLAVESO_STREAMING_FFMPEG_PATH", "/opt/ffmpeg"),
                 ("CLAVESO_LOGGING_FILTER", "debug"),
                 ("CLAVESO_LOGGING_FORMAT", "json"),
                 ("CLAVESO_OPENAPI_ENABLED", "false"),
@@ -477,6 +506,7 @@ data_dir = "/srv/claveso"
             logging: LoggingConfig { filter, format },
             openapi: OpenApiConfig { enabled },
             storage: StorageConfig { data_dir },
+            streaming: StreamingConfig { ffmpeg_path },
             file: _,
         } = config;
         let defaults = Config::default();
@@ -486,6 +516,7 @@ data_dir = "/srv/claveso"
         assert_ne!(trusted_proxies, defaults.server.trusted_proxies);
         assert_ne!(public_url, defaults.server.public_url);
         assert_ne!(data_dir, defaults.storage.data_dir);
+        assert_ne!(ffmpeg_path, defaults.streaming.ffmpeg_path);
         assert_ne!(filter, defaults.logging.filter);
         assert_ne!(format, defaults.logging.format);
         assert_ne!(enabled, defaults.openapi.enabled);
@@ -515,6 +546,7 @@ data_dir = "/srv/claveso"
                 ("CLAVESO_LOGGING_FORMAT", ""),
                 ("CLAVESO_OPENAPI_ENABLED", " "),
                 ("CLAVESO_STORAGE_DATA_DIR", ""),
+                ("CLAVESO_STREAMING_FFMPEG_PATH", ""),
             ],
         )
         .unwrap();

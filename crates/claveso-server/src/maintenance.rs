@@ -13,6 +13,7 @@ use crate::catalog::ArtworkService;
 use crate::history::HistoryService;
 use crate::metrics::Metrics;
 use crate::settings::SettingsService;
+use crate::streaming::StreamingService;
 
 const EVERY: Duration = Duration::from_hours(1);
 
@@ -24,6 +25,7 @@ struct Inner {
     auth: AuthService,
     artwork: ArtworkService,
     history: HistoryService,
+    streaming: StreamingService,
     settings: SettingsService,
     metrics: Metrics,
     cancel: CancellationToken,
@@ -42,6 +44,7 @@ impl Maintenance {
         auth: AuthService,
         artwork: ArtworkService,
         history: HistoryService,
+        streaming: StreamingService,
         settings: SettingsService,
         metrics: Metrics,
     ) -> Self {
@@ -49,6 +52,7 @@ impl Maintenance {
             auth,
             artwork,
             history,
+            streaming,
             settings,
             metrics,
             cancel: CancellationToken::new(),
@@ -76,6 +80,7 @@ impl Maintenance {
             auth,
             artwork,
             history,
+            streaming,
             ..
         } = &*self.0;
         let settings = self.0.settings.current();
@@ -91,6 +96,11 @@ impl Maintenance {
             self.step("cover_cache", artwork.trim_cache(max_bytes))
                 .await;
         }
+        self.step(
+            "transcode_cache",
+            streaming.trim_cache(settings.storage.transcode_cache_max_bytes()),
+        )
+        .await;
     }
 
     async fn step<E: Display>(
@@ -162,8 +172,21 @@ mod tests {
         let artwork =
             ArtworkService::new(db.clone(), PathBuf::from("/nonexistent"), Metrics::new());
         let history = HistoryService::new(db.clone());
-        let maintenance =
-            Maintenance::new(auth, artwork, history, settings_service, Metrics::new());
+        let streaming = StreamingService::new(
+            db.clone(),
+            &crate::config::StreamingConfig::default(),
+            PathBuf::from("/nonexistent"),
+            &settings_service,
+            Metrics::new(),
+        );
+        let maintenance = Maintenance::new(
+            auth,
+            artwork,
+            history,
+            streaming,
+            settings_service,
+            Metrics::new(),
+        );
         maintenance.start();
         tokio::time::timeout(Duration::from_secs(5), async {
             while sessions().await > 0 {

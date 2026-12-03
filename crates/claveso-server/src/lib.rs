@@ -39,12 +39,20 @@ pub async fn run(config: Config, otel_export: bool) -> Result<(), ServerError> {
         .await
         .map_err(ServerError::LoadSettings)?;
     let state = AppState::new(config, settings, db.clone()).with_otel_export(otel_export);
+    if !state.streaming().available().await {
+        state.set_transcoding(false);
+        tracing::warn!(
+            ffmpeg = %state.config().streaming.ffmpeg_path.display(),
+            "ffmpeg is not usable: transcoding will not be offered"
+        );
+    }
     if let Err(err) = state.scanner().restore().await {
         tracing::warn!(error = %err, "cannot load previous scan results");
     }
     state.scanner().schedule();
     state.maintenance().start();
     let result = serve(addr, state.clone()).await;
+    state.streaming().shutdown().await;
     state.connect().shutdown().await;
     state.scanner().shutdown().await;
     state.maintenance().shutdown().await;

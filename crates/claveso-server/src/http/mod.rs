@@ -234,6 +234,23 @@ mod tests {
             CONNECT_PROTOCOL_VERSION
         );
         assert!(envelope.data.features.openapi);
+        assert!(envelope.data.features.transcoding);
+        assert_eq!(envelope.data.transcode_profiles.len(), 2);
+    }
+
+    #[tokio::test]
+    async fn info_hides_transcoding_when_ffmpeg_is_unavailable() {
+        let state = test_state(Config::default()).await;
+        state.set_transcoding(false);
+        let app = build_router(state).unwrap();
+
+        let response = app
+            .oneshot(Request::get("/api/v1/info").body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        let envelope: ApiResponse<ServerInfo> = json_body(response).await;
+        assert!(!envelope.data.features.transcoding);
+        assert_eq!(envelope.data.transcode_profiles, Vec::new());
     }
 
     #[tokio::test]

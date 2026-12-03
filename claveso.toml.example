@@ -18,6 +18,10 @@ trusted_proxies = []
 # CLAVESO_STORAGE_DATA_DIR; a relative path here is relative to this file.
 data_dir = "data"
 
+[streaming]
+# CLAVESO_STREAMING_FFMPEG_PATH: the executable used for on-demand transcoding.
+ffmpeg_path = "ffmpeg"
+
 [logging]
 # CLAVESO_LOGGING_FILTER, or RUST_LOG
 filter = "warn,claveso_server=info"

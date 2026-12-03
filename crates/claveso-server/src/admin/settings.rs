@@ -19,7 +19,7 @@ struct Tab {
     keys: &'static [SettingKey],
 }
 
-const TABS: [Tab; 4] = [
+const TABS: [Tab; 5] = [
     Tab {
         id: "security",
         title: "Security",
@@ -48,10 +48,16 @@ const TABS: [Tab; 4] = [
         keys: &[SettingKey::PresenceGraceSecs],
     },
     Tab {
+        id: "streaming",
+        title: "Streaming",
+        keys: &[SettingKey::MaxConcurrentTranscodes],
+    },
+    Tab {
         id: "storage",
         title: "Storage",
         keys: &[
             SettingKey::CoverCacheMaxMb,
+            SettingKey::TranscodeCacheMaxMb,
             SettingKey::HistoryRetentionDays,
         ],
     },
@@ -100,6 +106,10 @@ const fn describe(key: SettingKey) -> (&'static str, &'static str) {
             "Cover cache limit (MiB)",
             "The oldest thumbnails are removed above this size; 0 means no limit.",
         ),
+        SettingKey::TranscodeCacheMaxMb => (
+            "Transcode cache limit (MiB)",
+            "The oldest transcodes are removed above this size; 0 means no limit.",
+        ),
         SettingKey::HistoryRetentionDays => (
             "Listening history retention (days)",
             "Playbacks older than this are deleted; 0 keeps them forever.",
@@ -107,6 +117,10 @@ const fn describe(key: SettingKey) -> (&'static str, &'static str) {
         SettingKey::PresenceGraceSecs => (
             "Reconnect grace period (seconds)",
             "How long a device that loses its connection keeps its place in the session.",
+        ),
+        SettingKey::MaxConcurrentTranscodes => (
+            "Simultaneous transcodes",
+            "Extra requests wait for a free slot; lowering it lets running transcodes finish.",
         ),
     }
 }
@@ -116,7 +130,8 @@ const fn minimum(key: SettingKey) -> u32 {
         SettingKey::MinPasswordChars
         | SettingKey::LoginAttemptsPerMinute
         | SettingKey::AdminSessionIdleMinutes
-        | SettingKey::AdminSessionMaxHours => 1,
+        | SettingKey::AdminSessionMaxHours
+        | SettingKey::MaxConcurrentTranscodes => 1,
         _ => 0,
     }
 }

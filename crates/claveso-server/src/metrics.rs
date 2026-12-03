@@ -60,6 +60,7 @@ pub struct Metrics {
     scan_files: opentelemetry::metrics::Counter<u64>,
     artwork: opentelemetry::metrics::Counter<u64>,
     streams: opentelemetry::metrics::Counter<u64>,
+    transcodes: opentelemetry::metrics::Counter<u64>,
     connect_sockets: opentelemetry::metrics::UpDownCounter<i64>,
     connect_commands: opentelemetry::metrics::Counter<u64>,
     history: opentelemetry::metrics::Counter<u64>,
@@ -114,6 +115,10 @@ impl Metrics {
             streams: meter
                 .u64_counter("claveso.streaming.requests")
                 .with_description("Direct track stream requests, by response kind")
+                .build(),
+            transcodes: meter
+                .u64_counter("claveso.streaming.transcodes")
+                .with_description("On-demand transcodes, by profile and outcome")
                 .build(),
             connect_sockets: meter
                 .i64_up_down_counter("claveso.connect.sockets")
@@ -226,6 +231,18 @@ impl Metrics {
                 "claveso.streaming.result",
                 outcome,
             )],
+        );
+    }
+
+    pub fn transcode(&self, profile: &'static str, result: &'static str) {
+        use opentelemetry::KeyValue;
+
+        self.transcodes.add(
+            1,
+            &[
+                KeyValue::new("claveso.streaming.profile", profile),
+                KeyValue::new("claveso.streaming.result", result),
+            ],
         );
     }
 

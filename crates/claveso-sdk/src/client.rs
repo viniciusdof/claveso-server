@@ -473,6 +473,34 @@ impl Client {
         self.url(&format!("/tracks/{track_id}/stream"))
     }
 
+    /// Live transcode URL from `start_ms`; needs the Bearer token.
+    ///
+    /// Profiles are advertised by [`Client::info`].
+    #[must_use]
+    pub fn transcode_url(&self, track_id: Id, profile: &str, start_ms: u64) -> String {
+        self.url(&format!(
+            "/tracks/{track_id}/stream?profile={profile}&start_ms={start_ms}"
+        ))
+    }
+
+    /// Opens a live transcode of a track from `start_ms`.
+    ///
+    /// # Errors
+    ///
+    /// [`SdkError::Api`] with status 400 for an unknown profile, 404 for a missing track
+    /// and 503 when `FFmpeg` is unavailable.
+    pub async fn transcode(
+        &self,
+        track_id: Id,
+        profile: &str,
+        start_ms: u64,
+    ) -> Result<TrackStream, SdkError> {
+        let path = format!("/tracks/{track_id}/stream?profile={profile}&start_ms={start_ms}");
+        Ok(TrackStream {
+            response: self.send(self.untimed_request(Method::GET, &path)).await?,
+        })
+    }
+
     /// Opens a track's original file, starting `offset` bytes in.
     ///
     /// # Errors
@@ -536,6 +564,10 @@ mod tests {
         assert_eq!(
             client.stream_url(Id::from(7)),
             "https://music.example.com/claveso/api/v1/tracks/7/stream"
+        );
+        assert_eq!(
+            client.transcode_url(Id::from(7), "opus-128", 1500),
+            "https://music.example.com/claveso/api/v1/tracks/7/stream?profile=opus-128&start_ms=1500"
         );
         assert_eq!(
             client.cover_url(Id::from(7), Some(256)),

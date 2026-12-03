@@ -230,6 +230,8 @@ Deno.test("admin flows in Chromium", async (t) => {
             assert(await isDisabled(page, createSelector));
             await typeInto(page, 'form[action="/admin/users"] input[name="username"]', "alice");
             await typeInto(page, 'form[action="/admin/users"] input[name="password"]', "password1");
+            // Let the last key event's Alpine effect run before polling.
+            await page.evaluate(() => document.body.offsetHeight);
             await waitFor(
                 page,
                 "the create button enabled",
@@ -379,7 +381,7 @@ Deno.test("admin flows in Chromium", async (t) => {
                         getComputedStyle(dot).display !== "none"
                     )
                 );
-                assertEquals(visibleDots, [false, false, true, false]);
+                assertEquals(visibleDots, [false, false, true, false, false]);
 
                 navigation = page.waitForNavigation();
                 await clickButtonWithText(page, "Discard");

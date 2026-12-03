@@ -19,6 +19,7 @@ pub struct Settings {
     pub connect: ConnectSettings,
     pub scan: ScanSettings,
     pub storage: StorageSettings,
+    pub streaming: StreamingSettings,
     pub history: HistorySettings,
 }
 
@@ -39,12 +40,15 @@ impl HistorySettings {
 pub struct StorageSettings {
     /// 0 lets the cover cache grow without limit.
     pub cover_cache_max_mb: u32,
+    /// 0 lets the transcode cache grow without limit.
+    pub transcode_cache_max_mb: u32,
 }
 
 impl Default for StorageSettings {
     fn default() -> Self {
         Self {
             cover_cache_max_mb: 1024,
+            transcode_cache_max_mb: 1024,
         }
     }
 }
@@ -53,6 +57,12 @@ impl StorageSettings {
     #[must_use]
     pub fn cover_cache_max_bytes(&self) -> Option<u64> {
         (self.cover_cache_max_mb > 0).then(|| u64::from(self.cover_cache_max_mb) * 1024 * 1024)
+    }
+
+    #[must_use]
+    pub fn transcode_cache_max_bytes(&self) -> Option<u64> {
+        (self.transcode_cache_max_mb > 0)
+            .then(|| u64::from(self.transcode_cache_max_mb) * 1024 * 1024)
     }
 }
 
@@ -95,6 +105,27 @@ impl ConnectSettings {
     #[must_use]
     pub fn presence_grace(&self) -> Duration {
         Duration::from_secs(u64::from(self.presence_grace_secs))
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StreamingSettings {
+    /// Simultaneous `FFmpeg` processes; further requests wait for a slot.
+    pub max_concurrent_transcodes: NonZeroU32,
+}
+
+impl Default for StreamingSettings {
+    fn default() -> Self {
+        Self {
+            max_concurrent_transcodes: NonZeroU32::new(2).unwrap_or(NonZeroU32::MIN),
+        }
+    }
+}
+
+impl StreamingSettings {
+    #[must_use]
+    pub fn max_concurrent_transcodes(&self) -> usize {
+        usize::try_from(self.max_concurrent_transcodes.get()).unwrap_or(usize::MAX)
     }
 }
 
@@ -166,29 +197,33 @@ pub enum SettingKey {
     AdminSessionMaxHours,
     DeviceTokenIdleDays,
     PresenceGraceSecs,
+    MaxConcurrentTranscodes,
     ScanIntervalMinutes,
     ArtistSeparators,
     RoleSeparators,
     GenreSeparators,
     SplitExceptions,
     CoverCacheMaxMb,
+    TranscodeCacheMaxMb,
     HistoryRetentionDays,
 }
 
 impl SettingKey {
-    pub const ALL: [Self; 13] = [
+    pub const ALL: [Self; 15] = [
         Self::MinPasswordChars,
         Self::LoginAttemptsPerMinute,
         Self::AdminSessionIdleMinutes,
         Self::AdminSessionMaxHours,
         Self::DeviceTokenIdleDays,
         Self::PresenceGraceSecs,
+        Self::MaxConcurrentTranscodes,
         Self::ScanIntervalMinutes,
         Self::ArtistSeparators,
         Self::RoleSeparators,
         Self::GenreSeparators,
         Self::SplitExceptions,
         Self::CoverCacheMaxMb,
+        Self::TranscodeCacheMaxMb,
         Self::HistoryRetentionDays,
     ];
 
@@ -202,12 +237,14 @@ impl SettingKey {
             Self::AdminSessionMaxHours => "auth.admin_session_max_hours",
             Self::DeviceTokenIdleDays => "auth.device_token_idle_days",
             Self::PresenceGraceSecs => "connect.presence_grace_secs",
+            Self::MaxConcurrentTranscodes => "streaming.max_concurrent_transcodes",
             Self::ScanIntervalMinutes => "scan.interval_minutes",
             Self::ArtistSeparators => "tags.artist_separators",
             Self::RoleSeparators => "tags.role_separators",
             Self::GenreSeparators => "tags.genre_separators",
             Self::SplitExceptions => "tags.split_exceptions",
             Self::CoverCacheMaxMb => "storage.cover_cache_max_mb",
+            Self::TranscodeCacheMaxMb => "storage.transcode_cache_max_mb",
             Self::HistoryRetentionDays => "history.retention_days",
         }
     }
@@ -235,12 +272,16 @@ impl SettingKey {
             Self::AdminSessionMaxHours => auth.admin_session_max_hours.get().into(),
             Self::DeviceTokenIdleDays => auth.device_token_idle_days.into(),
             Self::PresenceGraceSecs => settings.connect.presence_grace_secs.into(),
+            Self::MaxConcurrentTranscodes => {
+                settings.streaming.max_concurrent_transcodes.get().into()
+            }
             Self::ScanIntervalMinutes => settings.scan.interval_minutes.into(),
             Self::ArtistSeparators => tags.artist_separators.clone().into(),
             Self::RoleSeparators => tags.role_separators.clone().into(),
             Self::GenreSeparators => tags.genre_separators.clone().into(),
             Self::SplitExceptions => tags.split_exceptions.clone().into(),
             Self::CoverCacheMaxMb => settings.storage.cover_cache_max_mb.into(),
+            Self::TranscodeCacheMaxMb => settings.storage.transcode_cache_max_mb.into(),
             Self::HistoryRetentionDays => settings.history.retention_days.into(),
         }
     }
@@ -255,12 +296,16 @@ impl SettingKey {
             Self::AdminSessionMaxHours => auth.admin_session_max_hours = parse(value)?,
             Self::DeviceTokenIdleDays => auth.device_token_idle_days = parse(value)?,
             Self::PresenceGraceSecs => settings.connect.presence_grace_secs = parse(value)?,
+            Self::MaxConcurrentTranscodes => {
+                settings.streaming.max_concurrent_transcodes = parse(value)?;
+            }
             Self::ScanIntervalMinutes => settings.scan.interval_minutes = parse(value)?,
             Self::ArtistSeparators => tags.artist_separators = parse_strings(value)?,
             Self::RoleSeparators => tags.role_separators = parse_strings(value)?,
             Self::GenreSeparators => tags.genre_separators = parse_strings(value)?,
             Self::SplitExceptions => tags.split_exceptions = parse_strings(value)?,
             Self::CoverCacheMaxMb => settings.storage.cover_cache_max_mb = parse(value)?,
+            Self::TranscodeCacheMaxMb => settings.storage.transcode_cache_max_mb = parse(value)?,
             Self::HistoryRetentionDays => settings.history.retention_days = parse(value)?,
         }
         Ok(())
@@ -550,6 +595,7 @@ mod tests {
             (SettingKey::MinPasswordChars, json!(0)),
             (SettingKey::LoginAttemptsPerMinute, json!(-1)),
             (SettingKey::ScanIntervalMinutes, json!("60")),
+            (SettingKey::MaxConcurrentTranscodes, json!(0)),
             (SettingKey::GenreSeparators, json!([""])),
             (SettingKey::SplitExceptions, json!("AC/DC")),
         ] {
@@ -728,6 +774,8 @@ mod tests {
             }
         );
         assert_eq!(settings.connect.presence_grace(), Duration::from_secs(30));
+        assert_eq!(settings.streaming.max_concurrent_transcodes.get(), 2);
+        assert_eq!(settings.storage.transcode_cache_max_mb, 1024);
         assert_eq!(settings.scan.interval(), Some(Duration::from_mins(60)));
         assert_eq!(settings.tags.split_exceptions, Vec::<String>::new());
     }

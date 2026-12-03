@@ -3,9 +3,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use claveso_protocol::limits::COVER_SIZES;
-use claveso_protocol::{
-    API_VERSION, CONNECT_PROTOCOL_VERSION, ServerFeatures, ServerInfo, TranscodeProfile,
-};
+use claveso_protocol::{API_VERSION, CONNECT_PROTOCOL_VERSION, ServerFeatures, ServerInfo};
 
 use crate::auth::AuthService;
 use crate::catalog::{ArtworkService, CatalogService, Scanner};
@@ -37,6 +35,7 @@ pub struct AppState {
     settings: SettingsService,
     metrics: Metrics,
     ready: Arc<AtomicBool>,
+    transcoding: Arc<AtomicBool>,
     started_at: Instant,
     otel_export: bool,
 }
@@ -51,6 +50,13 @@ impl AppState {
         let auth = AuthService::new(db.clone(), settings.clone());
         let history = HistoryService::new(db.clone());
         let artwork = ArtworkService::new(db.clone(), config.storage.covers_dir(), metrics.clone());
+        let streaming = StreamingService::new(
+            db.clone(),
+            &config.streaming,
+            config.storage.transcodes_dir(),
+            &settings,
+            metrics.clone(),
+        );
         Self {
             login_limiter: AuthLimiters::new(settings.clone()),
             scanner: Scanner::new(
@@ -69,13 +75,14 @@ impl AppState {
                 auth.clone(),
                 artwork.clone(),
                 history.clone(),
+                streaming.clone(),
                 settings.clone(),
                 metrics.clone(),
             ),
             catalog,
             auth,
             artwork,
-            streaming: StreamingService::new(db.clone()),
+            streaming,
             history,
             settings,
             libraries,
@@ -83,6 +90,7 @@ impl AppState {
             db,
             metrics,
             ready: Arc::new(AtomicBool::new(true)),
+            transcoding: Arc::new(AtomicBool::new(true)),
             started_at: Instant::now(),
             otel_export: false,
         }
@@ -183,18 +191,27 @@ impl AppState {
         self.ready.store(ready, Ordering::Release);
     }
 
+    pub fn set_transcoding(&self, available: bool) {
+        self.transcoding.store(available, Ordering::Release);
+    }
+
     #[must_use]
     pub fn server_info(&self) -> ServerInfo {
+        let transcoding = self.transcoding.load(Ordering::Acquire);
         ServerInfo {
             name: "claveso".to_owned(),
             version: env!("CARGO_PKG_VERSION").to_owned(),
             api_version: API_VERSION.to_owned(),
             connect_protocol_version: CONNECT_PROTOCOL_VERSION,
-            transcode_profiles: Vec::<TranscodeProfile>::new(),
+            transcode_profiles: if transcoding {
+                crate::streaming::profiles()
+            } else {
+                Vec::new()
+            },
             cover_sizes: COVER_SIZES.to_vec(),
             features: ServerFeatures {
                 connect: true,
-                transcoding: false,
+                transcoding,
                 openapi: self.config.openapi.enabled,
             },
         }

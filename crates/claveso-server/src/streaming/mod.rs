@@ -1,11 +1,19 @@
 use std::path::{Path, PathBuf};
 
+use claveso_protocol::TranscodeProfile;
 use sqlx_otel::QueryAnnotateExt as _;
 use thiserror::Error;
 
 use crate::catalog::audio_content_type;
+use crate::config::StreamingConfig;
 use crate::db::Database;
 use crate::library::resolve_inside;
+use crate::metrics::Metrics;
+use crate::settings::SettingsService;
+
+pub mod transcode;
+
+pub use transcode::{PROFILES, Profile, Transcode, Transcoder};
 
 #[derive(Debug, Error)]
 pub enum StreamingError {
@@ -14,6 +22,22 @@ pub enum StreamingError {
 
     #[error("cannot resolve track file: {0}")]
     Io(#[from] std::io::Error),
+
+    #[error("cannot start ffmpeg: {0}")]
+    Ffmpeg(std::io::Error),
+}
+
+#[must_use]
+pub fn profiles() -> Vec<TranscodeProfile> {
+    PROFILES
+        .iter()
+        .map(|profile| TranscodeProfile {
+            id: profile.id().to_owned(),
+            codec: profile.codec().to_owned(),
+            container: profile.container().to_owned(),
+            bitrate_kbps: profile.bitrate_kbps(),
+        })
+        .collect()
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -25,12 +49,22 @@ pub struct TrackFile {
 #[derive(Debug, Clone)]
 pub struct StreamingService {
     db: Database,
+    transcoder: Transcoder,
 }
 
 impl StreamingService {
     #[must_use]
-    pub fn new(db: Database) -> Self {
-        Self { db }
+    pub fn new(
+        db: Database,
+        config: &StreamingConfig,
+        cache_dir: PathBuf,
+        settings: &SettingsService,
+        metrics: Metrics,
+    ) -> Self {
+        Self {
+            db,
+            transcoder: Transcoder::new(config, cache_dir, settings, metrics),
+        }
     }
 
     #[tracing::instrument(skip(self), err(level = "info"))]
@@ -61,6 +95,37 @@ impl StreamingService {
         let content_type = audio_content_type(&path).unwrap_or("application/octet-stream");
         Ok(Some(TrackFile { path, content_type }))
     }
+
+    #[tracing::instrument(skip(self), fields(profile = profile.id()), err(level = "info"))]
+    pub async fn transcode(
+        &self,
+        user_id: i64,
+        track_id: i64,
+        profile: Profile,
+        start_ms: u64,
+    ) -> Result<Option<Transcode>, StreamingError> {
+        let Some(file) = self.track_file(user_id, track_id).await? else {
+            return Ok(None);
+        };
+        Ok(Some(
+            self.transcoder
+                .open(track_id, &file.path, profile, start_ms)
+                .await?,
+        ))
+    }
+
+    pub async fn trim_cache(&self, max_bytes: Option<u64>) -> std::io::Result<u64> {
+        self.transcoder.trim_cache(max_bytes).await
+    }
+
+    pub async fn available(&self) -> bool {
+        self.transcoder.available().await
+    }
+
+    /// Cancels running `FFmpeg` processes and waits for them to be reaped.
+    pub async fn shutdown(&self) {
+        self.transcoder.shutdown().await;
+    }
 }
 
 #[cfg(test)]
@@ -68,6 +133,7 @@ mod tests {
     use lofty::prelude::ItemKey;
 
     use super::*;
+    use crate::config::StreamingConfig;
     use crate::library::LibraryService;
     use crate::testing::{TempDir, put, scan, user};
 
@@ -92,7 +158,17 @@ mod tests {
             .fetch_one(db.pool())
             .await
             .unwrap();
-        let streaming = StreamingService::new(db.clone());
+        let streaming = StreamingService::new(
+            db.clone(),
+            &StreamingConfig::default(),
+            std::path::PathBuf::from("/nonexistent"),
+            &crate::settings::SettingsService::new(
+                db.clone(),
+                crate::metrics::Metrics::new(),
+                crate::settings::Settings::default(),
+            ),
+            crate::metrics::Metrics::new(),
+        );
 
         let file = streaming
             .track_file(alice, track_id)
