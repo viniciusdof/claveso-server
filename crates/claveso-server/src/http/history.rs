@@ -3,7 +3,7 @@ use axum::extract::rejection::{JsonRejection, QueryRejection};
 use axum::extract::{Query, State};
 use claveso_protocol::limits::MAX_HISTORY_BATCH;
 use claveso_protocol::{
-    ApiErrorResponse, ApiResponse, HistoryEntry, HistoryQuery, HistoryReceipt, Page,
+    ApiErrorResponse, ApiResponse, HistoryEntry, HistoryReceipt, Page, PageQuery,
     RecordHistoryRequest,
 };
 use uuid::Uuid;
@@ -95,7 +95,7 @@ pub async fn record(
     description = "Newest first.",
     tag = "history",
     security(("bearer_auth" = [])),
-    params(HistoryQuery),
+    params(PageQuery),
     responses(
         (status = 200, description = "One page of playbacks", body = ApiResponse<Page<HistoryEntry>>),
         (status = 400, description = "Malformed query string", body = ApiErrorResponse),
@@ -106,7 +106,7 @@ pub async fn record(
 pub async fn list(
     State(state): State<AppState>,
     user: AuthUser,
-    query: Result<Query<HistoryQuery>, QueryRejection>,
+    query: Result<Query<PageQuery>, QueryRejection>,
 ) -> Result<Json<ApiResponse<Page<HistoryEntry>>>, HttpError> {
     let Query(query) = query?;
     let page = page_request(query.offset, query.limit)?;

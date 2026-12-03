@@ -30,5 +30,11 @@ pub const MAX_USERNAME_CHARS: usize = 100;
 /// Most tracks a Connect queue may hold.
 pub const MAX_QUEUE_LEN: usize = 10_000;
 
+/// Most entries a playlist may hold.
+pub const MAX_PLAYLIST_LEN: usize = 10_000;
+
+/// Longest playlist name, in characters.
+pub const MAX_PLAYLIST_NAME_CHARS: usize = 100;
+
 /// Loudest Connect volume; 0 is silent.
 pub const MAX_VOLUME: u8 = 100;

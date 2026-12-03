@@ -1,0 +1,478 @@
+use axum::Json;
+use axum::extract::rejection::{JsonRejection, PathRejection, QueryRejection};
+use axum::extract::{Path, Query, State};
+use axum::http::StatusCode;
+use claveso_protocol::{
+    ApiErrorResponse, ApiResponse, CreatePlaylistRequest, Id, Page, PageQuery, Playlist,
+    PlaylistDetail,
+};
+use json_patch::Patch;
+
+use super::catalog::{found, page_request};
+use crate::auth::AuthUser;
+use crate::http::error::{HttpError, field_error};
+use crate::playlists::PlaylistError;
+use crate::state::AppState;
+
+impl From<PlaylistError> for HttpError {
+    fn from(err: PlaylistError) -> Self {
+        let message = err.to_string();
+        match err {
+            PlaylistError::NotFound => Self::not_found("Playlist not found"),
+            PlaylistError::Conflict => {
+                Self::new(StatusCode::CONFLICT, "revision_conflict", message)
+            }
+            PlaylistError::InvalidPatch(_) => {
+                Self::new(StatusCode::UNPROCESSABLE_ENTITY, "invalid_patch", message)
+            }
+            PlaylistError::InvalidName => {
+                Self::validation(vec![field_error("name", "invalid", &message)])
+            }
+            PlaylistError::TooLong => {
+                Self::validation(vec![field_error("tracks", "too_long", &message)])
+            }
+            PlaylistError::UnknownTrack => {
+                Self::validation(vec![field_error("tracks", "unknown_track", &message)])
+            }
+            PlaylistError::Database(err) => Self::internal(&err),
+            PlaylistError::Clock(err) => Self::internal(&err),
+        }
+    }
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/v1/playlists",
+    operation_id = "listPlaylists",
+    summary = "List the user's playlists",
+    description = "Most recently changed first.",
+    tag = "playlists",
+    security(("bearer_auth" = [])),
+    params(PageQuery),
+    responses(
+        (status = 200, description = "One page of playlists", body = ApiResponse<Page<Playlist>>),
+        (status = 400, description = "Malformed query string", body = ApiErrorResponse),
+        (status = 401, description = "Missing, invalid or revoked token", body = ApiErrorResponse),
+        (status = 422, description = "Invalid paging", body = ApiErrorResponse)
+    )
+)]
+pub async fn list(
+    State(state): State<AppState>,
+    user: AuthUser,
+    params: Result<Query<PageQuery>, QueryRejection>,
+) -> Result<Json<ApiResponse<Page<Playlist>>>, HttpError> {
+    let Query(params) = params?;
+    let page = state
+        .playlists()
+        .list(user.user_id, page_request(params.offset, params.limit)?)
+        .await
+        .map_err(|err| HttpError::internal(&err))?;
+    Ok(Json(ApiResponse::new(page)))
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/v1/playlists",
+    operation_id = "createPlaylist",
+    summary = "Create a playlist",
+    tag = "playlists",
+    security(("bearer_auth" = [])),
+    request_body = CreatePlaylistRequest,
+    responses(
+        (status = 201, description = "The new playlist", body = ApiResponse<PlaylistDetail>),
+        (status = 400, description = "Malformed body", body = ApiErrorResponse),
+        (status = 401, description = "Missing, invalid or revoked token", body = ApiErrorResponse),
+        (status = 422, description = "Invalid name, more than 10000 tracks, or a track that is not accessible", body = ApiErrorResponse)
+    )
+)]
+pub async fn create(
+    State(state): State<AppState>,
+    user: AuthUser,
+    body: Result<Json<CreatePlaylistRequest>, JsonRejection>,
+) -> Result<(StatusCode, Json<ApiResponse<PlaylistDetail>>), HttpError> {
+    let Json(request) = body?;
+    let detail = state
+        .playlists()
+        .create(user.user_id, &request.name, &request.tracks)
+        .await?;
+    Ok((StatusCode::CREATED, Json(ApiResponse::new(detail))))
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/v1/playlists/{id}",
+    operation_id = "getPlaylist",
+    summary = "Get a playlist and its entries",
+    description = "Entries whose file is gone or whose library is not accessible keep their position, with `track` set to `null`.",
+    tag = "playlists",
+    security(("bearer_auth" = [])),
+    params(("id" = Id, Path, description = "Playlist id")),
+    responses(
+        (status = 200, description = "The playlist", body = ApiResponse<PlaylistDetail>),
+        (status = 400, description = "Malformed id", body = ApiErrorResponse),
+        (status = 401, description = "Missing, invalid or revoked token", body = ApiErrorResponse),
+        (status = 404, description = "No such playlist of this user", body = ApiErrorResponse)
+    )
+)]
+pub async fn get(
+    State(state): State<AppState>,
+    user: AuthUser,
+    id: Result<Path<Id>, PathRejection>,
+) -> Result<Json<ApiResponse<PlaylistDetail>>, HttpError> {
+    found(
+        state.playlists().get(user.user_id, id?.0.get()).await,
+        "Playlist",
+    )
+}
+
+#[utoipa::path(
+    patch,
+    path = "/api/v1/playlists/{id}",
+    operation_id = "patchPlaylist",
+    summary = "Edit a playlist with a JSON Patch",
+    description = "An RFC 6902 JSON Patch on the document `{\"name\": \"…\", \"revision\": 7, \"tracks\": [\"<track id>\", …]}`, applied atomically. `/tracks/N` is the entry at `position` N. Any operation other than `add` at `/tracks/-` or `replace` at `/name` must follow a leading `{\"op\": \"test\", \"path\": \"/revision\", \"value\": <current revision>}`; a failing `test` changes nothing and returns 409. Tracks new to the playlist must be accessible; unavailable entries can still be moved or removed. At most 10000 operations and 10000 tracks.",
+    tag = "playlists",
+    security(("bearer_auth" = [])),
+    params(("id" = Id, Path, description = "Playlist id")),
+    request_body(
+        content = Vec<serde_json::Value>,
+        content_type = "application/json-patch+json",
+        description = "RFC 6902 operations"
+    ),
+    responses(
+        (status = 200, description = "The edited playlist", body = ApiResponse<PlaylistDetail>),
+        (status = 400, description = "Malformed id or body", body = ApiErrorResponse),
+        (status = 401, description = "Missing, invalid or revoked token", body = ApiErrorResponse),
+        (status = 404, description = "No such playlist of this user", body = ApiErrorResponse),
+        (status = 409, description = "The playlist changed since the tested revision", body = ApiErrorResponse),
+        (status = 415, description = "Not a JSON body", body = ApiErrorResponse),
+        (status = 422, description = "Invalid operation or result", body = ApiErrorResponse)
+    )
+)]
+pub async fn patch(
+    State(state): State<AppState>,
+    user: AuthUser,
+    id: Result<Path<Id>, PathRejection>,
+    body: Result<Json<Patch>, JsonRejection>,
+) -> Result<Json<ApiResponse<PlaylistDetail>>, HttpError> {
+    let id = id?.0.get();
+    let Json(patch) = body?;
+    let result = state.playlists().patch(user.user_id, id, &patch).await;
+    state.metrics().playlist_edit(match &result {
+        Ok(_) => "applied",
+        Err(PlaylistError::Conflict) => "conflict",
+        Err(PlaylistError::NotFound) => "not_found",
+        Err(PlaylistError::Database(_) | PlaylistError::Clock(_)) => "failed",
+        Err(_) => "invalid",
+    });
+    Ok(Json(ApiResponse::new(result?)))
+}
+
+#[utoipa::path(
+    delete,
+    path = "/api/v1/playlists/{id}",
+    operation_id = "deletePlaylist",
+    summary = "Delete a playlist",
+    tag = "playlists",
+    security(("bearer_auth" = [])),
+    params(("id" = Id, Path, description = "Playlist id")),
+    responses(
+        (status = 204, description = "Deleted"),
+        (status = 400, description = "Malformed id", body = ApiErrorResponse),
+        (status = 401, description = "Missing, invalid or revoked token", body = ApiErrorResponse),
+        (status = 404, description = "No such playlist of this user", body = ApiErrorResponse)
+    )
+)]
+pub async fn delete(
+    State(state): State<AppState>,
+    user: AuthUser,
+    id: Result<Path<Id>, PathRejection>,
+) -> Result<StatusCode, HttpError> {
+    let deleted = state
+        .playlists()
+        .delete(user.user_id, id?.0.get())
+        .await
+        .map_err(|err| HttpError::internal(&err))?;
+    if deleted {
+        Ok(StatusCode::NO_CONTENT)
+    } else {
+        Err(HttpError::not_found("Playlist not found"))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use axum::body::Body;
+    use axum::http::{Method, Request, StatusCode, header};
+    use http_body_util::BodyExt as _;
+    use lofty::prelude::ItemKey;
+    use serde_json::{Value, json};
+    use tower::ServiceExt as _;
+
+    use crate::config::Config;
+    use crate::db::Database;
+    use crate::http::build_router;
+    use crate::settings::Settings;
+    use crate::state::AppState;
+    use crate::testing::{TempDir, put, scan};
+
+    const PATCH: &str = "application/json-patch+json";
+
+    struct Fixture {
+        _dir: TempDir,
+        app: axum::Router,
+        alice: String,
+        bob: String,
+        track: String,
+    }
+
+    async fn fixture() -> Fixture {
+        let state = AppState::new(
+            Config::default(),
+            Settings::default(),
+            Database::open_in_memory().await.unwrap(),
+        );
+        let alice = state
+            .auth()
+            .create_user("alice", "password", false)
+            .await
+            .unwrap();
+        state
+            .auth()
+            .create_user("bob", "password", false)
+            .await
+            .unwrap();
+        let dir = TempDir::new();
+        let root = dir.child("music");
+        put(
+            std::path::Path::new(&root),
+            "a.flac",
+            "silence.flac",
+            &[(ItemKey::TrackTitle, "One")],
+        );
+        let library = state.libraries().create("Music", &root).await.unwrap();
+        state
+            .libraries()
+            .set_access(library, &[alice])
+            .await
+            .unwrap();
+        scan(state.db(), &state.libraries().get(library).await.unwrap()).await;
+        let track: i64 = sqlx::query_scalar("SELECT id FROM tracks")
+            .fetch_one(state.db().pool())
+            .await
+            .unwrap();
+        let (alice, _) = state
+            .auth()
+            .login("alice", "password", "phone")
+            .await
+            .unwrap();
+        let (bob, _) = state
+            .auth()
+            .login("bob", "password", "phone")
+            .await
+            .unwrap();
+        Fixture {
+            _dir: dir,
+            app: build_router(state).unwrap(),
+            alice,
+            bob,
+            track: track.to_string(),
+        }
+    }
+
+    async fn call(
+        app: &axum::Router,
+        method: Method,
+        uri: &str,
+        token: &str,
+        body: Option<(&str, Value)>,
+    ) -> (StatusCode, Value) {
+        let mut request = Request::builder()
+            .method(method)
+            .uri(uri)
+            .header(header::AUTHORIZATION, format!("Bearer {token}"));
+        let body = match body {
+            Some((content_type, body)) => {
+                request = request.header(header::CONTENT_TYPE, content_type);
+                Body::from(body.to_string())
+            }
+            None => Body::empty(),
+        };
+        let response = app
+            .clone()
+            .oneshot(request.body(body).unwrap())
+            .await
+            .unwrap();
+        let status = response.status();
+        let bytes = response.into_body().collect().await.unwrap().to_bytes();
+        (
+            status,
+            serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+        )
+    }
+
+    #[tokio::test]
+    async fn playlists_are_created_edited_and_deleted_by_their_owner() {
+        let f = fixture().await;
+        let (status, created) = call(
+            &f.app,
+            Method::POST,
+            "/api/v1/playlists",
+            &f.alice,
+            Some((
+                "application/json",
+                json!({ "name": "Mix", "tracks": [f.track] }),
+            )),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED, "{created}");
+        let uri = format!(
+            "/api/v1/playlists/{}",
+            created["data"]["playlist"]["id"].as_str().unwrap()
+        );
+        assert_eq!(created["data"]["entries"][0]["track"]["title"], "One");
+
+        let (status, edited) = call(
+            &f.app,
+            Method::PATCH,
+            &uri,
+            &f.alice,
+            Some((
+                PATCH,
+                json!([
+                    { "op": "replace", "path": "/name", "value": "Road trip" },
+                    { "op": "add", "path": "/tracks/-", "value": f.track },
+                ]),
+            )),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{edited}");
+        assert_eq!(edited["data"]["playlist"]["name"], "Road trip");
+        assert_eq!(edited["data"]["playlist"]["revision"], 1);
+        assert_eq!(edited["data"]["entries"].as_array().unwrap().len(), 2);
+
+        let remove = |revision: i64| {
+            json!([
+                { "op": "test", "path": "/revision", "value": revision },
+                { "op": "remove", "path": "/tracks/0" },
+            ])
+        };
+        let (status, body) = call(
+            &f.app,
+            Method::PATCH,
+            &uri,
+            &f.alice,
+            Some((PATCH, remove(0))),
+        )
+        .await;
+        assert_eq!(
+            (status, &body["error"]["code"]),
+            (StatusCode::CONFLICT, &json!("revision_conflict"))
+        );
+        let unguarded = json!([{ "op": "remove", "path": "/tracks/0" }]);
+        let (status, body) = call(
+            &f.app,
+            Method::PATCH,
+            &uri,
+            &f.alice,
+            Some((PATCH, unguarded)),
+        )
+        .await;
+        assert_eq!(
+            (status, &body["error"]["code"]),
+            (StatusCode::UNPROCESSABLE_ENTITY, &json!("invalid_patch"))
+        );
+        let (status, _) = call(
+            &f.app,
+            Method::PATCH,
+            &uri,
+            &f.alice,
+            Some(("text/plain", remove(1))),
+        )
+        .await;
+        assert_eq!(status, StatusCode::UNSUPPORTED_MEDIA_TYPE);
+        let (status, body) = call(
+            &f.app,
+            Method::PATCH,
+            &uri,
+            &f.alice,
+            Some((PATCH, remove(1))),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+
+        let (status, listed) = call(&f.app, Method::GET, "/api/v1/playlists", &f.alice, None).await;
+        assert_eq!(
+            (status, &listed["data"]["total"]),
+            (StatusCode::OK, &json!(1))
+        );
+        let (status, _) = call(&f.app, Method::GET, &uri, &f.bob, None).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        let (status, _) = call(&f.app, Method::DELETE, &uri, &f.bob, None).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+
+        let (status, _) = call(&f.app, Method::DELETE, &uri, &f.alice, None).await;
+        assert_eq!(status, StatusCode::NO_CONTENT);
+        let (status, _) = call(&f.app, Method::GET, &uri, &f.alice, None).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+    }
+
+    #[tokio::test]
+    async fn invalid_playlists_are_rejected_per_field() {
+        let f = fixture().await;
+        for (body, field, code) in [
+            (json!({ "name": " " }), "name", "invalid"),
+            (
+                json!({ "name": "Mix", "tracks": ["1"] }),
+                "tracks",
+                "unknown_track",
+            ),
+        ] {
+            let (status, reply) = call(
+                &f.app,
+                Method::POST,
+                "/api/v1/playlists",
+                &f.alice,
+                Some(("application/json", body)),
+            )
+            .await;
+            assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+            let detail = &reply["error"]["details"][0];
+            assert_eq!(
+                (&detail["field"], &detail["code"]),
+                (&json!(field), &json!(code))
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn concurrent_appends_both_land() {
+        let f = fixture().await;
+        let (_, created) = call(
+            &f.app,
+            Method::POST,
+            "/api/v1/playlists",
+            &f.alice,
+            Some(("application/json", json!({ "name": "Mix" }))),
+        )
+        .await;
+        let uri = format!(
+            "/api/v1/playlists/{}",
+            created["data"]["playlist"]["id"].as_str().unwrap()
+        );
+        let append = || {
+            Some((
+                PATCH,
+                json!([{ "op": "add", "path": "/tracks/-", "value": f.track }]),
+            ))
+        };
+        let (first, second) = tokio::join!(
+            call(&f.app, Method::PATCH, &uri, &f.alice, append()),
+            call(&f.app, Method::PATCH, &uri, &f.alice, append()),
+        );
+        assert_eq!((first.0, second.0), (StatusCode::OK, StatusCode::OK));
+        let (_, detail) = call(&f.app, Method::GET, &uri, &f.alice, None).await;
+        assert_eq!(detail["data"]["entries"].as_array().unwrap().len(), 2);
+        assert_eq!(detail["data"]["playlist"]["revision"], 2);
+    }
+}

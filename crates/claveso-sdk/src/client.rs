@@ -5,10 +5,15 @@ use std::time::Duration;
 use bytes::Bytes;
 use claveso_protocol::{
     API_VERSION, Album, AlbumDetail, ApiResponse, Artist, ArtistDetail, ArtistListQuery,
-    ChangePasswordRequest, CoverQuery, CurrentUser, Device, HistoryEntry, HistoryQuery,
-    HistoryReceipt, Id, Library, ListQuery, LoginRequest, LoginResponse, Page, PlaybackEvent,
-    RecordHistoryRequest, ScanStatus, SearchQuery, SearchResults, ServerInfo, Track,
-    UpdateProfileRequest,
+    ChangePasswordRequest, CoverQuery, CreatePlaylistRequest, CurrentUser, Device, HistoryEntry,
+    HistoryReceipt, Id, Library, ListQuery, LoginRequest, LoginResponse, Page, PageQuery,
+    PlaybackEvent, Playlist, PlaylistDetail, RecordHistoryRequest, ScanStatus, SearchQuery,
+    SearchResults, ServerInfo, Track, UpdateProfileRequest,
+};
+use json_patch::jsonptr::PointerBuf;
+use json_patch::{
+    AddOperation, MoveOperation, Patch, PatchOperation, RemoveOperation, ReplaceOperation,
+    TestOperation,
 };
 use reqwest::{Method, RequestBuilder, Response, Url, header};
 use serde::de::DeserializeOwned;
@@ -370,7 +375,7 @@ impl Client {
     /// # Errors
     ///
     /// See [`SdkError`].
-    pub async fn history(&self, query: &HistoryQuery) -> Result<Page<HistoryEntry>, SdkError> {
+    pub async fn history(&self, query: &PageQuery) -> Result<Page<HistoryEntry>, SdkError> {
         self.data(self.request(Method::GET, "/history").query(query))
             .await
     }
@@ -432,6 +437,138 @@ impl Client {
     /// See [`SdkError`].
     pub async fn search(&self, query: &SearchQuery) -> Result<SearchResults, SdkError> {
         self.data(self.request(Method::GET, "/search").query(query))
+            .await
+    }
+
+    /// One page of the user's playlists, most recently changed first.
+    ///
+    /// # Errors
+    ///
+    /// See [`SdkError`].
+    pub async fn playlists(&self, query: &PageQuery) -> Result<Page<Playlist>, SdkError> {
+        self.data(self.request(Method::GET, "/playlists").query(query))
+            .await
+    }
+
+    /// A playlist and its entries; unavailable entries have no `track`.
+    ///
+    /// # Errors
+    ///
+    /// See [`SdkError`].
+    pub async fn playlist(&self, id: Id) -> Result<PlaylistDetail, SdkError> {
+        self.data(self.request(Method::GET, &format!("/playlists/{id}")))
+            .await
+    }
+
+    /// Creates a playlist.
+    ///
+    /// # Errors
+    ///
+    /// [`SdkError::Validation`] for a bad name, too many tracks or an inaccessible track.
+    pub async fn create_playlist(
+        &self,
+        name: &str,
+        tracks: &[Id],
+    ) -> Result<PlaylistDetail, SdkError> {
+        let body = CreatePlaylistRequest {
+            name: name.to_owned(),
+            tracks: tracks.to_vec(),
+        };
+        self.data(self.request(Method::POST, "/playlists").json(&body))
+            .await
+    }
+
+    /// Deletes a playlist.
+    ///
+    /// # Errors
+    ///
+    /// See [`SdkError`].
+    pub async fn delete_playlist(&self, id: Id) -> Result<(), SdkError> {
+        self.send(self.request(Method::DELETE, &format!("/playlists/{id}")))
+            .await?;
+        Ok(())
+    }
+
+    /// Applies a JSON Patch to `{name, revision, tracks}` atomically.
+    ///
+    /// # Errors
+    ///
+    /// [`SdkError::Api`] with status 409 when a `test` of the revision fails; reload and retry.
+    pub async fn patch_playlist(&self, id: Id, patch: &Patch) -> Result<PlaylistDetail, SdkError> {
+        let request = self
+            .request(Method::PATCH, &format!("/playlists/{id}"))
+            .header(header::CONTENT_TYPE, "application/json-patch+json")
+            .body(patch.to_string());
+        self.data(request).await
+    }
+
+    /// Renames a playlist.
+    ///
+    /// # Errors
+    ///
+    /// See [`Client::patch_playlist`].
+    pub async fn rename_playlist(&self, id: Id, name: &str) -> Result<PlaylistDetail, SdkError> {
+        let rename = PatchOperation::Replace(ReplaceOperation {
+            path: pointer(["name"]),
+            value: name.into(),
+        });
+        self.patch_playlist(id, &Patch(vec![rename])).await
+    }
+
+    /// Appends tracks to a playlist.
+    ///
+    /// # Errors
+    ///
+    /// See [`Client::patch_playlist`].
+    pub async fn add_to_playlist(&self, id: Id, tracks: &[Id]) -> Result<PlaylistDetail, SdkError> {
+        let ops = tracks
+            .iter()
+            .map(|track| {
+                PatchOperation::Add(AddOperation {
+                    path: pointer(["tracks", "-"]),
+                    value: track.to_string().into(),
+                })
+            })
+            .collect();
+        self.patch_playlist(id, &Patch(ops)).await
+    }
+
+    /// Removes the entry at `position`, if the playlist is still at `revision`.
+    ///
+    /// # Errors
+    ///
+    /// See [`Client::patch_playlist`].
+    pub async fn remove_from_playlist(
+        &self,
+        id: Id,
+        revision: i64,
+        position: usize,
+    ) -> Result<PlaylistDetail, SdkError> {
+        let remove = PatchOperation::Remove(RemoveOperation {
+            path: pointer(["tracks".to_owned(), position.to_string()]),
+        });
+        self.patch_playlist(id, &Patch(vec![test_revision(revision), remove]))
+            .await
+    }
+
+    /// Moves the entry at `from` to `to`, if the playlist is still at `revision`.
+    ///
+    /// # Errors
+    ///
+    /// See [`Client::patch_playlist`].
+    pub async fn move_in_playlist(
+        &self,
+        id: Id,
+        revision: i64,
+        from: usize,
+        to: usize,
+    ) -> Result<PlaylistDetail, SdkError> {
+        let entry = |position: usize| pointer(["tracks".to_owned(), position.to_string()]);
+        let moved = PatchOperation::Move(MoveOperation {
+            from: entry(from),
+            path: entry(to),
+        });
+        self.patch_playlist(id, &Patch(vec![test_revision(revision), moved]))
             .await
     }
 
@@ -549,6 +686,17 @@ impl Client {
         let response = self.send(request).await?;
         Ok(response.json::<ApiResponse<T>>().await?.data)
     }
+}
+
+fn pointer<T: Into<String>>(tokens: impl IntoIterator<Item = T>) -> PointerBuf {
+    PointerBuf::from_tokens(tokens.into_iter().map(Into::into))
+}
+
+fn test_revision(revision: i64) -> PatchOperation {
+    PatchOperation::Test(TestOperation {
+        path: pointer(["revision"]),
+        value: revision.into(),
+    })
 }
 
 #[cfg(test)]

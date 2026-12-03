@@ -8,6 +8,7 @@ publish = false
 bytes.workspace = true
 claveso-protocol.workspace = true
 futures-util.workspace = true
+json-patch.workspace = true
 reqwest.workspace = true
 serde.workspace = true
 serde_json.workspace = true

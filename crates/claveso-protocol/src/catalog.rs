@@ -210,6 +210,20 @@ pub struct Page<T> {
     pub limit: i64,
 }
 
+/// Paging for a list.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(
+    feature = "openapi",
+    derive(utoipa::IntoParams),
+    into_params(parameter_in = Query)
+)]
+pub struct PageQuery {
+    /// Index of the first item; defaults to 0.
+    pub offset: Option<i64>,
+    /// Items per page, 1 to 500; defaults to 50.
+    pub limit: Option<i64>,
+}
+
 /// Best matches for a search query, per kind.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]

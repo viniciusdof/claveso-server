@@ -285,7 +285,11 @@ impl CatalogService {
     }
 
     /// Keeps the order of `ids`; drops what the user cannot see.
-    async fn tracks_by_id(&self, user_id: i64, ids: &[i64]) -> Result<Vec<Track>, sqlx::Error> {
+    pub(crate) async fn tracks_by_id(
+        &self,
+        user_id: i64,
+        ids: &[i64],
+    ) -> Result<Vec<Track>, sqlx::Error> {
         let rows = sqlx::query!(
             r#"SELECT t.id AS "id!", t.library_id AS "library_id!", t.title AS "title!",
                       t.album_id AS "album_id", al.title AS "album_title?",

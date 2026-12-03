@@ -15,6 +15,7 @@ pub mod http;
 pub mod library;
 pub mod maintenance;
 pub mod metrics;
+pub mod playlists;
 pub mod settings;
 pub mod shutdown;
 pub mod state;

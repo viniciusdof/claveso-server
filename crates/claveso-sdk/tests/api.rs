@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use claveso_sdk::protocol::Id;
 use claveso_sdk::protocol::{
-    ArtistListQuery, HistoryQuery, ListQuery, PlaybackEvent, PlaybackKind, ScanStatus, SearchQuery,
+    ArtistListQuery, ListQuery, PageQuery, PlaybackEvent, PlaybackKind, ScanStatus, SearchQuery,
 };
 use claveso_sdk::{Client, SdkError};
 use common::{server, testdata};
@@ -80,6 +80,47 @@ async fn logs_in_browses_and_streams() {
 }
 
 #[tokio::test]
+async fn edits_playlists() {
+    let server = server("playlists").await.unwrap();
+    let mut client = Client::builder(&server.url).build().unwrap();
+    client.login("alice", "password", "phone").await.unwrap();
+    let album = client.albums(&ListQuery::default()).await.unwrap().items[0].id;
+    let track = client.album(album).await.unwrap().tracks[0].id;
+
+    let created = client.create_playlist("Mix", &[track]).await.unwrap();
+    let id = created.playlist.id;
+    client.rename_playlist(id, "Road trip").await.unwrap();
+    let grown = client.add_to_playlist(id, &[track, track]).await.unwrap();
+    assert_eq!(grown.playlist.revision, 2);
+    assert_eq!(grown.entries.len(), 3);
+    let moved = client.move_in_playlist(id, 2, 0, 2).await.unwrap();
+    assert_eq!(
+        moved.playlist.revision, 2,
+        "a move that changes nothing is no edit"
+    );
+    let shrunk = client.remove_from_playlist(id, 2, 0).await.unwrap();
+    assert_eq!(
+        (shrunk.playlist.name.as_str(), shrunk.entries.len()),
+        ("Road trip", 2)
+    );
+    assert!(matches!(
+        client.remove_from_playlist(id, 2, 0).await,
+        Err(SdkError::Api { status: 409, .. })
+    ));
+    assert_eq!(
+        client.playlists(&PageQuery::default()).await.unwrap().total,
+        1
+    );
+    assert_eq!(client.playlist(id).await.unwrap().entries.len(), 2);
+
+    client.delete_playlist(id).await.unwrap();
+    assert!(matches!(
+        client.playlist(id).await,
+        Err(SdkError::NotFound(_))
+    ));
+}
+
+#[tokio::test]
 async fn manages_the_account_and_devices() {
     let server = server("account").await.unwrap();
     let mut phone = Client::builder(&server.url).build().unwrap();
@@ -143,7 +184,7 @@ async fn records_history_and_lets_admins_scan() {
     assert_eq!((receipt.recorded, receipt.skipped), (1, 0));
     let again = alice.record_history(&[event]).await.unwrap();
     assert_eq!((again.recorded, again.skipped), (0, 1));
-    let history = alice.history(&HistoryQuery::default()).await.unwrap();
+    let history = alice.history(&PageQuery::default()).await.unwrap();
     assert_eq!(history.total, 1);
     assert_eq!(history.items[0].kind, PlaybackKind::Skip);
     assert_eq!(history.items[0].track_id, Some(track));

@@ -14,6 +14,7 @@ ferroid.workspace = true
 governor.workspace = true
 ipnet.workspace = true
 ignore.workspace = true
+json-patch.workspace = true
 image.workspace = true
 lofty.workspace = true
 opentelemetry.workspace = true

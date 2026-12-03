@@ -10,6 +10,7 @@ pub mod id;
 pub mod info;
 pub mod library;
 pub mod limits;
+pub mod playlist;
 
 use serde::{Deserialize, Serialize};
 
@@ -18,7 +19,7 @@ pub use auth::{
 };
 pub use catalog::{
     Album, AlbumDetail, AlbumRef, Artist, ArtistDetail, ArtistListQuery, ArtistRef, CoverQuery,
-    Credit, ListQuery, Page, Role, SearchQuery, SearchResults, Track,
+    Credit, ListQuery, Page, PageQuery, Role, SearchQuery, SearchResults, Track,
 };
 pub use connect::{
     ClientMessage, ConnectDevice, Playback, Repeat, ServerMessage, SessionChange, SessionCommand,
@@ -26,11 +27,12 @@ pub use connect::{
 };
 pub use error::{ApiError, ApiErrorResponse, FieldError};
 pub use history::{
-    HistoryEntry, HistoryQuery, HistoryReceipt, PlaybackEvent, PlaybackKind, RecordHistoryRequest,
+    HistoryEntry, HistoryReceipt, PlaybackEvent, PlaybackKind, RecordHistoryRequest,
 };
 pub use id::Id;
 pub use info::{HealthResponse, HealthStatus, ServerFeatures, ServerInfo, TranscodeProfile};
 pub use library::{Library, ScanReport, ScanStatus};
+pub use playlist::{CreatePlaylistRequest, Playlist, PlaylistDetail, PlaylistEntry};
 
 /// HTTP API version segment.
 pub const API_VERSION: &str = "v1";

@@ -8,4 +8,5 @@ extend-exclude = [
     "mutants.out*/",
     "deno.lock",
     "crates/claveso-server/static/**/*.min.js",
+    "crates/claveso-server/static/admin.css",
 ]

@@ -326,7 +326,7 @@ pub async fn search(
     Ok(Json(ApiResponse::new(results)))
 }
 
-fn found<T>(
+pub(super) fn found<T>(
     result: Result<Option<T>, sqlx::Error>,
     kind: &str,
 ) -> Result<Json<ApiResponse<T>>, HttpError> {

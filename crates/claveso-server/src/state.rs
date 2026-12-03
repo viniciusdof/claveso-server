@@ -15,6 +15,7 @@ use crate::http::auth::AuthLimiters;
 use crate::library::LibraryService;
 use crate::maintenance::Maintenance;
 use crate::metrics::Metrics;
+use crate::playlists::PlaylistService;
 use crate::settings::{Settings, SettingsService};
 use crate::streaming::StreamingService;
 
@@ -29,6 +30,7 @@ pub struct AppState {
     streaming: StreamingService,
     connect: ConnectService,
     history: HistoryService,
+    playlists: PlaylistService,
     scanner: Scanner,
     login_limiter: AuthLimiters,
     maintenance: Maintenance,
@@ -79,6 +81,7 @@ impl AppState {
                 settings.clone(),
                 metrics.clone(),
             ),
+            playlists: PlaylistService::new(db.clone(), catalog.clone()),
             catalog,
             auth,
             artwork,
@@ -135,6 +138,11 @@ impl AppState {
     #[must_use]
     pub fn catalog(&self) -> &CatalogService {
         &self.catalog
+    }
+
+    #[must_use]
+    pub fn playlists(&self) -> &PlaylistService {
+        &self.playlists
     }
 
     #[must_use]

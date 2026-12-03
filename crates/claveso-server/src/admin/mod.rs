@@ -1045,7 +1045,7 @@ mod tests {
 
         for (path, start) in [
             (SPLIT_JS_PATH, "export function splitTag"),
-            (ADMIN_CSS_PATH, ":root {"),
+            (ADMIN_CSS_PATH, "tailwindcss"),
         ] {
             let (status, headers, body) = send(&app, get_with(path, None)).await;
             assert_eq!(status, StatusCode::OK);

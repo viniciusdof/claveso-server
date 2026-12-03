@@ -64,6 +64,7 @@ pub struct Metrics {
     connect_sockets: opentelemetry::metrics::UpDownCounter<i64>,
     connect_commands: opentelemetry::metrics::Counter<u64>,
     history: opentelemetry::metrics::Counter<u64>,
+    playlist_edits: opentelemetry::metrics::Counter<u64>,
     settings_updates: opentelemetry::metrics::Counter<u64>,
     maintenance: opentelemetry::metrics::Counter<u64>,
     artwork_cache: opentelemetry::metrics::Gauge<u64>,
@@ -131,6 +132,10 @@ impl Metrics {
             history: meter
                 .u64_counter("claveso.history.playbacks")
                 .with_description("Reported playbacks, by whether they were stored")
+                .build(),
+            playlist_edits: meter
+                .u64_counter("claveso.playlists.edits")
+                .with_description("Playlist JSON Patch requests, by result")
                 .build(),
             settings_updates: meter
                 .u64_counter("claveso.settings.updates")
@@ -259,6 +264,16 @@ impl Metrics {
                 KeyValue::new("claveso.connect.command", command),
                 KeyValue::new("claveso.connect.result", result),
             ],
+        );
+    }
+
+    pub fn playlist_edit(&self, result: &'static str) {
+        self.playlist_edits.add(
+            1,
+            &[opentelemetry::KeyValue::new(
+                "claveso.playlists.result",
+                result,
+            )],
         );
     }
 

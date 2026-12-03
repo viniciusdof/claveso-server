@@ -63,17 +63,3 @@ pub struct HistoryEntry {
     /// Time actually listened.
     pub listened_ms: u64,
 }
-
-/// Paging for the history.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(
-    feature = "openapi",
-    derive(utoipa::IntoParams),
-    into_params(parameter_in = Query)
-)]
-pub struct HistoryQuery {
-    /// Index of the first item; defaults to 0.
-    pub offset: Option<i64>,
-    /// Items per page, 1 to 500; defaults to 50.
-    pub limit: Option<i64>,
-}

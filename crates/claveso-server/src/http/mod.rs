@@ -8,6 +8,7 @@ pub mod history;
 pub mod info;
 pub mod libraries;
 pub mod observe;
+pub mod playlists;
 pub mod streaming;
 
 use axum::http::HeaderValue;
@@ -61,7 +62,8 @@ impl Modify for SecurityAddon {
         (name = "catalog", description = "Artists, albums, tracks and search"),
         (name = "streaming", description = "Audio delivery"),
         (name = "connect", description = "Real-time playback sessions"),
-        (name = "history", description = "Listening history")
+        (name = "history", description = "Listening history"),
+        (name = "playlists", description = "The user's playlists")
     )
 )]
 pub struct ApiDoc;
@@ -95,6 +97,8 @@ pub fn build_router(state: AppState) -> Result<Router, ServerError> {
         .routes(routes!(connect::connect))
         .routes(routes!(history::record, history::list))
         .routes(routes!(catalog::search))
+        .routes(routes!(playlists::list, playlists::create))
+        .routes(routes!(playlists::get, playlists::patch, playlists::delete))
         .with_state(state)
         .split_for_parts();
 
@@ -309,8 +313,8 @@ mod tests {
     async fn openapi_documents_the_enforced_limits() {
         use claveso_protocol::limits::{
             COVER_SIZES, DEFAULT_PAGE_LIMIT, DEFAULT_SEARCH_LIMIT, MAX_DEVICE_NAME_CHARS,
-            MAX_HISTORY_BATCH, MAX_PAGE_LIMIT, MAX_SEARCH_LIMIT, MAX_SEARCH_QUERY_CHARS,
-            MAX_USERNAME_CHARS,
+            MAX_HISTORY_BATCH, MAX_PAGE_LIMIT, MAX_PLAYLIST_LEN, MAX_PLAYLIST_NAME_CHARS,
+            MAX_SEARCH_LIMIT, MAX_SEARCH_QUERY_CHARS, MAX_USERNAME_CHARS,
         };
 
         let app = build_router(test_state(Config::default()).await).unwrap();
@@ -372,6 +376,14 @@ mod tests {
             (
                 property("UpdateProfileRequest", "username"),
                 vec![format!("1 to {MAX_USERNAME_CHARS} characters")],
+            ),
+            (
+                property("CreatePlaylistRequest", "name"),
+                vec![format!("1 to {MAX_PLAYLIST_NAME_CHARS} characters")],
+            ),
+            (
+                property("CreatePlaylistRequest", "tracks"),
+                vec![format!("at most {MAX_PLAYLIST_LEN}")],
             ),
         ];
         for (description, expected) in cases {

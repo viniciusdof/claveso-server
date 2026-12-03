@@ -196,6 +196,26 @@ CREATE TRIGGER tracks_fts_delete AFTER DELETE ON tracks BEGIN
     DELETE FROM tracks_fts WHERE rowid = old.id;
 END;
 
+CREATE TABLE playlists (
+    id         INTEGER PRIMARY KEY,
+    user_id    INTEGER NOT NULL REFERENCES users (id) ON DELETE CASCADE,
+    name       TEXT    NOT NULL,
+    revision   INTEGER NOT NULL DEFAULT 0,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+) STRICT;
+
+CREATE INDEX playlists_user_id_idx ON playlists (user_id);
+
+CREATE TABLE playlist_tracks (
+    playlist_id INTEGER NOT NULL REFERENCES playlists (id) ON DELETE CASCADE,
+    position    INTEGER NOT NULL,
+    track_id    INTEGER NOT NULL REFERENCES tracks (id) ON DELETE CASCADE,
+    PRIMARY KEY (playlist_id, position)
+) STRICT, WITHOUT ROWID;
+
+CREATE INDEX playlist_tracks_track_id_idx ON playlist_tracks (track_id);
+
 CREATE TABLE playback_events (
     id          INTEGER PRIMARY KEY,
     client_id   BLOB    NOT NULL CHECK (length(client_id) = 16),
