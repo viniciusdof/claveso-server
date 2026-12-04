@@ -200,9 +200,23 @@ function setInput(page, selector, value) {
     );
 }
 
+// Its "save password?" prompt hides the page, and hidden pages drop key presses.
+async function launchWithoutPasswordManager() {
+    const profile = await Deno.makeTempDir();
+    await Deno.mkdir(`${profile}/Default`);
+    await Deno.writeTextFile(
+        `${profile}/Default/Preferences`,
+        JSON.stringify({
+            credentials_enable_service: false,
+            profile: { password_manager_enabled: false },
+        }),
+    );
+    return { browser: await launch({ args: [`--user-data-dir=${profile}`] }), profile };
+}
+
 Deno.test("admin flows in Chromium", async (t) => {
     const server = await startServer();
-    const browser = await launch();
+    const { browser, profile } = await launchWithoutPasswordManager();
     const page = await browser.newPage();
     const errors = [];
     page.addEventListener(
@@ -494,6 +508,7 @@ Deno.test("admin flows in Chromium", async (t) => {
         assertEquals(errors, [], `unexpected browser errors: ${errors.join("\n")}`);
     } finally {
         await browser.close();
+        await Deno.remove(profile, { recursive: true });
         await server.stop();
     }
 });
