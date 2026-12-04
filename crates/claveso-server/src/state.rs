@@ -5,6 +5,7 @@ use std::time::{Duration, Instant};
 use claveso_protocol::limits::COVER_SIZES;
 use claveso_protocol::{API_VERSION, CONNECT_PROTOCOL_VERSION, ServerFeatures, ServerInfo};
 
+use crate::analysis::AnalysisService;
 use crate::auth::AuthService;
 use crate::catalog::{ArtworkService, CatalogService, Scanner};
 use crate::config::Config;
@@ -28,6 +29,7 @@ pub struct AppState {
     catalog: CatalogService,
     artwork: ArtworkService,
     streaming: StreamingService,
+    analysis: AnalysisService,
     connect: ConnectService,
     history: HistoryService,
     playlists: PlaylistService,
@@ -59,6 +61,12 @@ impl AppState {
             &settings,
             metrics.clone(),
         );
+        let analysis = AnalysisService::new(
+            db.clone(),
+            config.streaming.ffmpeg_path.clone(),
+            settings.clone(),
+            metrics.clone(),
+        );
         Self {
             login_limiter: AuthLimiters::new(settings.clone()),
             scanner: Scanner::new(
@@ -86,6 +94,7 @@ impl AppState {
             auth,
             artwork,
             streaming,
+            analysis,
             history,
             settings,
             libraries,
@@ -156,6 +165,11 @@ impl AppState {
     }
 
     #[must_use]
+    pub fn analysis(&self) -> &AnalysisService {
+        &self.analysis
+    }
+
+    #[must_use]
     pub fn connect(&self) -> &ConnectService {
         &self.connect
     }
@@ -221,6 +235,7 @@ impl AppState {
                 connect: true,
                 transcoding,
                 openapi: self.config.openapi.enabled,
+                analysis: transcoding && self.settings.current().analysis.workers > 0,
             },
         }
     }

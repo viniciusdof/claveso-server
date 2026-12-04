@@ -163,6 +163,20 @@ CREATE TABLE track_artists (
 
 CREATE INDEX track_artists_artist_id_idx ON track_artists (artist_id);
 
+-- Valid while the file keeps this size and mtime; energy is 10^(LUFS/10), so album loudness needs no log().
+CREATE TABLE track_analysis (
+    track_id         INTEGER PRIMARY KEY REFERENCES tracks (id) ON DELETE CASCADE,
+    file_modified_at INTEGER NOT NULL,
+    file_size_bytes  INTEGER NOT NULL,
+    loudness_lufs    REAL,
+    energy           REAL    CHECK (energy >= 0),
+    true_peak        REAL    CHECK (true_peak >= 0),
+    waveform         BLOB,
+    error            TEXT,
+    analyzed_at      INTEGER NOT NULL,
+    CHECK ((error IS NULL) = (energy IS NOT NULL AND true_peak IS NOT NULL AND waveform IS NOT NULL))
+) STRICT;
+
 CREATE TABLE genres (
     id   INTEGER PRIMARY KEY,
     name TEXT    NOT NULL COLLATE NOCASE UNIQUE

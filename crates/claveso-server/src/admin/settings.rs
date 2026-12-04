@@ -13,12 +13,13 @@ use crate::state::AppState;
 
 const HISTORY_PAGE: i64 = 50;
 
-pub(super) const SECTIONS: [(&str, &str); 7] = [
+pub(super) const SECTIONS: [(&str, &str); 8] = [
     ("security", "Sign-in & security"),
     ("scanning", "Scanning"),
     ("tags", "Splitting tags"),
     ("connect", "Connect"),
     ("streaming", "Streaming"),
+    ("analysis", "Audio analysis"),
     ("storage", "Storage"),
     ("server", "Server"),
 ];
@@ -41,6 +42,7 @@ fn keys(section: &str) -> &'static [SettingKey] {
         ],
         "connect" => &[SettingKey::PresenceGraceSecs],
         "streaming" => &[SettingKey::MaxConcurrentTranscodes],
+        "analysis" => &[SettingKey::AnalysisWorkers],
         "storage" => &[
             SettingKey::CoverCacheMaxMb,
             SettingKey::TranscodeCacheMaxMb,
@@ -119,6 +121,10 @@ const fn describe(key: SettingKey) -> (&'static str, &'static str) {
         SettingKey::MaxConcurrentTranscodes => (
             "Simultaneous transcodes",
             "Extra requests wait for a free slot; lowering it lets running transcodes finish.",
+        ),
+        SettingKey::AnalysisWorkers => (
+            "Simultaneous analyses",
+            "Tracks measured at once in the background; 0 turns analysis off.",
         ),
     }
 }
@@ -205,6 +211,9 @@ fn lede(section: &str) -> &'static str {
         }
         "connect" => "How sessions behave when a device drops off the network.",
         "streaming" => "Limits for on-demand transcoding.",
+        "analysis" => {
+            "Loudness for volume normalization and waveforms for seek bars, measured with FFmpeg after each scan."
+        }
         "storage" => "How much space caches and history may use.",
         _ => "",
     }

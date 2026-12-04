@@ -37,5 +37,6 @@ pub async fn shutdown_signal(state: AppState, signalled: CancellationToken) {
 
     state.set_ready(false);
     state.streaming().shutdown().await;
+    state.analysis().shutdown().await;
     signalled.cancel();
 }

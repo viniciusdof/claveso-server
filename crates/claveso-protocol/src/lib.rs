@@ -19,7 +19,8 @@ pub use auth::{
 };
 pub use catalog::{
     Album, AlbumDetail, AlbumRef, Artist, ArtistDetail, ArtistListQuery, ArtistRef, CoverQuery,
-    Credit, ListQuery, Page, PageQuery, Role, SearchQuery, SearchResults, Track,
+    Credit, ListQuery, Page, PageQuery, ReplayGain, Role, SearchQuery, SearchResults, Track,
+    Waveform,
 };
 pub use connect::{
     ClientMessage, ConnectDevice, Playback, Repeat, ServerMessage, SessionChange, SessionCommand,

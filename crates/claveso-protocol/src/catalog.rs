@@ -145,7 +145,7 @@ pub struct Album {
 }
 
 /// An album with its tracks.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct AlbumDetail {
     /// The album.
@@ -155,7 +155,7 @@ pub struct AlbumDetail {
 }
 
 /// A playable track.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct Track {
     /// Track id.
@@ -194,6 +194,30 @@ pub struct Track {
     pub musicbrainz_recording_id: Option<String>,
     /// `MusicBrainz` track id.
     pub musicbrainz_track_id: Option<String>,
+    /// Loudness normalization; `null` until analysed, or for a silent track.
+    pub replay_gain: Option<ReplayGain>,
+}
+
+/// `ReplayGain` 2.0 values, relative to -18 LUFS.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct ReplayGain {
+    /// Gain to apply to this track, in dB.
+    pub track_gain_db: f64,
+    /// True peak of this track, as a linear sample value where 1.0 is full scale.
+    pub track_peak: f64,
+    /// Gain for album playback, from every track of the album; `null` until all are analysed.
+    pub album_gain_db: Option<f64>,
+    /// Highest true peak across the album, as a linear sample value.
+    pub album_peak: Option<f64>,
+}
+
+/// The shape of a track's audio, for drawing a seek bar.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct Waveform {
+    /// 1000 peaks of the absolute amplitude, 0 to 255, spread evenly over the track.
+    pub peaks: Vec<u8>,
 }
 
 /// One page of a list.
@@ -225,7 +249,7 @@ pub struct PageQuery {
 }
 
 /// Best matches for a search query, per kind.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct SearchResults {
     /// Matching artists.

@@ -58,6 +58,7 @@ pub struct Metrics {
     logins: opentelemetry::metrics::Counter<u64>,
     scan_duration: opentelemetry::metrics::Histogram<f64>,
     scan_files: opentelemetry::metrics::Counter<u64>,
+    analysis_duration: opentelemetry::metrics::Histogram<f64>,
     artwork: opentelemetry::metrics::Counter<u64>,
     streams: opentelemetry::metrics::Counter<u64>,
     transcodes: opentelemetry::metrics::Counter<u64>,
@@ -104,6 +105,12 @@ impl Metrics {
                 .with_unit("s")
                 .with_description("Duration of library scans")
                 .with_boundaries(vec![0.1, 0.5, 1.0, 5.0, 15.0, 60.0, 300.0, 900.0, 3600.0])
+                .build(),
+            analysis_duration: meter
+                .f64_histogram("claveso.analysis.duration")
+                .with_unit("s")
+                .with_description("Duration of track loudness and waveform analyses, by result")
+                .with_boundaries(vec![0.1, 0.5, 1.0, 2.5, 5.0, 10.0, 30.0, 60.0, 300.0])
                 .build(),
             scan_files: meter
                 .u64_counter("claveso.scan.files")
@@ -236,6 +243,15 @@ impl Metrics {
                 "claveso.streaming.result",
                 outcome,
             )],
+        );
+    }
+
+    pub fn analysis(&self, result: &'static str, elapsed: Duration) {
+        use opentelemetry::KeyValue;
+
+        self.analysis_duration.record(
+            elapsed.as_secs_f64(),
+            &[KeyValue::new("claveso.analysis.result", result)],
         );
     }
 

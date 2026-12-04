@@ -78,6 +78,10 @@ async fn logs_in_browses_and_streams() {
         client.track(claveso_sdk::protocol::Id::from(1)).await,
         Err(SdkError::NotFound(_))
     ));
+    assert!(matches!(
+        client.waveform(track.id).await,
+        Err(SdkError::NotFound(_))
+    ));
 }
 
 #[tokio::test]

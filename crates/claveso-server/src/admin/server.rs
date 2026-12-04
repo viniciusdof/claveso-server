@@ -1,6 +1,7 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use crate::analysis::Progress;
 use crate::config::LogFormat;
 use crate::http::error::HttpError;
 use crate::state::AppState;
@@ -82,8 +83,33 @@ pub(super) fn warnings(state: &AppState) -> Vec<&'static str> {
     warnings
 }
 
+fn analysis(progress: Progress, ffmpeg: bool, workers: u32) -> String {
+    let Progress {
+        tracks,
+        analyzed,
+        failed,
+    } = progress;
+    let state = match (ffmpeg, workers) {
+        (false, _) => "off, FFmpeg is missing",
+        (true, 0) => "off",
+        (true, _) if analyzed + failed < tracks => "running",
+        (true, _) => "done",
+    };
+    let failed = if failed > 0 {
+        format!(", {failed} failed")
+    } else {
+        String::new()
+    };
+    format!("{state}: {analyzed} of {tracks} tracks{failed}")
+}
+
 pub(super) async fn view(state: &AppState) -> Result<ServerView, HttpError> {
     let config = state.config();
+    let progress = state
+        .analysis()
+        .progress()
+        .await
+        .map_err(|err| HttpError::internal(&err))?;
     let storage = &config.storage;
     let (database, covers) = disk_usage(storage.database_path(), storage.covers_dir()).await?;
     let server = &config.server;
@@ -116,6 +142,14 @@ pub(super) async fn view(state: &AppState) -> Result<ServerView, HttpError> {
         ("Data folder", display(&storage.data_dir)),
         ("Database size", megabytes(database)),
         ("Cover cache size", megabytes(covers)),
+        (
+            "Audio analysis",
+            analysis(
+                progress,
+                state.server_info().features.transcoding,
+                state.settings().current().analysis.workers,
+            ),
+        ),
         (
             "API docs",
             if config.openapi.enabled {
@@ -160,5 +194,24 @@ mod tests {
         assert_eq!(uptime(Duration::from_mins(61)), "1 h 1 min");
         assert_eq!(uptime(Duration::from_hours(25)), "1 d 1 h");
         assert_eq!(megabytes(1_572_864), "1.5 MiB");
+    }
+
+    #[test]
+    fn analysis_progress_says_why_it_is_not_running() {
+        let progress = |analyzed, failed| Progress {
+            tracks: 10,
+            analyzed,
+            failed,
+        };
+        assert_eq!(analysis(progress(4, 0), true, 1), "running: 4 of 10 tracks");
+        assert_eq!(
+            analysis(progress(8, 2), true, 2),
+            "done: 8 of 10 tracks, 2 failed"
+        );
+        assert_eq!(analysis(progress(4, 0), true, 0), "off: 4 of 10 tracks");
+        assert_eq!(
+            analysis(progress(0, 0), false, 1),
+            "off, FFmpeg is missing: 0 of 10 tracks"
+        );
     }
 }

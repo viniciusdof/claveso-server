@@ -246,7 +246,7 @@ pub enum SmartLimit {
 }
 
 /// A playlist with its entries in order.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct PlaylistDetail {
     /// The playlist.
@@ -256,7 +256,7 @@ pub struct PlaylistDetail {
 }
 
 /// One entry of a playlist.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct PlaylistEntry {
     /// Index in the playlist, the `N` of `/tracks/N` in a JSON Patch.

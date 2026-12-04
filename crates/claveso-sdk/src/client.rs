@@ -8,7 +8,7 @@ use claveso_protocol::{
     ChangePasswordRequest, CoverQuery, CreatePlaylistRequest, CurrentUser, Device, HistoryEntry,
     HistoryReceipt, Id, Library, ListQuery, LoginRequest, LoginResponse, Page, PageQuery,
     PlaybackEvent, Playlist, PlaylistDetail, RecordHistoryRequest, ScanStatus, SearchQuery,
-    SearchResults, ServerInfo, SmartRules, Track, UpdateProfileRequest,
+    SearchResults, ServerInfo, SmartRules, Track, UpdateProfileRequest, Waveform,
 };
 use json_patch::jsonptr::PointerBuf;
 use json_patch::{
@@ -427,6 +427,16 @@ impl Client {
     /// See [`SdkError`].
     pub async fn track(&self, id: Id) -> Result<Track, SdkError> {
         self.data(self.request(Method::GET, &format!("/tracks/{id}")))
+            .await
+    }
+
+    /// A track's waveform, for drawing a seek bar.
+    ///
+    /// # Errors
+    ///
+    /// [`SdkError::NotFound`] until the server has analysed the track.
+    pub async fn waveform(&self, id: Id) -> Result<Waveform, SdkError> {
+        self.data(self.request(Method::GET, &format!("/tracks/{id}/waveform")))
             .await
     }
 

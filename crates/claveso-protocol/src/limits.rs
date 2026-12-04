@@ -51,5 +51,8 @@ pub const MAX_RULE_TEXT_CHARS: usize = 200;
 /// Longest `in_last` window of a smart playlist condition, in days.
 pub const MAX_RULE_DAYS: u32 = 36_500;
 
+/// Peaks in a track waveform.
+pub const WAVEFORM_PEAKS: usize = 1000;
+
 /// Loudest Connect volume; 0 is silent.
 pub const MAX_VOLUME: u8 = 100;

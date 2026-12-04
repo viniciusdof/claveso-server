@@ -1,6 +1,7 @@
 use super::{CatalogService, search};
+use crate::analysis::measure::{gain_db, gain_from_energy};
 use claveso_protocol::{
-    Album, AlbumDetail, AlbumRef, Artist, ArtistDetail, ArtistRef, Credit, Page, Role,
+    Album, AlbumDetail, AlbumRef, Artist, ArtistDetail, ArtistRef, Credit, Page, ReplayGain, Role,
     SearchResults, Track,
 };
 use sqlx::types::Json;
@@ -311,11 +312,26 @@ impl CatalogService {
                         AS "credits!: Json<Vec<Credit>>",
                       (SELECT json_group_array(g.name ORDER BY g.name)
                        FROM track_genres tg JOIN genres g ON g.id = tg.genre_id
-                       WHERE tg.track_id = t.id) AS "genres!: Json<Vec<String>>"
+                       WHERE tg.track_id = t.id) AS "genres!: Json<Vec<String>>",
+                      a.loudness_lufs, a.true_peak,
+                      (SELECT CASE WHEN COUNT(*) = COUNT(a2.track_id)
+                                   THEN json_object(
+                                       'energy', SUM(t2.duration_ms * a2.energy) / SUM(t2.duration_ms),
+                                       'peak', MAX(a2.true_peak))
+                              END
+                       FROM tracks t2
+                       LEFT JOIN track_analysis a2 ON a2.track_id = t2.id AND a2.error IS NULL
+                                                   AND a2.file_modified_at = t2.file_modified_at
+                                                   AND a2.file_size_bytes = t2.file_size_bytes
+                       WHERE t2.album_id = t.album_id AND t2.missing_at IS NULL)
+                        AS "album_loudness: Json<AlbumLoudness>"
                FROM json_each(?1) ids
                JOIN tracks t ON t.id = ids.value
                JOIN library_permissions p ON p.library_id = t.library_id AND p.user_id = ?2
                LEFT JOIN albums al ON al.id = t.album_id
+               LEFT JOIN track_analysis a ON a.track_id = t.id AND a.error IS NULL
+                                         AND a.file_modified_at = t.file_modified_at
+                                         AND a.file_size_bytes = t.file_size_bytes
                WHERE t.missing_at IS NULL
                ORDER BY ids.key"#,
             Json(ids),
@@ -351,9 +367,30 @@ impl CatalogService {
                 isrc: row.isrc,
                 musicbrainz_recording_id: row.musicbrainz_recording_id,
                 musicbrainz_track_id: row.musicbrainz_track_id,
+                replay_gain: replay_gain(
+                    row.loudness_lufs.zip(row.true_peak),
+                    row.album_loudness.map(|album| album.0),
+                ),
             })
             .collect())
     }
+}
+
+#[derive(Debug, serde::Deserialize)]
+struct AlbumLoudness {
+    energy: Option<f64>,
+    peak: Option<f64>,
+}
+
+fn replay_gain(track: Option<(f64, f64)>, album: Option<AlbumLoudness>) -> Option<ReplayGain> {
+    let (lufs, track_peak) = track?;
+    let album = album.and_then(|album| Some((gain_from_energy(album.energy?)?, album.peak?)));
+    Some(ReplayGain {
+        track_gain_db: gain_db(lufs),
+        track_peak,
+        album_gain_db: album.map(|(gain, _)| gain),
+        album_peak: album.map(|(_, peak)| peak),
+    })
 }
 
 #[cfg(test)]

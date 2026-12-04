@@ -14,7 +14,7 @@ use claveso_protocol::limits::{
 };
 use claveso_protocol::{
     Album, AlbumDetail, ApiErrorResponse, ApiResponse, Artist, ArtistDetail, ArtistListQuery,
-    CoverQuery, Id, ListQuery, Page, SearchQuery, SearchResults, Track,
+    CoverQuery, Id, ListQuery, Page, SearchQuery, SearchResults, Track, Waveform,
 };
 
 const COVER_CACHE_CONTROL: &str = "private, no-cache";
@@ -287,6 +287,34 @@ pub async fn get_track(
 
 #[utoipa::path(
     get,
+    path = "/api/v1/tracks/{id}/waveform",
+    operation_id = "getTrackWaveform",
+    summary = "Get a track's waveform",
+    description = "Measured in the background after a scan, so a new track has none for a while.",
+    tag = "catalog",
+    security(("bearer_auth" = [])),
+    params(("id" = Id, Path, description = "Track id")),
+    responses(
+        (status = 200, description = "The waveform", body = ApiResponse<Waveform>),
+        (status = 400, description = "Malformed id", body = ApiErrorResponse),
+        (status = 401, description = "Missing, invalid or revoked token", body = ApiErrorResponse),
+        (status = 404, description = "No such track in the user's libraries, or not analysed (yet)", body = ApiErrorResponse)
+    )
+)]
+pub async fn get_track_waveform(
+    State(state): State<AppState>,
+    user: AuthUser,
+    id: Result<Path<Id>, PathRejection>,
+) -> Result<Json<ApiResponse<Waveform>>, HttpError> {
+    let peaks = state.analysis().waveform(user.user_id, id?.0.get()).await;
+    found(
+        peaks.map(|peaks| peaks.map(|peaks| Waveform { peaks })),
+        "Waveform",
+    )
+}
+
+#[utoipa::path(
+    get,
     path = "/api/v1/search",
     operation_id = "search",
     summary = "Search artists, albums and tracks",
@@ -378,6 +406,60 @@ mod tests {
         let status = response.status();
         let bytes = response.into_body().collect().await.unwrap().to_bytes();
         (status, serde_json::from_slice(&bytes).unwrap())
+    }
+
+    #[tokio::test]
+    async fn waveforms_appear_once_a_track_is_analysed() {
+        let state = AppState::new(
+            Config::default(),
+            Settings::default(),
+            Database::open_in_memory().await.unwrap(),
+        );
+        let alice = state
+            .auth()
+            .create_user("alice", "password", false)
+            .await
+            .unwrap();
+        let dir = TempDir::new();
+        let root = dir.child("music");
+        put(std::path::Path::new(&root), "a.flac", "silence.flac", &[]);
+        let id = state.libraries().create("Music", &root).await.unwrap();
+        state.libraries().set_access(id, &[alice]).await.unwrap();
+        scan(state.db(), &state.libraries().get(id).await.unwrap()).await;
+        let track: i64 = sqlx::query_scalar("SELECT id FROM tracks")
+            .fetch_one(state.db().pool())
+            .await
+            .unwrap();
+        let (token, _) = state
+            .auth()
+            .login("alice", "password", "phone")
+            .await
+            .unwrap();
+        let db = state.db().clone();
+        let app = build_router(state).unwrap();
+        let uri = format!("/api/v1/tracks/{track}/waveform");
+
+        let (status, _) = get(&app, &uri, Some(&token)).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "not analysed yet");
+        sqlx::query(
+            "INSERT INTO track_analysis (track_id, file_modified_at, file_size_bytes, loudness_lufs,
+                                         energy, true_peak, waveform, analyzed_at)
+             SELECT id, file_modified_at, file_size_bytes, -20.0, 0.01, 0.5, zeroblob(1000), 0
+             FROM tracks",
+        )
+        .execute(db.pool())
+        .await
+        .unwrap();
+        let (status, body) = get(&app, &uri, Some(&token)).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["data"]["peaks"].as_array().unwrap().len(), 1000);
+        let (_, body) = get(&app, &format!("/api/v1/tracks/{track}"), Some(&token)).await;
+        assert_eq!(body["data"]["replay_gain"]["track_gain_db"], 2.0);
+        assert_eq!(
+            body["data"]["replay_gain"]["album_gain_db"],
+            Value::Null,
+            "no album"
+        );
     }
 
     #[tokio::test]

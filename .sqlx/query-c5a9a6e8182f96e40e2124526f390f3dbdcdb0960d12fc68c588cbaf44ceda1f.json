@@ -1,0 +1,74 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT t.id AS \"id!\", l.root_path, t.relative_path, t.file_modified_at,\n                      t.file_size_bytes\n               FROM tracks t\n               JOIN libraries l ON l.id = t.library_id\n               LEFT JOIN track_analysis a ON a.track_id = t.id\n               WHERE t.missing_at IS NULL\n                 AND (a.track_id IS NULL OR a.file_modified_at != t.file_modified_at\n                      OR a.file_size_bytes != t.file_size_bytes\n                      OR (a.error IS NOT NULL AND a.analyzed_at < ?1))\n               ORDER BY t.id DESC LIMIT ?2",
+  "describe": {
+    "columns": [
+      {
+        "name": "id!",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "tracks",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "name": "root_path",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "libraries",
+            "name": "root_path"
+          }
+        }
+      },
+      {
+        "name": "relative_path",
+        "ordinal": 2,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "tracks",
+            "name": "relative_path"
+          }
+        }
+      },
+      {
+        "name": "file_modified_at",
+        "ordinal": 3,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "tracks",
+            "name": "file_modified_at"
+          }
+        }
+      },
+      {
+        "name": "file_size_bytes",
+        "ordinal": 4,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "tracks",
+            "name": "file_size_bytes"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": [
+      null,
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "c5a9a6e8182f96e40e2124526f390f3dbdcdb0960d12fc68c588cbaf44ceda1f"
+}

@@ -21,6 +21,26 @@ pub struct Settings {
     pub storage: StorageSettings,
     pub streaming: StreamingSettings,
     pub history: HistorySettings,
+    pub analysis: AnalysisSettings,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AnalysisSettings {
+    /// Simultaneous `FFmpeg` analyses; 0 turns analysis off.
+    pub workers: u32,
+}
+
+impl Default for AnalysisSettings {
+    fn default() -> Self {
+        Self { workers: 1 }
+    }
+}
+
+impl AnalysisSettings {
+    #[must_use]
+    pub fn workers(&self) -> usize {
+        usize::try_from(self.workers).unwrap_or(usize::MAX)
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -206,10 +226,11 @@ pub enum SettingKey {
     CoverCacheMaxMb,
     TranscodeCacheMaxMb,
     HistoryRetentionDays,
+    AnalysisWorkers,
 }
 
 impl SettingKey {
-    pub const ALL: [Self; 15] = [
+    pub const ALL: [Self; 16] = [
         Self::MinPasswordChars,
         Self::LoginAttemptsPerMinute,
         Self::AdminSessionIdleMinutes,
@@ -225,6 +246,7 @@ impl SettingKey {
         Self::CoverCacheMaxMb,
         Self::TranscodeCacheMaxMb,
         Self::HistoryRetentionDays,
+        Self::AnalysisWorkers,
     ];
 
     /// Stored in the database: never rename.
@@ -246,6 +268,7 @@ impl SettingKey {
             Self::CoverCacheMaxMb => "storage.cover_cache_max_mb",
             Self::TranscodeCacheMaxMb => "storage.transcode_cache_max_mb",
             Self::HistoryRetentionDays => "history.retention_days",
+            Self::AnalysisWorkers => "analysis.workers",
         }
     }
 
@@ -283,6 +306,7 @@ impl SettingKey {
             Self::CoverCacheMaxMb => settings.storage.cover_cache_max_mb.into(),
             Self::TranscodeCacheMaxMb => settings.storage.transcode_cache_max_mb.into(),
             Self::HistoryRetentionDays => settings.history.retention_days.into(),
+            Self::AnalysisWorkers => settings.analysis.workers.into(),
         }
     }
 
@@ -307,6 +331,7 @@ impl SettingKey {
             Self::CoverCacheMaxMb => settings.storage.cover_cache_max_mb = parse(value)?,
             Self::TranscodeCacheMaxMb => settings.storage.transcode_cache_max_mb = parse(value)?,
             Self::HistoryRetentionDays => settings.history.retention_days = parse(value)?,
+            Self::AnalysisWorkers => settings.analysis.workers = parse(value)?,
         }
         Ok(())
     }

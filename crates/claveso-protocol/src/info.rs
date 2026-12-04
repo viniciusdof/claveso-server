@@ -36,6 +36,10 @@ pub struct TranscodeProfile {
 }
 
 /// Advertised server feature flags.
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "independent capabilities that clients check one by one"
+)]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct ServerFeatures {
@@ -45,6 +49,8 @@ pub struct ServerFeatures {
     pub transcoding: bool,
     /// Interactive `OpenAPI` docs.
     pub openapi: bool,
+    /// Background loudness and waveform analysis.
+    pub analysis: bool,
 }
 
 /// Server metadata and capabilities.
@@ -89,6 +95,7 @@ mod tests {
                 connect: true,
                 transcoding: false,
                 openapi: true,
+                analysis: false,
             },
         };
 

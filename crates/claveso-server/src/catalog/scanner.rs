@@ -10,6 +10,7 @@ use crate::library::LibraryService;
 use crate::metrics::{Metrics, ScanOutcome};
 use crate::settings::{Settings, SettingsService};
 use sqlx_otel::QueryAnnotateExt as _;
+use tokio::sync::watch;
 use tokio::time::MissedTickBehavior;
 use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
@@ -33,6 +34,7 @@ struct Inner {
     settings: SettingsService,
     metrics: Metrics,
     state: Mutex<State>,
+    finished: watch::Sender<u64>,
     cancel: CancellationToken,
     tasks: TaskTracker,
 }
@@ -64,6 +66,7 @@ impl Scanner {
             settings,
             metrics,
             state: Mutex::new(State::default()),
+            finished: watch::Sender::new(0),
             cancel: CancellationToken::new(),
             tasks: TaskTracker::new(),
         }))
@@ -106,6 +109,12 @@ impl Scanner {
     #[must_use]
     pub fn status(&self, library_id: i64) -> Option<ScanStatus> {
         self.state().status.get(&library_id).cloned()
+    }
+
+    /// Changes after every scan that was not cancelled.
+    #[must_use]
+    pub fn finished(&self) -> watch::Receiver<u64> {
+        self.0.finished.subscribe()
     }
 
     #[must_use]
@@ -305,6 +314,7 @@ impl Scanner {
         };
         if !cancelled {
             self.persist(library_id, &status).await;
+            self.0.finished.send_modify(|scans| *scans += 1);
         }
         let rescan = {
             let mut state = self.state();
