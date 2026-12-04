@@ -81,7 +81,10 @@ document.addEventListener("alpine:init", () => {
         persist() {
             const body = new URLSearchParams({ theme: this.theme });
             if (this.shortcuts) body.set("shortcuts", "on");
-            fetch("/admin/me/preferences", { method: "POST", body }).catch(() => {});
+            // Survives the user clicking away right after choosing.
+            fetch("/admin/me/preferences", { method: "POST", body, keepalive: true }).catch(
+                () => {},
+            );
         },
     }));
 

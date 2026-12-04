@@ -41,7 +41,7 @@
               <button type="button" class="btn btn-bare justify-start px-2 py-1 text-left text-[0.8125rem]" :aria-pressed="theme === '{{ theme.id }}'" @click="setTheme('{{ theme.id }}')" data-theme-option="{{ theme.id }}">{{ theme.label }}</button>
               {% endfor %}
             </div>
-            <label class="mt-3 flex items-center gap-2 border-t border-line pt-3 text-[0.8125rem]"><input type="checkbox" x-model="shortcuts" @change="persist()"> Keyboard shortcuts</label>
+            <label class="mt-3 flex items-center gap-2 border-t border-line pt-3 text-[0.8125rem]"><input type="checkbox" x-model="shortcuts"> Keyboard shortcuts</label>
             <form method="post" action="/admin/logout" class="mt-3 border-t border-line pt-3">
               <button type="submit" class="btn btn-bare mono text-[0.8125rem] text-soft hover:text-fg">sign out</button>
             </form>

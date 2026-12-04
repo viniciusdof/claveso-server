@@ -180,6 +180,16 @@ async function goto(page, url) {
     });
 }
 
+// The preference POST is fire-and-forget; wait until the server renders it.
+function waitForSaved(page, attribute) {
+    return waitFor(
+        page,
+        `the server to render ${attribute}`,
+        async (attribute) => (await (await fetch("/admin")).text()).includes(attribute),
+        [attribute],
+    );
+}
+
 function waitForText(page, text) {
     return waitFor(
         page,
@@ -478,6 +488,7 @@ Deno.test("admin flows in Chromium", async (t) => {
                 "the dark theme",
                 () => document.documentElement.dataset.theme === "terminal-dark",
             );
+            await waitForSaved(page, 'data-theme="terminal-dark"');
             await goto(page, `${server.url}/admin/libraries`);
             assert(
                 await page.evaluate(() =>
@@ -495,6 +506,7 @@ Deno.test("admin flows in Chromium", async (t) => {
                 "shortcuts off",
                 () => document.documentElement.dataset.shortcuts === "off",
             );
+            await waitForSaved(page, 'data-shortcuts="off"');
             await goto(page, `${server.url}/admin`);
             await page.evaluate(() =>
                 document.body.dispatchEvent(
