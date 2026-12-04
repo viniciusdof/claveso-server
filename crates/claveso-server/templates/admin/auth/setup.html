@@ -1,0 +1,25 @@
+{% extends "admin/layout/base.html" %}
+{% block title %}Set up{% endblock %}
+{% block content %}
+<p class="mono mb-8 font-semibold tracking-tight">claveso</p>
+<h1>Set up Claveso</h1>
+<p class="hint">Create the administrator account. The setup code is in the server log.</p>
+{% if let Some(error) = error %}<p class="alert-error" role="alert" tabindex="-1">{{ error }}</p>{% endif %}
+<form method="post" action="/admin/setup" class="mt-7 space-y-5" x-data="newPassword({{ min_password_chars }})">
+  <label class="label-f">Setup code
+    <input class="field mono" name="setup_code" autocomplete="off" spellcheck="false" autocapitalize="none" required{% if error.is_none() %} autofocus{% endif %}>
+  </label>
+  <label class="label-f">Username
+    <input class="field mono" name="username" value="{{ username }}" autocomplete="username" spellcheck="false" autocapitalize="none" required>
+  </label>
+  <div>
+    <label class="label-f" for="setup-password">Password</label>
+    <div class="mt-1.5 flex gap-2">
+      <input id="setup-password" class="field mt-0" name="password" x-model="password" :type="shown ? 'text' : 'password'" type="password" autocomplete="new-password" minlength="{{ min_password_chars }}" aria-describedby="setup-password-hint" required>
+      <button type="button" class="btn shrink-0" aria-controls="setup-password" :aria-pressed="shown" @click="shown = !shown" x-text="shown ? 'Hide' : 'Show'">Show</button>
+    </div>
+    <small id="setup-password-hint" class="hint block" x-text="missing > 0 ? `At least ${min} characters, ${missing} to go` : 'Long enough'">At least {{ min_password_chars }} characters</small>
+  </div>
+  <button type="submit" class="btn btn-primary w-full py-2.5">Create administrator</button>
+</form>
+{% endblock %}

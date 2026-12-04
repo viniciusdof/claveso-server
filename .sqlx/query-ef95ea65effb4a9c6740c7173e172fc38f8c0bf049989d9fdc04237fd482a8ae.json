@@ -1,0 +1,47 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT l.id AS \"id!\",\n                 (SELECT COUNT(*) FROM albums a WHERE a.library_id = l.id\n                    AND a.missing_at IS NULL AND a.cover_path IS NULL) AS \"coverless!: i64\",\n                 (SELECT COUNT(*) FROM unreadable_files u WHERE u.library_id = l.id)\n                    AS \"unreadable!: i64\",\n                 (SELECT COUNT(*) FROM tracks t WHERE t.library_id = l.id\n                    AND t.missing_at IS NOT NULL) AS \"missing!: i64\"\n               FROM libraries l",
+  "describe": {
+    "columns": [
+      {
+        "name": "id!",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "libraries",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "name": "coverless!: i64",
+        "ordinal": 1,
+        "type_info": "Integer",
+        "origin": "Expression"
+      },
+      {
+        "name": "unreadable!: i64",
+        "ordinal": 2,
+        "type_info": "Integer",
+        "origin": "Expression"
+      },
+      {
+        "name": "missing!: i64",
+        "ordinal": 3,
+        "type_info": "Integer",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Right": 0
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "ef95ea65effb4a9c6740c7173e172fc38f8c0bf049989d9fdc04237fd482a8ae"
+}

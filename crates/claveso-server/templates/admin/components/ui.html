@@ -1,0 +1,19 @@
+{% macro cover(album, size) %}
+{% if album.has_cover %}
+<img class="cover" src="/admin/covers/{{ album.id }}?size={{ size }}" width="{{ size }}" height="{{ size }}" loading="lazy" alt="">
+{% else %}
+<span class="cover-missing" aria-hidden="true">no cover</span>
+{% endif %}
+{% endmacro %}
+
+{% macro mosaic(ids, size_class) %}
+<span class="mosaic {{ size_class }}">{% for id in ids %}<img src="/admin/covers/{{ id }}?size=256" loading="lazy" alt="">{% endfor %}</span>
+{% endmacro %}
+
+{% macro avatar(letter) %}
+<span class="avatar" aria-hidden="true">{{ letter }}</span>
+{% endmacro %}
+
+{% macro meters(value, total, label) %}
+<span class="mono text-xs text-faint">{{ value }} of {{ total }} {{ label }}</span>
+{% endmacro %}

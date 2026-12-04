@@ -1,0 +1,33 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT user_id AS \"user_id!\", MAX(started_at) AS \"at!: i64\" FROM playback_events GROUP BY user_id",
+  "describe": {
+    "columns": [
+      {
+        "name": "user_id!",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "playback_events",
+            "name": "user_id"
+          }
+        }
+      },
+      {
+        "name": "at!: i64",
+        "ordinal": 1,
+        "type_info": "Integer",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Right": 0
+    },
+    "nullable": [
+      true,
+      false
+    ]
+  },
+  "hash": "3b9c98d65906476ef1d8a3a644501fa9e1804b9e7d24c872cdfcd30026aa14af"
+}

@@ -1,0 +1,64 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT al.id, al.library_id, al.title,\n                      al.cover_path IS NOT NULL AS \"has_cover!: bool\",\n                      COALESCE((SELECT group_concat(ar.name, ', ' ORDER BY aa.position)\n                                FROM album_artists aa JOIN artists ar ON ar.id = aa.artist_id\n                                WHERE aa.album_id = al.id), '') AS \"artists!: String\"\n               FROM albums al\n               WHERE al.missing_at IS NULL AND (?1 IS NULL OR al.library_id = ?1)\n               ORDER BY al.created_at DESC, al.id DESC LIMIT ?2",
+  "describe": {
+    "columns": [
+      {
+        "name": "id",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "albums",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "name": "library_id",
+        "ordinal": 1,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "albums",
+            "name": "library_id"
+          }
+        }
+      },
+      {
+        "name": "title",
+        "ordinal": 2,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "albums",
+            "name": "title"
+          }
+        }
+      },
+      {
+        "name": "has_cover!: bool",
+        "ordinal": 3,
+        "type_info": "Integer",
+        "origin": "Expression"
+      },
+      {
+        "name": "artists!: String",
+        "ordinal": 4,
+        "type_info": "Text",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "f755bf3ede2720efeb5da289523afffe4e04780b98ca128f3751ea8e6dafa2b3"
+}

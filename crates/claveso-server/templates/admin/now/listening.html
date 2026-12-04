@@ -1,0 +1,24 @@
+<div id="listening" class="grid gap-px border border-line bg-line md:grid-cols-2" hx-get="/admin/now/listening" hx-trigger="every 10s" hx-swap="outerHTML">
+  {% for session in listening %}
+  <div class="flex items-center gap-4 bg-bg p-4">
+    {% if let Some(album) = session.cover %}
+    <img class="cover w-20 shrink-0" src="/admin/covers/{{ album }}?size=256" width="80" height="80" alt="" loading="lazy">
+    {% else %}
+    <span class="cover-missing w-20 shrink-0" aria-hidden="true">no cover</span>
+    {% endif %}
+    <div class="min-w-0 flex-1">
+      <p class="mono text-xs text-soft">{{ session.user }}{% if !session.device.is_empty() %} · {{ session.device }}{% endif %}</p>
+      <p class="mt-0.5 truncate font-semibold">{{ session.title }}</p>
+      <p class="truncate text-sm text-soft">{{ session.artists }}{% if let Some(album) = session.album %} · {{ album }}{% endif %}</p>
+      <div class="mt-2 flex items-center gap-2 text-xs text-faint">
+        {% if session.playing %}<span class="eq" aria-hidden="true"><i></i><i></i><i></i><i></i></span>{% endif %}
+        <span class="mono">{{ session.elapsed() }}</span>
+        <span class="h-0.5 flex-1 bg-line" aria-hidden="true"><span class="block h-full bg-fg" style="width: {{ session.percent() }}%"></span></span>
+        <span class="mono">{{ session.duration() }}</span>
+      </div>
+    </div>
+  </div>
+  {% else %}
+  <p class="bg-bg p-4 text-soft md:col-span-2">Nobody is listening right now. Open the app and hit play.</p>
+  {% endfor %}
+</div>

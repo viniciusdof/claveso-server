@@ -1,0 +1,93 @@
+{% extends "admin/layout/base.html" %}
+{% import "admin/components/ui.html" as ui %}
+{% block title %}Users{% endblock %}
+{% block content %}
+<div x-data="{ open: {{ open_add }} }">
+<header class="flex flex-wrap items-end justify-between gap-3 border-b border-line pb-4">
+  <div>
+    <h1>Users</h1>
+    <p class="mt-2 max-w-[62ch] text-soft">Who can sign in, what they can hear, and where they are listening.</p>
+  </div>
+  <button type="button" class="btn btn-primary" @click="open = !open" :aria-expanded="open" aria-controls="add-user">Add user</button>
+</header>
+
+{% if let Some(error) = error %}<p class="alert-error" role="alert" tabindex="-1">{{ error }}</p>{% endif %}
+
+<section id="add-user" class="mt-6 border border-fg p-5" x-show="open" x-cloak>
+  <h2 class="mb-4">New user</h2>
+  <form method="post" action="/admin/users" x-data="newPassword({{ min_password_chars }})">
+    <div class="grid gap-6 md:grid-cols-2">
+      <div class="space-y-4">
+        <label class="label-f">Name they sign in with
+          <input class="field mono" name="username" value="{{ new_username }}" autocomplete="off" spellcheck="false" autocapitalize="none" required>
+        </label>
+        <div>
+          <label class="label-f" for="new-password">Password</label>
+          <div class="mt-1.5 flex gap-2">
+            <input id="new-password" class="field mt-0" name="password" x-model="password" :type="shown ? 'text' : 'password'" type="password" autocomplete="new-password" minlength="{{ min_password_chars }}" aria-describedby="new-password-hint" required>
+            <button type="button" class="btn shrink-0" aria-controls="new-password" :aria-pressed="shown" @click="shown = !shown" x-text="shown ? 'Hide' : 'Show'">Show</button>
+          </div>
+          <small id="new-password-hint" class="hint block" x-text="missing > 0 ? `At least ${min} characters, ${missing} to go` : 'Long enough'">At least {{ min_password_chars }} characters</small>
+        </div>
+        <label class="flex items-center gap-2.5 text-sm"><input type="checkbox" name="is_admin"> Admin, can manage users, libraries and settings</label>
+      </div>
+      <div>
+        <p class="label-f">What they can listen to</p>
+        {% if libraries.is_empty() %}
+        <p class="hint">No libraries yet. <a href="/admin/libraries/new">Add the first one</a>.</p>
+        {% else %}
+        <div class="mt-2 space-y-2">
+          {% for choice in libraries %}
+          <label class="check-card">
+            <input type="checkbox" name="library" value="{{ choice.library.id }}"{% if choice.granted %} checked{% endif %}>
+            {% call ui::mosaic(&choice.covers, "size-10") %}{% endcall %}
+            <span class="min-w-0"><b>{{ choice.library.name }}</b><span class="block text-xs text-soft">{{ choice.albums }} album{% if choice.albums != 1 %}s{% endif %} · {{ choice.tracks }} track{% if choice.tracks != 1 %}s{% endif %}</span></span>
+          </label>
+          {% endfor %}
+        </div>
+        <p class="hint">They can change nothing here; just listen.</p>
+        {% endif %}
+      </div>
+    </div>
+    <div class="mt-5 flex justify-end gap-2">
+      <button type="button" class="btn" @click="open = false">Cancel</button>
+      <button type="submit" class="btn btn-primary" :disabled="missing > 0">Create user</button>
+    </div>
+  </form>
+</section>
+
+{% if users.is_empty() %}
+<p class="mt-6 text-soft">No users besides you.</p>
+{% else %}
+<div class="mt-6 overflow-x-auto">
+<table class="tbl">
+  <thead><tr><th>Person</th><th>Can listen to</th><th>Devices</th><th>Last played</th></tr></thead>
+  <tbody>
+  {% for row in users %}
+    <tr>
+      <td>
+        <a href="/admin/users/{{ row.user.id }}" class="flex items-center gap-2.5 no-underline">
+          {% call ui::avatar(row.initial) %}
+{% endcall %}
+          <span class="font-semibold">{{ row.user.username }}</span>
+          {% if row.user.id == me %}<span class="text-xs text-faint">(you)</span>{% endif %}
+          {% if row.user.is_admin %}<span class="badge badge-accent">admin</span>{% endif %}
+        </a>
+      </td>
+      <td>
+        {% if row.libraries.is_empty() %}<span class="text-xs text-faint">nothing yet</span>{% endif %}
+        {% for name in row.libraries %}<span class="mono mr-1.5 inline-flex items-center gap-1.5 rounded-ui border border-line px-2 py-0.5 text-xs"><i class="size-1.5 bg-accent" aria-hidden="true"></i>{{ name }}</span>{% endfor %}
+      </td>
+      <td class="whitespace-nowrap">
+        {{ row.user.active_devices }}
+        {% if row.listening %}<span class="eq ml-2" aria-label="listening now"><i></i><i></i><i></i><i></i></span>{% endif %}
+      </td>
+      <td class="whitespace-nowrap text-soft">{% if let Some(when) = row.last_played %}{{ when }}{% else %}<span class="text-faint">never</span>{% endif %}</td>
+    </tr>
+  {% endfor %}
+  </tbody>
+</table>
+</div>
+{% endif %}
+</div>
+{% endblock %}

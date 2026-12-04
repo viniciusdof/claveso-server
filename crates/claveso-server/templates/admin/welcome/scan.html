@@ -1,0 +1,23 @@
+{% extends "admin/layout/base.html" %}
+{% block title %}First scan{% endblock %}
+{% block content %}
+<p class="mono mb-8 font-semibold tracking-tight">claveso</p>
+<ol class="steps mb-8 grid grid-cols-4 gap-2" aria-label="Setup steps">
+  {% for (number, label, current) in steps %}
+  <li class="mono border-t-2 pt-2 text-xs {% if current %}border-accent text-fg{% else %}border-line text-faint{% endif %}">{{ number }} {{ label }}</li>
+  {% endfor %}
+</ol>
+<h1>Scanning {{ library_name }}</h1>
+<p class="mt-2 text-soft">Albums show up here and in the app as soon as they are read.</p>
+<div class="mt-6" aria-live="polite">
+  {% include "admin/libraries/scan_status.html" %}
+</div>
+<p class="mt-6 flex flex-wrap justify-between gap-3">
+  <a class="btn" href="/admin/welcome/folder">Add another folder</a>
+  {% if scan.running %}
+  <a class="btn btn-primary" href="/admin/welcome/people">Continue while it scans</a>
+  {% else %}
+  <a class="btn btn-primary" href="/admin/welcome/people">Continue</a>
+  {% endif %}
+</p>
+{% endblock %}

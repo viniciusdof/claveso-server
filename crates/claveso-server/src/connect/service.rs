@@ -63,6 +63,14 @@ enum Link {
     Grace { epoch: u64 },
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Listening {
+    pub user_id: i64,
+    pub device: Option<String>,
+    pub track_id: i64,
+    pub playback: claveso_protocol::Playback,
+}
+
 pub struct Joined {
     pub session: Arc<Session>,
     pub welcome: Utf8Bytes,
@@ -124,6 +132,34 @@ impl ConnectService {
         self.0.cancel.cancel();
         self.0.tasks.close();
         let _ = tokio::time::timeout(SHUTDOWN_WAIT, self.0.tasks.wait()).await;
+    }
+
+    /// Every session with a current track, for the admin overview.
+    #[must_use]
+    pub fn listening(&self) -> Vec<Listening> {
+        let sessions: Vec<(i64, Arc<Session>)> = lock(&self.0.sessions)
+            .iter()
+            .map(|(user_id, session)| (*user_id, Arc::clone(session)))
+            .collect();
+        sessions
+            .into_iter()
+            .filter_map(|(user_id, session)| {
+                let shared = lock(&session.shared);
+                let index = shared.state.playback.index()?;
+                let track_id = shared.state.queue.get(index)?.get();
+                let device = shared
+                    .state
+                    .active_device
+                    .and_then(|id| shared.devices.get(&id))
+                    .map(|presence| presence.device.name.clone());
+                Some(Listening {
+                    user_id,
+                    device,
+                    track_id,
+                    playback: shared.state.playback,
+                })
+            })
+            .collect()
     }
 
     #[tracing::instrument(skip(self, device), fields(device_id = %device.id))]

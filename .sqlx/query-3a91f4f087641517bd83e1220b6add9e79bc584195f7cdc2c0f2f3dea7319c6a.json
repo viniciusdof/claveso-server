@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO tracks (id, library_id, album_id, relative_path, title, artist_tag, track_number, disc_number, duration_ms, format, bitrate_kbps,\n                        sample_rate_hz, bit_depth, channels, file_size_bytes, file_modified_at,\n                        isrc, musicbrainz_recording_id, musicbrainz_track_id, has_cover, pid,\n                        created_at, updated_at)\n                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 23
+    },
+    "nullable": []
+  },
+  "hash": "3a91f4f087641517bd83e1220b6add9e79bc584195f7cdc2c0f2f3dea7319c6a"
+}

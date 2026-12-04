@@ -1,0 +1,95 @@
+{% extends "admin/layout/base.html" %}
+{% import "admin/components/ui.html" as ui %}
+{% import "admin/components/access_switch.html" as access %}
+{% block title %}{{ user.username }}{% endblock %}
+{% block content %}
+<nav aria-label="Breadcrumb" class="mono mb-2 text-xs text-faint"><a href="/admin/users" class="text-faint">Users</a> /</nav>
+<header class="flex flex-wrap items-end justify-between gap-3 border-b border-line pb-4">
+  <div class="flex items-center gap-3">
+    <span class="avatar size-11 text-base">{{ initial }}</span>
+    <div>
+      <h1>{{ user.username }}{% if me %} <span class="text-base font-normal text-soft">(you)</span>{% endif %}</h1>
+      <p class="mt-1 text-sm text-soft">{% if user.is_admin %}Admin{% else %}User{% endif %}. {% if user.active_devices > 0 %}{{ user.active_devices }} device{% if user.active_devices != 1 %}s{% endif %} signed in.{% else %}No devices signed in.{% endif %}</p>
+    </div>
+  </div>
+  <form method="post" action="/admin/users/{{ user.id }}/password" x-data="newPassword({{ min_password_chars }})" class="flex flex-wrap items-center justify-end gap-2"{% if me %} @submit.prevent="$store.confirm.ask($el, 'Changing your password signs you out everywhere, including here.', 'Change password')"{% endif %}>
+    <label class="sr-only" for="password">New password for {{ user.username }}</label>
+    <input id="password" class="field mt-0 w-48 py-1.5" name="password" x-model="password" type="password" autocomplete="new-password" minlength="{{ min_password_chars }}" placeholder="New password…" required>
+    <button type="submit" class="btn btn-sm" :disabled="missing > 0">Set password</button>
+  </form>
+</header>
+
+<div class="mt-8 grid gap-10 lg:grid-cols-2">
+  <section>
+    <h2 class="mb-3">Can listen to</h2>
+    {% if access_failed %}<p class="alert-error" role="alert" tabindex="-1">{{ user.username }} was created, but saving their libraries failed. Turn them on here.</p>{% endif %}
+    {% if libraries.is_empty() %}
+    <p class="text-soft">No libraries yet. <a href="/admin/libraries/new">Add one</a>.</p>
+    {% else %}
+    <div class="space-y-2">
+      {% for choice in libraries %}
+      <div class="flex items-center gap-3 rounded-ui border border-line bg-panel p-3">
+        {% call ui::mosaic(&choice.covers, "size-10") %}{% endcall %}
+        <div class="min-w-0 flex-1"><b>{{ choice.library.name }}</b><span class="block text-xs text-soft">{{ choice.albums }} album{% if choice.albums != 1 %}s{% endif %} · {{ choice.tracks }} track{% if choice.tracks != 1 %}s{% endif %}</span></div>
+        {% call access::access_switch(choice.library.id, user.id, choice.granted, choice.library.name) %}
+{% endcall %}
+      </div>
+      {% endfor %}
+    </div>
+    <p class="hint">Changes apply right away; their app picks them up on the next sync.</p>
+    {% endif %}
+
+    <h2 class="mt-8 mb-3">Recently played</h2>
+    <ul class="rows">
+      {% for play in recent %}
+      <li class="flex items-baseline gap-4 py-2.5 text-sm"><time class="mono w-20 shrink-0 text-xs text-faint">{{ play.when }}</time><span class="min-w-0"><b class="font-medium">{{ play.title }}</b> <span class="text-soft">{{ play.artists }}</span></span></li>
+      {% else %}
+      <li class="py-2.5 text-soft">No plays recorded yet.</li>
+      {% endfor %}
+    </ul>
+  </section>
+
+  <section>
+    <h2 class="mb-3">Devices <span class="text-faint">{{ devices.len() }}</span></h2>
+    <ul class="rows">
+      {% for device in devices %}
+      <li class="flex items-center gap-3 py-3">
+        <div class="min-w-0 flex-1"><b class="font-medium">{{ device.name }}</b><span class="block text-xs text-soft">signed in {{ device.created }}, last seen {{ device.last_seen }}</span></div>
+        <form method="post" action="/admin/users/{{ user.id }}/devices/{{ device.id }}/revoke" x-data @submit.prevent="$store.confirm.ask($el, 'Sign {{ device.name }} out? It will need to sign in again.', 'Sign device out')">
+          <button type="submit" class="btn btn-sm">Sign out</button>
+        </form>
+      </li>
+      {% else %}
+      <li class="py-3 text-soft">Not signed in on any device.</li>
+      {% endfor %}
+    </ul>
+
+    {% if user.is_admin %}
+    <h2 class="mt-8 mb-3">Admin sessions <span class="text-faint">{{ sessions.len() }}</span></h2>
+    <ul class="rows">
+      {% for (id, started, expires) in sessions %}
+      <li class="flex items-center gap-3 py-3">
+        <div class="min-w-0 flex-1"><span class="block text-sm">Started {{ started }}</span><span class="block text-xs text-soft">expires unless used by {{ expires }}</span></div>
+        <form method="post" action="/admin/users/{{ user.id }}/sessions/{{ id }}/revoke" x-data @submit.prevent="$store.confirm.ask($el, 'End this admin session? That browser will need to sign in again.', 'End session')">
+          <button type="submit" class="btn btn-sm">End session</button>
+        </form>
+      </li>
+      {% else %}
+      <li class="py-3 text-soft">No active admin sessions.</li>
+      {% endfor %}
+    </ul>
+    {% endif %}
+  </section>
+</div>
+
+<section class="mt-10 flex flex-wrap items-center justify-between gap-4 rounded-ui border border-warn/30 p-4">
+  <div><b>Delete {{ user.username }}</b><p class="text-sm text-soft">Removes the account, signs out every device and erases listening history. Music files are not touched.</p></div>
+  {% if me %}
+  <span class="text-sm text-faint">You cannot delete yourself.</span>
+  {% else %}
+  <form method="post" action="/admin/users/{{ user.id }}/delete" x-data @submit.prevent="$store.confirm.ask($el, 'Delete {{ user.username }} and all their devices and history? This cannot be undone.', 'Delete user')">
+    <button type="submit" class="btn btn-danger">Delete {{ user.username }}</button>
+  </form>
+  {% endif %}
+</section>
+{% endblock %}

@@ -75,10 +75,11 @@ impl ArtworkService {
         }
     }
 
+    /// `viewer` limits to libraries that user can open; `None` is an admin, who sees all.
     #[tracing::instrument(skip(self, size), fields(size), err(level = "info"))]
     pub async fn album_cover(
         &self,
-        user_id: i64,
+        viewer: Option<i64>,
         album_id: i64,
         size: Option<u32>,
     ) -> Result<Option<CoverSource>, ArtworkError> {
@@ -89,10 +90,11 @@ impl ArtworkService {
             r#"SELECT al.cover_path AS "cover_path!", l.root_path
                FROM albums al
                JOIN libraries l ON l.id = al.library_id
-               JOIN library_permissions p ON p.library_id = al.library_id AND p.user_id = ?2
-               WHERE al.id = ?1 AND al.missing_at IS NULL AND al.cover_path IS NOT NULL"#,
+               WHERE al.id = ?1 AND al.missing_at IS NULL AND al.cover_path IS NOT NULL
+                 AND (?2 IS NULL OR EXISTS (SELECT 1 FROM library_permissions p
+                                            WHERE p.library_id = al.library_id AND p.user_id = ?2))"#,
             album_id,
-            user_id,
+            viewer,
         )
         .with_operation("SELECT", "albums")
         .fetch_optional(self.db.pool())

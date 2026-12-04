@@ -108,6 +108,16 @@ impl Scanner {
         self.state().status.get(&library_id).cloned()
     }
 
+    #[must_use]
+    pub fn running(&self) -> Vec<(i64, ScanStatus)> {
+        self.state()
+            .status
+            .iter()
+            .filter(|(_, status)| matches!(status, ScanStatus::Running { .. }))
+            .map(|(id, status)| (*id, status.clone()))
+            .collect()
+    }
+
     /// At boot, on every interval, and whenever the tag rules change.
     pub fn schedule(&self) {
         self.schedule_with(|settings| settings.scan.interval());

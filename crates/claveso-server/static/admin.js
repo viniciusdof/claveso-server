@@ -5,17 +5,27 @@ document.addEventListener("submit", () => {
     leaving = true;
 });
 globalThis.addEventListener("beforeunload", (event) => {
-    if (!leaving && document.querySelector("form[data-dirty]")) {
+    if (!leaving && document.querySelector("[data-dirty]")) {
         event.preventDefault();
     }
 });
 
+// Swapping the folder list drops focus; keep it inside the picker.
+document.addEventListener("htmx:afterSettle", () => {
+    if (document.activeElement === document.body || document.activeElement?.tagName === "DIALOG") {
+        document.querySelector("dialog[open] #browser .folders button")?.focus();
+    }
+});
+document.querySelector(".alert-error")?.focus();
+
 document.addEventListener("alpine:init", () => {
     Alpine.store("confirm", {
         message: "",
+        action: "Confirm",
         form: null,
-        ask(form, message) {
+        ask(form, message, action = "Confirm") {
             this.message = message;
+            this.action = action;
             this.form = form;
             document.getElementById("confirm").showModal();
         },
@@ -26,122 +36,19 @@ document.addEventListener("alpine:init", () => {
         },
     });
 
-    Alpine.data("settingsPage", (lists, active, unsaved, rulesUnsaved) => ({
-        lists,
-        current: "security",
-        drafts: {},
-        testing: null,
-        initial: {},
-        initialRules: "",
-        dirtyTabs: {},
-        dirty: false,
-        rescans: false,
-        init() {
-            this.current = active || this.tabIn(location.hash) || "security";
-            this.$watch("current", (tab) => history.replaceState(null, "", `#${tab}`));
-            this.$nextTick(() => {
-                for (const section of this.sections()) {
-                    this.initial[section.dataset.tab] = this.snapshot(section);
-                }
-                this.initialRules = this.rules();
-                this.check();
-            });
-        },
-        tabIn(hash) {
-            const id = hash.slice(1);
-            return this.$el.querySelector(`section[data-tab="${CSS.escape(id)}"]`) ? id : null;
-        },
-        sections() {
-            return this.$el.querySelectorAll("section[data-tab]");
-        },
-        snapshot(section) {
-            const fields = section.querySelectorAll("input[name]");
-            return JSON.stringify([...fields].map((field) => [field.name, field.value]));
-        },
-        rules() {
-            return JSON.stringify(Object.values(this.lists).map((list) => list.entries));
-        },
-        check() {
-            this.$nextTick(() => {
-                for (const section of this.sections()) {
-                    const tab = section.dataset.tab;
-                    this.dirtyTabs[tab] = unsaved.includes(tab) ||
-                        this.snapshot(section) !== this.initial[tab];
-                }
-                this.dirty = Object.values(this.dirtyTabs).some(Boolean);
-                this.rescans = rulesUnsaved || this.rules() !== this.initialRules;
-            });
-        },
-        add(key) {
-            const entry = (this.drafts[key] ?? "").trim();
-            if (entry !== "" && !this.lists[key].entries.includes(entry)) {
-                this.lists[key].entries.push(entry);
-            }
-            this.drafts[key] = "";
-            this.check();
-        },
-        remove(key, index) {
-            this.lists[key].entries.splice(index, 1);
-            this.check();
-        },
-        customized(key) {
-            const list = this.lists[key];
-            return JSON.stringify(list.entries) !== JSON.stringify(list.defaults);
-        },
-        restore(key) {
-            this.lists[key].entries = [...this.lists[key].defaults];
-            this.check();
-        },
-        openTest(key, label) {
-            this.testing = { key, label };
-            this.$nextTick(() => {
-                this.$refs.tester.showModal();
-                this.$refs.tester.querySelector("input.sample").select();
-            });
-        },
-        testResult() {
-            const { key } = this.testing;
-            const exceptions = this.lists["tags.split_exceptions"].entries;
-            const { sample } = this.lists[key];
-            if (key === "tags.split_exceptions") {
-                return splitTag(sample, this.lists["tags.role_separators"].entries, exceptions);
-            }
-            if (key === "tags.genre_separators") {
-                return splitTag(sample, this.lists[key].entries, []);
-            }
-            return splitTag(sample, this.lists[key].entries, exceptions);
-        },
-        discard() {
-            leaving = true;
-            if (active) {
-                const form = document.createElement("form");
-                form.action = `${location.pathname}#${this.current}`;
-                document.body.append(form);
-                form.submit();
-            } else {
-                location.reload();
-            }
-        },
-    }));
-
     Alpine.data("newPassword", (min) => ({
-        editing: false,
+        shown: false,
         password: "",
-        confirmation: "",
         min,
         get missing() {
             return Math.max(0, this.min - [...this.password].length);
         },
-        get mismatch() {
-            return this.confirmation !== "" && this.confirmation !== this.password;
-        },
     }));
 
     Alpine.data("folderPicker", (path) => ({
-        open: false,
         path,
         browse() {
-            this.open = true;
+            this.$refs.picker.showModal();
             const start = encodeURIComponent(this.path.trim() || "/");
             htmx.ajax("GET", `/admin/libraries/browse?path=${start}`, {
                 target: "#browser",
@@ -150,7 +57,181 @@ document.addEventListener("alpine:init", () => {
         },
         choose(path) {
             this.path = path;
-            this.open = false;
+            this.close();
+        },
+        close() {
+            this.$refs.picker.close();
         },
     }));
+
+    Alpine.data("prefs", (theme, shortcuts) => ({
+        theme,
+        shortcuts,
+        init() {
+            this.$watch("shortcuts", (on) => {
+                document.documentElement.dataset.shortcuts = on ? "on" : "off";
+                this.persist();
+            });
+        },
+        setTheme(id) {
+            this.theme = id;
+            document.documentElement.dataset.theme = id;
+            this.persist();
+        },
+        persist() {
+            const body = new URLSearchParams({ theme: this.theme });
+            if (this.shortcuts) body.set("shortcuts", "on");
+            fetch("/admin/me/preferences", { method: "POST", body }).catch(() => {});
+        },
+    }));
+
+    Alpine.data("palette", () => ({
+        lastFocus: null,
+        open() {
+            this.lastFocus = document.activeElement;
+            this.$el.showModal();
+            this.$nextTick(() => this.$refs.input.focus());
+        },
+        close() {
+            this.$el.close();
+            this.lastFocus?.focus();
+        },
+    }));
+
+    Alpine.data("sectionSettings", (data, active) => ({
+        lists: Object.fromEntries(
+            Object.entries(data.lists).map(([key, list]) => [
+                key,
+                { entries: [...list.entries], defaults: [...list.defaults] },
+            ]),
+        ),
+        numbers: { ...data.numbers },
+        samples: data.samples,
+        drafts: {},
+        active,
+        leaving: false,
+        initial: null,
+        init() {
+            this.initial = this.snapshot();
+        },
+        snapshot() {
+            return JSON.stringify({
+                numbers: this.numbers,
+                lists: Object.fromEntries(
+                    Object.entries(this.lists).map(([key, list]) => [key, list.entries]),
+                ),
+            });
+        },
+        get dirty() {
+            return this.initial !== null && this.snapshot() !== this.initial;
+        },
+        get summary() {
+            if (this.initial === null) return "";
+            const before = JSON.parse(this.initial);
+            let changed = Object.entries(this.numbers).filter(
+                ([key, value]) => value !== before.numbers[key],
+            ).length;
+            for (const [key, list] of Object.entries(this.lists)) {
+                if (JSON.stringify(list.entries) !== JSON.stringify(before.lists[key])) {
+                    changed += 1;
+                }
+            }
+            if (changed === 0) return "";
+            return `${changed} unsaved change${
+                changed === 1 ? "" : "s"
+            } · saving rescans every library`;
+        },
+        add(key) {
+            const entry = (this.drafts[key] ?? "").trim();
+            if (entry !== "" && !this.lists[key].entries.includes(entry)) {
+                this.lists[key].entries.push(entry);
+            }
+            this.drafts[key] = "";
+        },
+        remove(key, index) {
+            this.lists[key].entries.splice(index, 1);
+        },
+        changed(key) {
+            const list = this.lists[key];
+            return JSON.stringify(list.entries) !== JSON.stringify(list.defaults);
+        },
+        restore(key) {
+            this.lists[key].entries = [...this.lists[key].defaults];
+        },
+        preview(index) {
+            const sample = this.samples[index] ?? "";
+            const separators = this.lists["tags.artist_separators"]?.entries ?? [];
+            const exceptions = this.lists["tags.split_exceptions"]?.entries ?? [];
+            return splitTag(sample, separators, exceptions);
+        },
+        discard() {
+            leaving = true;
+            location.reload();
+        },
+    }));
+});
+
+function openPalette() {
+    const dialog = document.getElementById("palette");
+    if (!dialog) return;
+    const data = globalThis.Alpine?.$data(dialog);
+    if (data?.open) {
+        data.open();
+    } else {
+        dialog.showModal();
+        dialog.querySelector("input")?.focus();
+    }
+}
+
+function openShortcuts() {
+    const dialog = document.getElementById("shortcuts");
+    if (!dialog) return;
+    dialog.showModal();
+    dialog.querySelector("button")?.focus();
+}
+
+function isTyping(target) {
+    return target?.closest?.("input, textarea, select, [contenteditable]") != null;
+}
+
+document.addEventListener("click", (event) => {
+    const trigger = event.target.closest("[data-palette]");
+    if (trigger) {
+        event.preventDefault();
+        openPalette();
+    }
+});
+
+document.addEventListener("keydown", (event) => {
+    if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey) return;
+    if (document.documentElement.dataset.shortcuts !== "on") return;
+    const open = document.querySelector("dialog[open]");
+    if (event.key === "Escape" && open) {
+        open.close();
+        return;
+    }
+    if (open || isTyping(event.target)) return;
+    if (event.key === "/" && !event.shiftKey) {
+        event.preventDefault();
+        openPalette();
+    } else if (event.key === "?" || (event.key === "/" && event.shiftKey)) {
+        event.preventDefault();
+        openShortcuts();
+    } else if (["1", "2", "3", "4"].includes(event.key)) {
+        event.preventDefault();
+        const hrefs = ["/admin", "/admin/users", "/admin/libraries", "/admin/settings"];
+        location.href = hrefs[Number(event.key) - 1];
+    }
+});
+
+// Let Enter in the palette open the highlighted result.
+document.addEventListener("keydown", (event) => {
+    const results = document.getElementById("palette-results");
+    if (event.key !== "Enter" || !results?.closest("dialog[open]")) return;
+    if (event.target.closest("#palette-results")) return;
+    const first = results.querySelector("a");
+    if (first) {
+        event.preventDefault();
+        first.click();
+    }
 });

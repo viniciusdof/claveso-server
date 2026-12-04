@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE tracks SET relative_path = ?, album_id = ?, title = ?, artist_tag = ?, track_number = ?, disc_number = ?, duration_ms = ?, format = ?,\n                        bitrate_kbps = ?, sample_rate_hz = ?, bit_depth = ?, channels = ?,\n                        file_size_bytes = ?, file_modified_at = ?, isrc = ?,\n                        musicbrainz_recording_id = ?, musicbrainz_track_id = ?, has_cover = ?, pid = ?,\n                        missing_at = NULL, updated_at = ?\n                 WHERE id = ?",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 21
+    },
+    "nullable": []
+  },
+  "hash": "65b4c4d5eaeb452e35abc55ada6866b2e420dca6e5eeb441fc306d20e9daeec2"
+}

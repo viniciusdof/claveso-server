@@ -1,0 +1,46 @@
+{% extends "admin/layout/base.html" %}
+{% import "admin/components/ui.html" as ui %}
+{% block title %}Libraries{% endblock %}
+{% block content %}
+{% if let Some(error) = error %}<p class="alert-error" role="alert" tabindex="-1">{{ error }}</p>{% endif %}
+<header class="flex flex-wrap items-end justify-between gap-3 border-b border-line pb-4">
+  <div>
+    <h1>Libraries</h1>
+    <p class="mt-2 max-w-[62ch] text-soft">{{ totals.tracks }} track{% if totals.tracks != 1 %}s{% endif %} in {{ totals.albums }} album{% if totals.albums != 1 %}s{% endif %}, across {{ libraries.len() }} folder{% if libraries.len() != 1 %}s{% endif %} on this server.</p>
+  </div>
+  <div class="flex gap-2">
+    <form method="post" action="/admin/libraries/scan" hx-post="/admin/libraries/scan" hx-swap="none">
+      <button type="submit" class="btn">Scan all</button>
+    </form>
+    <a href="/admin/libraries/new" class="btn btn-primary">Add library</a>
+  </div>
+</header>
+
+{% if libraries.is_empty() %}
+<div class="mt-8 rounded-ui border border-dashed border-faint p-8 text-center">
+  <p class="font-semibold">No libraries yet</p>
+  <p class="mt-1 text-soft">Point Claveso at a folder of music and it will index it.</p>
+  <a href="/admin/libraries/new" class="btn btn-primary mt-4 inline-flex">Add the first library</a>
+</div>
+{% else %}
+<ul class="mt-6 rows">
+  {% for row in libraries %}
+  <li class="flex flex-wrap items-center gap-4 py-4">
+    <a href="/admin/libraries/{{ row.library.id }}" class="flex min-w-0 flex-1 items-center gap-4 no-underline">
+      {% call ui::mosaic(&row.covers, "size-16") %}{% endcall %}
+      <span class="min-w-0">
+        <b class="block font-semibold">{{ row.library.name }}</b>
+        <code class="block text-xs text-soft">{{ row.library.root_path }}</code>
+        <span class="mt-1 flex flex-wrap items-center gap-1.5 text-xs text-soft">{{ row.albums }} album{% if row.albums != 1 %}s{% endif %} · {{ row.tracks }} track{% if row.tracks != 1 %}s{% endif %}
+          {% if row.coverless > 0 %}<span class="badge badge-warn">{{ row.coverless }} without cover</span>{% endif %}
+          {% if row.unreadable > 0 %}<span class="badge badge-warn">{{ row.unreadable }} unreadable</span>{% endif %}
+          {% if row.missing > 0 %}<span class="badge badge-warn">{{ row.missing }} missing</span>{% endif %}
+        </span>
+      </span>
+    </a>
+    <span class="mono text-xs {% if row.scanning %}text-accent{% else %}text-faint{% endif %}">{% if row.scanning %}scanning{% else %}idle{% endif %}</span>
+  </li>
+  {% endfor %}
+</ul>
+{% endif %}
+{% endblock %}

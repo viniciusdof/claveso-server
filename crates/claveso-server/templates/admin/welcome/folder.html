@@ -1,0 +1,33 @@
+{% extends "admin/layout/base.html" %}
+{% block title %}Music folder{% endblock %}
+{% block content %}
+<p class="mono mb-8 font-semibold tracking-tight">claveso</p>
+<ol class="steps mb-8 grid grid-cols-4 gap-2" aria-label="Setup steps">
+  {% for (number, label, current) in steps %}
+  <li class="mono border-t-2 pt-2 text-xs {% if current %}border-accent text-fg{% else %}border-line text-faint{% endif %}">{{ number }} {{ label }}</li>
+  {% endfor %}
+</ol>
+<h1>Where's your music?</h1>
+<p class="mt-2 max-w-[62ch] text-soft">Point Claveso at a folder of music on this server. It only reads it.</p>
+{% if let Some(error) = error %}<p class="alert-error" role="alert" tabindex="-1">{{ error }}</p>{% endif %}
+<form method="post" action="/admin/welcome/folder" class="mt-7 space-y-5" x-data="folderPicker({{ path_json }})">
+  <label class="label-f">Name
+    <input class="field" name="name" value="{{ name }}" autocomplete="off" placeholder="Jazz" required>
+  </label>
+  <div>
+    <label class="label-f" for="path">Folder</label>
+    <div class="mt-1.5 flex gap-2">
+      <input id="path" class="field mono mt-0" name="path" x-model="path" placeholder="/srv/music…" autocomplete="off" spellcheck="false" autocapitalize="none" aria-describedby="path-hint" required>
+      <button type="button" class="btn shrink-0" @click="browse()">Browse…</button>
+    </div>
+    <small id="path-hint" class="hint">Folders with audio are marked. Your files are never moved.</small>
+  </div>
+  <button type="submit" class="btn btn-primary w-full py-2.5">Scan this folder</button>
+  <dialog x-ref="picker" aria-labelledby="browse-title" @click.self="close()">
+    <div class="p-6">
+      <h2 id="browse-title" class="mb-1">Choose a folder</h2>
+      <div id="browser"><p class="mt-4 text-soft">Loading…</p></div>
+    </div>
+  </dialog>
+</form>
+{% endblock %}

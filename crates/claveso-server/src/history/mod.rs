@@ -96,6 +96,19 @@ impl HistoryService {
     }
 
     #[tracing::instrument(skip(self), err(level = "info"))]
+    pub async fn last_played(&self) -> Result<std::collections::HashMap<i64, i64>, HistoryError> {
+        Ok(sqlx::query!(
+            r#"SELECT user_id AS "user_id!", MAX(started_at) AS "at!: i64" FROM playback_events GROUP BY user_id"#
+        )
+        .with_operation("SELECT", "playback_events")
+        .fetch_all(self.db.pool())
+        .await?
+        .into_iter()
+        .map(|row| (row.user_id, row.at))
+        .collect())
+    }
+
+    #[tracing::instrument(skip(self), err(level = "info"))]
     pub async fn list(
         &self,
         user_id: i64,

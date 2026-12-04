@@ -27,6 +27,8 @@ pub struct AdminSessionSummary {
 pub struct AdminUser {
     pub user_id: i64,
     pub username: String,
+    pub theme: Option<String>,
+    pub shortcuts: bool,
 }
 
 impl AuthService {
@@ -86,6 +88,8 @@ impl AuthService {
         Ok(AdminUser {
             user_id: id,
             username: username.to_owned(),
+            theme: None,
+            shortcuts: true,
         })
     }
 
@@ -106,6 +110,8 @@ impl AuthService {
         let user = AdminUser {
             user_id: user.id,
             username: user.username,
+            theme: None,
+            shortcuts: true,
         };
         Ok((token, user))
     }
@@ -163,7 +169,8 @@ impl AuthService {
         let max_ms = AdminSessionLimits::ms(limits.max);
 
         let row = sqlx::query!(
-            r#"SELECT s.id AS "session_id!", u.id AS "user_id!", u.username AS "username!"
+            r#"SELECT s.id AS "session_id!", u.id AS "user_id!", u.username AS "username!",
+                      u.admin_theme, u.admin_shortcuts AS "admin_shortcuts!: bool"
                FROM admin_sessions s
                JOIN users u ON u.id = s.user_id
                WHERE s.token_hash = ?1 AND s.expires_at > ?2 AND s.created_at + ?3 > ?2
@@ -192,7 +199,32 @@ impl AuthService {
         Ok(AdminUser {
             user_id: row.user_id,
             username: row.username,
+            theme: row.admin_theme,
+            shortcuts: row.admin_shortcuts,
         })
+    }
+
+    #[tracing::instrument(skip(self), err(level = "info"))]
+    pub async fn set_admin_preferences(
+        &self,
+        user_id: i64,
+        theme: Option<&str>,
+        shortcuts: bool,
+    ) -> Result<(), AuthError> {
+        let updated = sqlx::query!(
+            "UPDATE users SET admin_theme = ?, admin_shortcuts = ? WHERE id = ?",
+            theme,
+            shortcuts,
+            user_id,
+        )
+        .with_operation("UPDATE", "users")
+        .execute(self.db.pool())
+        .await?
+        .rows_affected();
+        if updated == 0 {
+            return Err(AuthError::UserNotFound);
+        }
+        Ok(())
     }
 
     /// Returns how many were removed.

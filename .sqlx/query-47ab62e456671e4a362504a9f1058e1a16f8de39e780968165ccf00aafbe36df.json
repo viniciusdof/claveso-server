@@ -1,0 +1,21 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT COUNT(DISTINCT artist_tag) AS \"n!: i64\" FROM tracks\n               WHERE artist_tag IS NOT NULL AND missing_at IS NULL",
+  "describe": {
+    "columns": [
+      {
+        "name": "n!: i64",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Right": 0
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "47ab62e456671e4a362504a9f1058e1a16f8de39e780968165ccf00aafbe36df"
+}

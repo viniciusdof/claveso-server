@@ -1,0 +1,69 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT u.id AS \"id\", u.username, u.is_admin AS \"is_admin: bool\",\n                      u.created_at, COUNT(d.id) AS \"active_devices!: i64\"\n               FROM users u\n               LEFT JOIN devices d ON d.user_id = u.id AND d.revoked_at IS NULL\n               GROUP BY u.id\n               ORDER BY u.username",
+  "describe": {
+    "columns": [
+      {
+        "name": "id",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "users",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "name": "username",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "users",
+            "name": "username"
+          }
+        }
+      },
+      {
+        "name": "is_admin: bool",
+        "ordinal": 2,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "users",
+            "name": "is_admin"
+          }
+        }
+      },
+      {
+        "name": "created_at",
+        "ordinal": 3,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "users",
+            "name": "created_at"
+          }
+        }
+      },
+      {
+        "name": "active_devices!: i64",
+        "ordinal": 4,
+        "type_info": "Integer",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Right": 0
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "39184f81aadf8849d77879ec6de6208b0969ceede47ebb8d54fd7e7eaf2ea58d"
+}

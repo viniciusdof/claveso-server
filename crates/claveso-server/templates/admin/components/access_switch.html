@@ -1,0 +1,8 @@
+{% macro access_switch(library_id, user_id, granted, label) %}
+<form method="post" action="/admin/access" hx-post="/admin/access" hx-target="this" hx-swap="outerHTML" class="inline">
+  <input type="hidden" name="library" value="{{ library_id }}">
+  <input type="hidden" name="user" value="{{ user_id }}">
+  <input type="hidden" name="granted" value="{{ !granted }}">
+  <button type="submit" class="switch" role="switch" aria-checked="{{ granted }}" aria-label="{% if granted %}Stop{% else %}Allow{% endif %} listening to {{ label }}"></button>
+</form>
+{% endmacro %}

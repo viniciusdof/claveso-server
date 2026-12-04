@@ -19,3 +19,4 @@ taplo = "0.10.0"
 deno = "2.9.8"
 "cargo:sqlx-cli" = { version = "0.9.1", default-features = "false", features = "sqlite" }
 ffmpeg = "9.1.0"
+"aqua:tailwindlabs/tailwindcss" = "4.3.5"

@@ -1,0 +1,21 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT EXISTS (SELECT 1 FROM libraries WHERE id = ?1)\n                  AND EXISTS (SELECT 1 FROM users WHERE id = ?2) AS \"exists!: bool\"",
+  "describe": {
+    "columns": [
+      {
+        "name": "exists!: bool",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "7af3eba5cca96c577b2325049f2fd82778100e9b0c1ccd9e6d7d1cd78c4e6e87"
+}

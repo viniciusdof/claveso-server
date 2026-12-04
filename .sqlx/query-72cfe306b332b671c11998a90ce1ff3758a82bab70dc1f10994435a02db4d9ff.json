@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "DELETE FROM library_permissions WHERE user_id = ? AND library_id = ?",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": []
+  },
+  "hash": "72cfe306b332b671c11998a90ce1ff3758a82bab70dc1f10994435a02db4d9ff"
+}

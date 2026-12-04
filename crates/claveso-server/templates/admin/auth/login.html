@@ -1,0 +1,21 @@
+{% extends "admin/layout/base.html" %}
+{% block title %}Sign in{% endblock %}
+{% block content %}
+<p class="mono mb-8 font-semibold tracking-tight">claveso</p>
+<h1>Sign in</h1>
+<p class="hint">to manage this server.</p>
+{% if let Some(error) = error %}<p class="alert-error" role="alert" tabindex="-1">{{ error }}</p>{% endif %}
+<form method="post" action="/admin/login" class="mt-7 space-y-5" x-data="{ shown: false }">
+  <label class="label-f">Username
+    <input class="field mono" name="username" value="{{ username }}" autocomplete="username" spellcheck="false" autocapitalize="none" required{% if error.is_none() %} autofocus{% endif %}>
+  </label>
+  <div>
+    <label class="label-f" for="login-password">Password</label>
+    <div class="mt-1.5 flex gap-2">
+      <input id="login-password" class="field mt-0" name="password" :type="shown ? 'text' : 'password'" type="password" autocomplete="current-password" required>
+      <button type="button" class="btn shrink-0" aria-controls="login-password" :aria-pressed="shown" @click="shown = !shown" x-text="shown ? 'Hide' : 'Show'">Show</button>
+    </div>
+  </div>
+  <button type="submit" class="btn btn-primary w-full py-2.5">Sign in</button>
+</form>
+{% endblock %}

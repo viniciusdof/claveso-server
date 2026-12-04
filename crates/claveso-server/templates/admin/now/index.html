@@ -1,0 +1,64 @@
+{% extends "admin/layout/base.html" %}
+{% import "admin/components/ui.html" as ui %}
+{% block title %}Now{% endblock %}
+{% block content %}
+<header class="flex flex-wrap items-end justify-between gap-3 border-b border-line pb-4">
+  <div>
+    <h1>Now</h1>
+    <p class="mt-2 max-w-[62ch] text-soft">{{ today }}. {% if listening.is_empty() %}Nobody is listening.{% else %}{{ listening.len() }} listening.{% endif %} {{ tracks }} track{% if tracks != 1 %}s{% endif %} in {{ albums }} album{% if albums != 1 %}s{% endif %}.</p>
+  </div>
+</header>
+
+<h2 class="mt-9 mb-3">Listening <span class="text-faint">{% if !listening.is_empty() %}{{ listening.len() }} {% if listening.len() == 1 %}session{% else %}sessions{% endif %}{% endif %}</span></h2>
+{% include "admin/now/listening.html" %}
+
+<h2 class="mt-9 mb-3">Collection <span class="text-faint">recently added</span></h2>
+<div class="flex flex-wrap gap-10 border-b border-line pb-5">
+  <div><b class="mono block text-[1.75rem] leading-tight font-medium">{{ tracks }}</b><span class="text-xs text-soft">tracks</span></div>
+  <div><b class="mono block text-[1.75rem] leading-tight font-medium">{{ albums }}</b><span class="text-xs text-soft">albums</span></div>
+  <div><b class="mono block text-[1.75rem] leading-tight font-medium">{{ libraries }}</b><span class="text-xs text-soft">libraries</span></div>
+  <div><b class="mono block text-[1.75rem] leading-tight font-medium">{{ people }}</b><span class="text-xs text-soft">people</span></div>
+</div>
+{% if recent.is_empty() %}
+<p class="mt-4 text-soft">Nothing here yet. The next scan will pick albums up.</p>
+{% else %}
+<div class="mt-5 grid grid-cols-2 gap-4 sm:grid-cols-3 md:grid-cols-4 xl:grid-cols-6">
+  {% for album in recent %}
+  <figure>
+    {% call ui::cover(album, 256) %}
+{% endcall %}
+    <figcaption class="mt-2 text-[0.8125rem] font-semibold leading-snug">{{ album.title }}<span class="block font-normal text-soft">{{ album.artists }}</span></figcaption>
+  </figure>
+  {% endfor %}
+</div>
+{% endif %}
+
+<div class="mt-9 grid gap-10 lg:grid-cols-[1.2fr_1fr]">
+  <section>
+    <h2 class="mb-3">Needs you <span class="text-faint">{{ needs.len() }}</span></h2>
+    {% if needs.is_empty() %}
+    <p class="text-soft">Nothing right now. Scans, covers and sign-ins all look fine.</p>
+    {% else %}
+    <ul class="rows">
+      {% for need in needs %}
+      <li class="flex items-center gap-4 py-3">
+        {% if let Some(count) = need.count %}<span class="mono w-8 shrink-0 font-semibold text-warn">{{ count }}</span>{% else %}<span class="w-8 shrink-0 text-warn">•</span>{% endif %}
+        <span class="min-w-0 flex-1">{{ need.text }}</span>
+        <a class="btn btn-sm" href="{{ need.href }}">{{ need.action }}</a>
+      </li>
+      {% endfor %}
+    </ul>
+    {% endif %}
+  </section>
+  <section>
+    <h2 class="mb-3">Lately</h2>
+    <ul class="rows">
+      {% for item in lately %}
+      <li class="flex items-baseline gap-4 py-2.5 text-sm"><time class="mono w-20 shrink-0 text-xs text-faint">{{ item.at_text }}</time><span class="min-w-0">{{ item.text }}</span></li>
+      {% else %}
+      <li class="py-2.5 text-soft">Nothing has happened yet.</li>
+      {% endfor %}
+    </ul>
+  </section>
+</div>
+{% endblock %}

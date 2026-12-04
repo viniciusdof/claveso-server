@@ -1,0 +1,75 @@
+{% extends "admin/layout/base.html" %}
+{% import "admin/components/access_switch.html" as access %}
+{% block title %}{{ library.name }}{% endblock %}
+{% block content %}
+<nav aria-label="Breadcrumb" class="mono mb-2 text-xs text-faint"><a href="/admin/libraries" class="text-faint">Libraries</a> /</nav>
+<header class="border-b border-line pb-4">
+  <h1>{{ library.name }}</h1>
+  <p class="mt-2"><code class="text-xs text-soft">{{ library.root_path }}</code></p>
+</header>
+
+<h2 class="mt-8 mb-3">Scan</h2>
+{% let library_id = library.id %}
+{% include "admin/libraries/scan_status.html" %}
+
+<h2 class="mt-8 mb-3">Without a cover <span class="text-faint">{{ coverless.len() }}{% if coverless_more > 0 %}+{% endif %}</span></h2>
+{% if coverless.is_empty() %}
+<p class="text-soft">Every album has a cover.</p>
+{% else %}
+<div class="grid grid-cols-2 gap-4 sm:grid-cols-4 md:grid-cols-6 xl:grid-cols-8">
+  {% for album in coverless %}
+  <figure>
+    <div class="cover-missing">no cover</div>
+    <figcaption class="mt-2 text-[0.8125rem] font-semibold leading-snug">{{ album.title }}<span class="block font-normal text-soft">{{ album.artists }}</span></figcaption>
+  </figure>
+  {% endfor %}
+</div>
+<p class="hint">Drop a cover.jpg or folder.jpg next to the files and scan again.{% if coverless_more > 0 %} And {{ coverless_more }} more like these.{% endif %}</p>
+{% endif %}
+
+<div class="mt-8 grid gap-10 lg:grid-cols-2">
+  <section>
+    <h2 class="mb-3">Can't be read <span class="text-faint">{{ unreadable.len() }}{% if unreadable_more > 0 %}+{% endif %}</span></h2>
+    {% if unreadable.is_empty() %}
+    <p class="text-soft">Every file opened fine on the last scan.</p>
+    {% else %}
+    <ul class="rows">
+      {% for (path, error) in unreadable %}<li class="py-2.5"><code class="text-xs">{{ path }}</code><span class="block text-xs text-soft">{{ error }}</span></li>{% endfor %}
+    </ul>
+    {% endif %}
+
+    <h2 class="mt-8 mb-3">Missing <span class="text-faint">{{ missing.len() }}{% if missing_more > 0 %}+{% endif %}</span></h2>
+    {% if missing.is_empty() %}
+    <p class="text-soft">No file has gone missing.</p>
+    {% else %}
+    <ul class="rows">
+      {% for path in missing %}<li class="py-2.5"><code class="text-xs">{{ path }}</code></li>{% endfor %}
+    </ul>
+    {% endif %}
+  </section>
+
+  <section>
+    <h2 class="mb-3">Who can listen</h2>
+    <ul class="rows">
+      {% for (initial, name, user_id, granted) in users %}
+      <li class="flex items-center gap-3 py-2.5">
+        <span class="avatar">{{ initial }}</span>
+        <span class="min-w-0 flex-1 font-medium">{{ name }}</span>
+        {% call access::access_switch(library.id, user_id, granted, library.name) %}
+{% endcall %}
+      </li>
+      {% else %}
+      <li class="py-2.5 text-soft">No users yet.</li>
+      {% endfor %}
+    </ul>
+    <p class="hint">The same switches live on each person's page.</p>
+  </section>
+</div>
+
+<section class="mt-10 flex flex-wrap items-center justify-between gap-4 rounded-ui border border-warn/30 p-4">
+  <div><b>Delete {{ library.name }}</b><p class="text-sm text-soft">Removes the library and everything indexed from it. Files on disk are not touched.</p></div>
+  <form method="post" action="/admin/libraries/{{ library.id }}/delete" x-data @submit.prevent="$store.confirm.ask($el, 'Delete {{ library.name }} and everything indexed from it? Files on disk are not touched.', 'Delete library')">
+    <button type="submit" class="btn btn-danger">Delete library</button>
+  </form>
+</section>
+{% endblock %}

@@ -1,0 +1,18 @@
+@theme inline {
+  --color-bg: var(--bg);
+  --color-panel: var(--panel);
+  --color-well: var(--well);
+  --color-line: var(--line);
+  --color-fg: var(--fg);
+  --color-soft: var(--soft);
+  --color-faint: var(--faint);
+  --color-accent: var(--accent);
+  --color-on-accent: var(--on-accent);
+  --color-warn: var(--warn);
+  --color-ok: var(--ok);
+  --color-focus: var(--focus);
+  --font-sans: var(--type-ui);
+  --font-mono: var(--type-mono);
+  --radius-ui: var(--shape-radius);
+  --ease-ui: var(--motion-ease);
+}

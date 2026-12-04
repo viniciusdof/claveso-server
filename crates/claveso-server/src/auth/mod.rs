@@ -4,7 +4,7 @@ pub mod token;
 mod users;
 
 pub use admin::{AdminSessionLimits, AdminSessionSummary, AdminUser};
-pub use users::UserSummary;
+pub use users::{NewDevice, UserSummary};
 
 use std::num::NonZeroUsize;
 use std::sync::Arc;
@@ -39,7 +39,7 @@ pub enum AuthError {
     #[error("setup is already complete")]
     SetupComplete,
 
-    #[error("invalid setup code")]
+    #[error("wrong setup code; copy it from the server log")]
     InvalidSetupCode,
 
     #[error("you cannot delete or demote yourself")]
@@ -51,7 +51,7 @@ pub enum AuthError {
     #[error("user not found")]
     UserNotFound,
 
-    #[error("username {0:?} is already taken")]
+    #[error("username {0:?} is already taken; choose another")]
     UsernameTaken(String),
 
     #[error("database error: {0}")]

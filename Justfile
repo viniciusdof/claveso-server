@@ -29,6 +29,19 @@ lint:
     cargo clippy --all-targets --all-features -- -D warnings
     deno lint
 
+# Compile the admin stylesheet with the Tailwind standalone CLI.
+css *args:
+    tailwindcss -i crates/claveso-server/styles/admin.css -o crates/claveso-server/static/admin.css --minify {{args}}
+
+# Fail if the compiled admin stylesheet is out of date with its sources.
+css-check:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    out="{{justfile_directory()}}/target/admin.css"
+    mkdir -p "$(dirname "$out")"
+    tailwindcss -i crates/claveso-server/styles/admin.css -o "$out" --minify 2>/dev/null
+    cmp -s "$out" crates/claveso-server/static/admin.css || { echo "static/admin.css is stale: run just css" >&2; exit 1; }
+
 # Spell-check sources, comments, and identifiers.
 spell:
     typos
@@ -103,7 +116,7 @@ audit:
 pre-commit: fmt-check lint spell
 
 # Required gate, run by pre-push.
-ci: fmt-check lint spell unused-deps db-check test build test-browser doc audit
+ci: fmt-check lint spell css-check unused-deps db-check test build test-browser doc audit
 
 # Preview unreleased changelog notes.
 changelog:

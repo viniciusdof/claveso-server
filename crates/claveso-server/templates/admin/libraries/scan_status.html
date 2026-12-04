@@ -1,0 +1,14 @@
+<div id="scan-status" class="rounded-ui border border-line bg-panel p-4"{% if scan.running %} hx-get="/admin/libraries/{{ library_id }}/scan" hx-trigger="every 1s" hx-swap="outerHTML"{% endif %}>
+  <div class="flex flex-wrap items-center justify-between gap-3">
+    <div class="flex items-center gap-3">
+      {% if scan.running %}<span class="eq" aria-hidden="true"><i></i><i></i><i></i><i></i></span>{% endif %}
+      <b class="{% if scan.failed %}text-warn{% endif %}">{{ scan.status }}</b>
+    </div>
+    <button type="button" class="btn btn-sm" hx-post="/admin/libraries/{{ library_id }}/scan" hx-target="#scan-status" hx-swap="outerHTML" hx-disabled-elt="this"{% if scan.running %} disabled{% endif %}>Scan now</button>
+  </div>
+  {% if scan.running %}
+  <div class="mt-3 h-2 bg-line" aria-hidden="true"><span class="block h-full bg-accent transition-[width] duration-500" style="width: {{ scan.percent }}%"></span></div>
+  <p class="mono mt-2 text-xs text-faint">{{ scan.percent }}%</p>
+  {% endif %}
+  {% if !scan.summary.is_empty() %}<p class="mt-1 text-sm text-soft">{{ scan.summary }}</p>{% endif %}
+</div>

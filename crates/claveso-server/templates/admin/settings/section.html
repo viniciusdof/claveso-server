@@ -1,0 +1,88 @@
+{% extends "admin/layout/base.html" %}
+{% block title %}{{ title }}{% endblock %}
+{% block content %}
+<header class="border-b border-line pb-4">
+  <h1>Settings</h1>
+  <p class="mt-2 max-w-[62ch] text-soft">How Claveso scans, splits tags, streams and keeps people signed in.</p>
+</header>
+<div class="mt-6 grid gap-8 lg:grid-cols-[190px_1fr] lg:gap-12">
+  <nav aria-label="Settings sections" class="flex flex-wrap gap-x-5 gap-y-1 lg:flex-col lg:gap-0.5">
+    {% for section in sections %}
+    <a href="/admin/settings/{{ section.id }}"{% if section.active %} aria-current="page"{% endif %} class="mono rounded-ui px-2 py-1 text-[0.8125rem] text-soft no-underline hover:text-fg aria-[current=page]:text-fg">{{ section.label }}</a>
+    {% endfor %}
+  </nav>
+  <div>
+    <h2 class="mb-1 text-lg font-semibold">{{ title }}</h2>
+    <p class="max-w-[62ch] text-soft{% if last_change.is_none() %} mb-6{% endif %}">{{ lede }}</p>
+    {% if let Some((at, who)) = last_change %}<p class="mono mt-2 mb-6 text-xs text-faint">Last changed {{ at }} by {{ who }} · <a href="/admin/settings/history?section={{ active }}" class="text-soft">history</a></p>{% endif %}
+    {% if saved %}<p class="mono mb-4 text-sm text-ok" role="status">Saved.</p>{% endif %}
+    {% if let Some(error) = error %}<p class="alert-error" role="alert" tabindex="-1">{{ error }}</p>{% endif %}
+    <form method="post" action="/admin/settings/{{ active }}" x-data="sectionSettings({{ data_json }}, '{{ active }}')" :data-dirty="dirty || null">
+      {% if !numbers.is_empty() %}
+      <div class="space-y-6">
+        {% for field in numbers %}
+        <div class="max-w-md">
+          <label class="label-f" for="f-{{ field.key }}">{{ field.label }}</label>
+          <input id="f-{{ field.key }}" class="field mono" name="{{ field.key }}" type="number" inputmode="numeric" x-model="numbers['{{ field.key }}']" value="{{ field.value }}" min="{{ field.min }}" step="1" aria-describedby="h-{{ field.key }} d-{{ field.key }}" required>
+          <p id="h-{{ field.key }}" class="hint">{{ field.help }}</p>
+          <p class="hint"><span id="d-{{ field.key }}">Default {{ field.default }}</span>{% if field.value != field.default %}<button type="button" class="mono ml-3 text-xs underline decoration-line underline-offset-4 hover:decoration-fg" data-default="{{ field.default }}" @click="numbers['{{ field.key }}'] = '{{ field.default }}'">Restore default</button>{% endif %}</p>
+        </div>
+        {% endfor %}
+      </div>
+      {% endif %}
+
+      {% if !lists.is_empty() %}
+      <div class="space-y-8">
+        {% for list in lists %}
+        <div class="rule">
+          <div class="flex flex-wrap items-baseline justify-between gap-2">
+            <h3>{{ list.label }}</h3>
+            <button type="button" class="btn btn-sm" x-cloak x-show="changed('{{ list.key }}')" @click="restore('{{ list.key }}')">Restore default</button>
+          </div>
+          <p class="hint max-w-[62ch]">{{ list.help }}</p>
+          <div class="mt-3 flex flex-wrap items-center gap-1.5">
+            <template x-for="(entry, index) in lists['{{ list.key }}'].entries" :key="`{{ list.key }}-${index}`">
+              <span class="chip"><span x-text="entry"></span><input type="hidden" name="{{ list.key }}" :value="entry"><button type="button" @click="remove('{{ list.key }}', index)" :aria-label="`Remove ${entry}`">×</button></span>
+            </template>
+            <input class="field mono mt-0 inline-block w-36 py-1" placeholder="add…" aria-label="Add to {{ list.label }}" spellcheck="false" autocomplete="off" x-model="drafts['{{ list.key }}']" @keydown.enter.prevent="add('{{ list.key }}')" @blur="add('{{ list.key }}')">
+          </div>
+        </div>
+        {% endfor %}
+      </div>
+
+      {% if samples.is_empty() %}
+      <div class="mt-8 rounded-ui border border-dashed border-faint p-5">
+        <h3 class="mb-1">From your library</h3>
+        <p class="text-soft">No artist tag in your library holds several names yet, so there is nothing to preview. The next scan picks new tags up.</p>
+      </div>
+      {% else %}
+      <div class="mt-8 rounded-ui border border-line bg-panel p-5">
+        <h3 class="mb-1">From your library</h3>
+        <p class="hint mb-4">{{ samples.len() }} of {{ tags_total }} artist tag{% if tags_total != 1 %}s{% endif %} look{% if samples.len() == 1 %}s{% endif %} like several names. They preview as you type.</p>
+        <ul class="rows">
+          {% for sample in samples %}
+          <li class="flex flex-wrap items-baseline gap-3 py-2.5 text-sm">
+            <span class="min-w-0 flex-1 text-soft">{{ sample }}</span>
+            <span class="mono text-faint" aria-hidden="true">→</span>
+            <span class="flex flex-wrap">
+              <template x-for="(part, index) in preview({{ loop.index0 }})" :key="index">
+                <span class="mono mr-1.5 mb-1 rounded-ui px-2 py-0.5 text-xs" :class="part.kept ? 'outline outline-warn' : 'bg-well'" x-text="part.text" :title="part.kept ? 'Kept whole: in Never split' : ''"></span>
+              </template>
+            </span>
+          </li>
+          {% endfor %}
+        </ul>
+      </div>
+      {% endif %}
+      {% endif %}
+
+      <div class="mt-8 flex items-center gap-3 rounded-ui border border-line bg-panel px-4 py-3" x-show="dirty" x-cloak>
+        <span class="eq" aria-hidden="true"><i></i><i></i><i></i><i></i></span>
+        <b class="flex-1 text-sm" x-text="summary"></b>
+        <button type="button" class="btn btn-sm" @click="discard()">Discard</button>
+        <button type="submit" class="btn btn-sm btn-primary">Save changes</button>
+      </div>
+    </form>
+  </div>
+</div>
+{% endblock %}

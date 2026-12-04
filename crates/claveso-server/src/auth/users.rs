@@ -8,6 +8,14 @@ pub struct UserSummary {
     pub username: String,
     pub is_admin: bool,
     pub active_devices: i64,
+    pub created_at: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NewDevice {
+    pub username: String,
+    pub name: String,
+    pub created_at: i64,
 }
 
 impl AuthService {
@@ -15,7 +23,7 @@ impl AuthService {
     pub async fn list_users(&self) -> Result<Vec<UserSummary>, AuthError> {
         let rows = sqlx::query!(
             r#"SELECT u.id AS "id", u.username, u.is_admin AS "is_admin: bool",
-                      COUNT(d.id) AS "active_devices!: i64"
+                      u.created_at, COUNT(d.id) AS "active_devices!: i64"
                FROM users u
                LEFT JOIN devices d ON d.user_id = u.id AND d.revoked_at IS NULL
                GROUP BY u.id
@@ -31,6 +39,28 @@ impl AuthService {
                 username: row.username,
                 is_admin: row.is_admin,
                 active_devices: row.active_devices,
+                created_at: row.created_at,
+            })
+            .collect())
+    }
+
+    #[tracing::instrument(skip(self))]
+    pub async fn recent_devices(&self, limit: i64) -> Result<Vec<NewDevice>, AuthError> {
+        let rows = sqlx::query!(
+            r#"SELECT u.username, d.name, d.created_at
+               FROM devices d JOIN users u ON u.id = d.user_id
+               ORDER BY d.created_at DESC LIMIT ?"#,
+            limit,
+        )
+        .with_operation("SELECT", "devices")
+        .fetch_all(self.db.pool())
+        .await?;
+        Ok(rows
+            .into_iter()
+            .map(|row| NewDevice {
+                username: row.username,
+                name: row.name,
+                created_at: row.created_at,
             })
             .collect())
     }

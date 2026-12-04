@@ -1,8 +1,5 @@
-use std::collections::HashMap;
-
-use super::{AdminSession, capitalize, render};
-use crate::auth::UserSummary;
-use crate::catalog::{LibraryProblems, LibraryStats, ScanReport, ScanStatus, ScanTrigger};
+use super::{AdminSession, Shell, capitalize, render};
+use crate::catalog::{CoverlessAlbum, LibraryStats, ScanReport, ScanStatus, ScanTrigger};
 use crate::http::error::HttpError;
 use crate::library::{self, DirListing, Library, LibraryError, LibrarySummary};
 use crate::state::AppState;
@@ -13,134 +10,116 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Redirect, Response};
 use serde::Deserialize;
 
-const USER_FIELD: &str = "user_";
-
-const PROBLEMS_SHOWN: i64 = 100;
+const PROBLEMS_SHOWN: i64 = 24;
 
 #[derive(Template)]
-#[template(path = "admin/libraries.html")]
+#[template(path = "admin/libraries/index.html")]
 struct LibrariesPage {
-    libraries: Vec<LibrarySummary>,
+    shell: Shell,
+    libraries: Vec<LibraryRow>,
+    totals: LibraryStats,
+    error: Option<String>,
+}
+
+struct LibraryRow {
+    library: LibrarySummary,
+    albums: i64,
+    tracks: i64,
+    covers: Vec<i64>,
+    coverless: i64,
+    unreadable: i64,
+    missing: i64,
+    scanning: bool,
+}
+
+#[derive(Template)]
+#[template(path = "admin/libraries/new.html")]
+struct NewLibraryPage {
+    shell: Shell,
     error: Option<String>,
     name: String,
-    /// JSON for Alpine.
     path_json: String,
 }
 
 #[derive(Template)]
-#[template(path = "admin/browse.html")]
-struct BrowseFragment {
-    browser: Browser,
-    max_listed_dirs: usize,
-}
-
-struct Browser {
-    path: String,
-    parent: Option<String>,
-    /// `(name, full path)` pairs.
-    subdirs: Vec<(String, String)>,
-    truncated: bool,
-    error: Option<String>,
-}
-
-impl Browser {
-    async fn open(path: &str) -> Self {
-        match library::list_subdirs(path).await {
-            Ok(DirListing {
-                path,
-                parent,
-                subdirs,
-                truncated,
-            }) => Self {
-                subdirs: subdirs
-                    .into_iter()
-                    .map(|name| {
-                        let full = std::path::Path::new(&path).join(&name);
-                        (name, full.to_string_lossy().into_owned())
-                    })
-                    .collect(),
-                path,
-                parent,
-                truncated,
-                error: None,
-            },
-            Err(err) => Self {
-                path: path.to_owned(),
-                parent: None,
-                subdirs: Vec::new(),
-                truncated: false,
-                error: Some(capitalize(&err.to_string())),
-            },
-        }
-    }
-}
-
-#[derive(Deserialize)]
-pub(super) struct BrowseQuery {
-    path: String,
-}
-
-#[derive(Template)]
-#[template(path = "admin/library.html")]
+#[template(path = "admin/libraries/show.html")]
 struct LibraryPage {
+    shell: Shell,
     library: Library,
-    users: Vec<(UserSummary, bool)>,
     scan: ScanView,
-    problems: LibraryProblems,
+    coverless: Vec<CoverlessAlbum>,
+    coverless_more: i64,
+    unreadable: Vec<(String, String)>,
+    unreadable_more: i64,
+    missing: Vec<String>,
+    missing_more: i64,
+    users: Vec<(String, String, i64, bool)>,
 }
 
 #[derive(Template)]
-#[template(path = "admin/scan_status.html")]
+#[template(path = "admin/libraries/scan_status.html")]
 struct ScanStatusPartial {
+    library_id: i64,
     scan: ScanView,
 }
 
-struct ScanView {
-    library_id: i64,
-    running: bool,
-    failed: bool,
-    stats: String,
-    summary: String,
+#[derive(Clone)]
+pub(super) struct ScanView {
+    pub running: bool,
+    pub failed: bool,
+    pub percent: i64,
+    pub status: String,
+    pub summary: String,
 }
 
 impl ScanView {
-    fn new(library_id: i64, counts: LibraryStats, latest: Option<ScanStatus>) -> Self {
-        let missing = if counts.missing > 0 {
-            format!(" · {} missing files", counts.missing)
-        } else {
-            String::new()
-        };
-        let stats = format!(
-            "{} tracks · {} albums{missing}",
-            counts.tracks, counts.albums
-        );
-        let (running, failed, summary) = match latest {
-            None => (false, false, "Not scanned yet.".to_owned()),
-            Some(ScanStatus::Running { report, .. }) if report.found == 0 => {
-                (true, false, "Scanning: looking for files…".to_owned())
+    fn new(counts: LibraryStats, latest: Option<ScanStatus>) -> Self {
+        let (running, failed, percent, status, summary) = match latest {
+            None => (false, false, 0, "Not scanned yet".to_owned(), String::new()),
+            Some(ScanStatus::Running { report, .. }) => {
+                let total = report.found + report.pending;
+                let percent = report
+                    .found
+                    .checked_mul(100)
+                    .and_then(|scaled| scaled.checked_div(total))
+                    .map_or(0, |percent| i64::try_from(percent).unwrap_or(100).min(100));
+                (
+                    true,
+                    false,
+                    percent,
+                    format!("Scanning, {} of {total} files read", report.found),
+                    "You can leave this page; it keeps going.".to_owned(),
+                )
             }
-            Some(ScanStatus::Running { report, .. }) => (
-                true,
-                false,
-                format!(
-                    "Scanning: {} files found, {} left to read…",
-                    report.found, report.pending
-                ),
-            ),
             Some(ScanStatus::Finished {
                 report,
                 duration_ms,
                 ..
-            }) => (false, false, finished_summary(&report, duration_ms)),
-            Some(ScanStatus::Failed { error, .. }) => {
-                (false, true, format!("Last scan failed: {error}."))
-            }
+            }) => (
+                false,
+                false,
+                100,
+                "Last scan finished".to_owned(),
+                finished_summary(&report, duration_ms),
+            ),
+            Some(ScanStatus::Failed { error, .. }) => (
+                false,
+                true,
+                0,
+                "Last scan failed".to_owned(),
+                format!("{error}."),
+            ),
+        };
+        let summary = if counts.missing > 0 {
+            format!("{summary} {} files are missing.", counts.missing)
+        } else {
+            summary
         };
         Self {
-            library_id,
             running,
             failed,
-            stats,
+            percent,
+            status,
             summary,
         }
     }
@@ -170,20 +149,77 @@ fn finished_summary(report: &ScanReport, duration_ms: i64) -> String {
     } else {
         format!("{}.{} s", duration_ms / 1000, duration_ms % 1000 / 100)
     };
-    format!("Last scan: {changes}, in {took}.")
+    format!("{changes} in {took}.")
 }
 
-async fn scan_view(state: &AppState, library_id: i64) -> Result<ScanView, HttpError> {
+pub(super) async fn scan_view(state: &AppState, library_id: i64) -> Result<ScanView, HttpError> {
     let counts = state
         .catalog()
         .library_stats(library_id)
         .await
         .map_err(|err| HttpError::internal(&err))?;
-    Ok(ScanView::new(
-        library_id,
-        counts,
-        state.scanner().status(library_id),
-    ))
+    Ok(ScanView::new(counts, state.scanner().status(library_id)))
+}
+
+#[derive(Deserialize)]
+pub(super) struct BrowseQuery {
+    path: String,
+}
+
+#[derive(Template)]
+#[template(path = "admin/libraries/browse.html")]
+struct BrowseFragment {
+    browser: Browser,
+    max_listed_dirs: usize,
+}
+
+struct Browser {
+    path: String,
+    parent: Option<String>,
+    /// `(name, full path, has audio)`.
+    subdirs: Vec<(String, String, Option<bool>)>,
+    truncated: bool,
+    error: Option<String>,
+}
+
+impl Browser {
+    async fn open(path: &str) -> Self {
+        match library::list_subdirs(path).await {
+            Ok(DirListing {
+                path,
+                parent,
+                subdirs,
+                truncated,
+            }) => {
+                let paths: Vec<std::path::PathBuf> = subdirs
+                    .iter()
+                    .map(|name| std::path::Path::new(&path).join(name))
+                    .collect();
+                let audio = library::probe_audio(paths.clone()).await;
+                Self {
+                    subdirs: subdirs
+                        .into_iter()
+                        .zip(audio)
+                        .map(|(name, has_audio)| {
+                            let full = std::path::Path::new(&path).join(&name);
+                            (name, full.to_string_lossy().into_owned(), has_audio)
+                        })
+                        .collect(),
+                    path,
+                    parent,
+                    truncated,
+                    error: None,
+                }
+            }
+            Err(err) => Self {
+                path: path.to_owned(),
+                parent: None,
+                subdirs: Vec::new(),
+                truncated: false,
+                error: Some(capitalize(&err.to_string())),
+            },
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -194,8 +230,12 @@ pub(super) struct CreateLibraryForm {
     path: String,
 }
 
-pub(super) async fn list(State(state): State<AppState>, _: AdminSession) -> Response {
-    list_page(&state, StatusCode::OK, None, String::new(), "").await
+pub(super) async fn list(State(state): State<AppState>, session: AdminSession) -> Response {
+    list_page(&state, &session, StatusCode::OK, None).await
+}
+
+pub(super) async fn new(_: State<AppState>, session: AdminSession) -> Response {
+    new_page(&session, StatusCode::OK, None, String::new())
 }
 
 pub(super) async fn browse(_: AdminSession, Query(query): Query<BrowseQuery>) -> Response {
@@ -210,7 +250,7 @@ pub(super) async fn browse(_: AdminSession, Query(query): Query<BrowseQuery>) ->
 
 pub(super) async fn create(
     State(state): State<AppState>,
-    _: AdminSession,
+    session: AdminSession,
     Form(form): Form<CreateLibraryForm>,
 ) -> Response {
     match state.libraries().create(&form.name, &form.path).await {
@@ -225,14 +265,14 @@ pub(super) async fn create(
                 _ => StatusCode::UNPROCESSABLE_ENTITY,
             };
             let message = capitalize(&err.to_string());
-            list_page(&state, status, Some(message), form.name, &form.path).await
+            new_page(&session, status, Some(message), form.name)
         }
     }
 }
 
 pub(super) async fn show(
     State(state): State<AppState>,
-    _: AdminSession,
+    session: AdminSession,
     Path(id): Path<i64>,
 ) -> Response {
     let library = match state.libraries().get(id).await {
@@ -260,20 +300,36 @@ pub(super) async fn show(
         Ok(found) => found,
         Err(err) => return err.into_response(),
     };
+    let problem_counts = &problems;
     let users = users
         .into_iter()
         .map(|user| {
-            let has_access = granted.contains(&user.id);
-            (user, has_access)
+            let initial = user
+                .username
+                .chars()
+                .next()
+                .map_or_else(String::new, |first| first.to_uppercase().to_string());
+            (
+                initial,
+                user.username.clone(),
+                user.id,
+                granted.contains(&user.id),
+            )
         })
         .collect();
     render(
         StatusCode::OK,
         &LibraryPage {
+            shell: Shell::of(&session, "libraries"),
             library,
-            users,
             scan,
-            problems,
+            coverless: problem_counts.coverless.items.clone(),
+            coverless_more: problem_counts.coverless.more(),
+            unreadable: problem_counts.unreadable.items.clone(),
+            unreadable_more: problem_counts.unreadable.more(),
+            missing: problem_counts.missing.items.clone(),
+            missing_more: problem_counts.missing.more(),
+            users,
         },
     )
 }
@@ -284,7 +340,13 @@ pub(super) async fn scan_status(
     Path(id): Path<i64>,
 ) -> Response {
     match scan_view(&state, id).await {
-        Ok(scan) => render(StatusCode::OK, &ScanStatusPartial { scan }),
+        Ok(scan) => render(
+            StatusCode::OK,
+            &ScanStatusPartial {
+                library_id: id,
+                scan,
+            },
+        ),
         Err(err) => err.into_response(),
     }
 }
@@ -299,7 +361,13 @@ pub(super) async fn start_scan(
     }
     let _started = state.scanner().start(id);
     match scan_view(&state, id).await {
-        Ok(scan) => render(StatusCode::OK, &ScanStatusPartial { scan }),
+        Ok(scan) => render(
+            StatusCode::OK,
+            &ScanStatusPartial {
+                library_id: id,
+                scan,
+            },
+        ),
         Err(err) => err.into_response(),
     }
 }
@@ -307,22 +375,6 @@ pub(super) async fn start_scan(
 pub(super) async fn scan_all(State(state): State<AppState>, _: AdminSession) -> Response {
     state.scanner().scan_all(ScanTrigger::Manual).await;
     StatusCode::NO_CONTENT.into_response()
-}
-
-pub(super) async fn set_access(
-    State(state): State<AppState>,
-    _: AdminSession,
-    Path(id): Path<i64>,
-    Form(form): Form<HashMap<String, String>>,
-) -> Response {
-    let user_ids: Vec<i64> = form
-        .keys()
-        .filter_map(|key| key.strip_prefix(USER_FIELD)?.parse().ok())
-        .collect();
-    match state.libraries().set_access(id, &user_ids).await {
-        Ok(()) => Redirect::to(&format!("/admin/libraries/{id}")).into_response(),
-        Err(err) => HttpError::from(err).into_response(),
-    }
 }
 
 pub(super) async fn delete(
@@ -343,23 +395,87 @@ pub(super) async fn delete(
 
 async fn list_page(
     state: &AppState,
+    session: &AdminSession,
+    status: StatusCode,
+    error: Option<String>,
+) -> Response {
+    let found = tokio::try_join!(
+        async { state.libraries().list().await.map_err(HttpError::from) },
+        async {
+            state
+                .catalog()
+                .library_totals()
+                .await
+                .map_err(|err| HttpError::internal(&err))
+        },
+        async {
+            state
+                .catalog()
+                .library_covers(4)
+                .await
+                .map_err(|err| HttpError::internal(&err))
+        },
+        async {
+            state
+                .catalog()
+                .problem_counts()
+                .await
+                .map_err(|err| HttpError::internal(&err))
+        },
+    );
+    let (libraries, totals, covers, problems) = match found {
+        Ok(found) => found,
+        Err(err) => return err.into_response(),
+    };
+    let mut sum = LibraryStats::default();
+    let rows = libraries
+        .iter()
+        .map(|library| {
+            let total = totals.get(&library.id).copied().unwrap_or_default();
+            let counts = problems.get(&library.id).copied().unwrap_or_default();
+            sum.tracks += total.tracks;
+            sum.albums += total.albums;
+            LibraryRow {
+                library: library.clone(),
+                albums: total.albums,
+                tracks: total.tracks,
+                covers: covers.get(&library.id).cloned().unwrap_or_default(),
+                coverless: counts.coverless,
+                unreadable: counts.unreadable,
+                missing: counts.missing,
+                scanning: matches!(
+                    state.scanner().status(library.id),
+                    Some(ScanStatus::Running { .. })
+                ),
+            }
+        })
+        .collect();
+    render(
+        status,
+        &LibrariesPage {
+            shell: Shell::of(session, "libraries"),
+            libraries: rows,
+            totals: sum,
+            error,
+        },
+    )
+}
+
+fn new_page(
+    session: &AdminSession,
     status: StatusCode,
     error: Option<String>,
     name: String,
-    path: &str,
 ) -> Response {
-    match state.libraries().list().await {
-        Ok(libraries) => render(
-            status,
-            &LibrariesPage {
-                libraries,
-                error,
-                name,
-                path_json: serde_json::Value::from(path).to_string(),
-            },
-        ),
-        Err(err) => HttpError::from(err).into_response(),
-    }
+    render(
+        status,
+        &NewLibraryPage {
+            shell: Shell::of(session, "libraries"),
+            error,
+            name,
+            path_json: serde_json::Value::from("").to_string(),
+        },
+    )
 }
 
 #[cfg(test)]
@@ -376,15 +492,12 @@ mod tests {
         };
         assert_eq!(
             finished_summary(&report, 24),
-            "Last scan: 10 added, 1 missing, in 24 ms."
+            "10 added, 1 missing in 24 ms."
         );
         let quiet = ScanReport {
             unchanged: 200,
             ..ScanReport::default()
         };
-        assert_eq!(
-            finished_summary(&quiet, 2_350),
-            "Last scan: nothing changed, in 2.3 s."
-        );
+        assert_eq!(finished_summary(&quiet, 2_350), "nothing changed in 2.3 s.");
     }
 }

@@ -1,0 +1,74 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT a.key, a.old_value, a.new_value, u.username AS \"username?\",\n                      a.at\n               FROM settings_audit a\n               LEFT JOIN users u ON u.id = a.user_id\n               WHERE ?1 IS NULL OR a.key IN (SELECT value FROM json_each(?1))\n               ORDER BY a.at DESC, a.id DESC\n               LIMIT ?2 OFFSET ?3",
+  "describe": {
+    "columns": [
+      {
+        "name": "key",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "settings_audit",
+            "name": "key"
+          }
+        }
+      },
+      {
+        "name": "old_value",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "settings_audit",
+            "name": "old_value"
+          }
+        }
+      },
+      {
+        "name": "new_value",
+        "ordinal": 2,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "settings_audit",
+            "name": "new_value"
+          }
+        }
+      },
+      {
+        "name": "username?",
+        "ordinal": 3,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "users",
+            "name": "username"
+          }
+        }
+      },
+      {
+        "name": "at",
+        "ordinal": 4,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "settings_audit",
+            "name": "at"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": [
+      false,
+      true,
+      true,
+      true,
+      false
+    ]
+  },
+  "hash": "9fbddc7f75ea347a47ac11cf0722b8a5bb0c5bb4fa1480607d2b64e9389601d7"
+}

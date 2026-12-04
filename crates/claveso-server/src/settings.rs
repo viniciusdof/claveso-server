@@ -417,26 +417,37 @@ impl SettingsService {
         self.0.current.subscribe()
     }
 
-    /// Newest first, with the total count.
-    #[tracing::instrument(skip(self), err(level = "info"))]
+    /// Newest first, with the total count; `only` limits to those keys.
+    #[tracing::instrument(skip(self, only), err(level = "info"))]
     pub async fn history(
         &self,
+        only: Option<&[SettingKey]>,
         offset: i64,
         limit: i64,
     ) -> Result<(Vec<AuditEntry>, i64), sqlx::Error> {
         let pool = self.0.db.pool();
-        let total = sqlx::query_scalar!(r#"SELECT COUNT(*) AS "n!: i64" FROM settings_audit"#)
-            .with_operation("SELECT", "settings_audit")
-            .fetch_one(pool)
-            .await?;
+        let only = only.map(|keys| {
+            serde_json::Value::from(keys.iter().map(|key| key.as_str()).collect::<Vec<_>>())
+                .to_string()
+        });
+        let total = sqlx::query_scalar!(
+            r#"SELECT COUNT(*) AS "n!: i64" FROM settings_audit
+               WHERE ?1 IS NULL OR key IN (SELECT value FROM json_each(?1))"#,
+            only,
+        )
+        .with_operation("SELECT", "settings_audit")
+        .fetch_one(pool)
+        .await?;
         let entries = sqlx::query_as!(
             AuditEntry,
             r#"SELECT a.key, a.old_value, a.new_value, u.username AS "username?",
                       a.at
                FROM settings_audit a
                LEFT JOIN users u ON u.id = a.user_id
+               WHERE ?1 IS NULL OR a.key IN (SELECT value FROM json_each(?1))
                ORDER BY a.at DESC, a.id DESC
-               LIMIT ? OFFSET ?"#,
+               LIMIT ?2 OFFSET ?3"#,
+            only,
             limit,
             offset,
         )

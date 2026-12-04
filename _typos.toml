@@ -2,6 +2,10 @@
 # Argon2 PHC strings contain random base64 salts and digests.
 extend-ignore-re = ['\$argon2id\$[^"]+']
 
+[default.extend-words]
+# OpenType width axis tag, as in font file names.
+wdth = "wdth"
+
 [files]
 extend-exclude = [
     "target/",
@@ -9,4 +13,5 @@ extend-exclude = [
     "deno.lock",
     "crates/claveso-server/static/**/*.min.js",
     "crates/claveso-server/static/admin.css",
+    "crates/claveso-server/static/vendor/*.txt",
 ]

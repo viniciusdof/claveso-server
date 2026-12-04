@@ -233,6 +233,94 @@ impl LibraryService {
         Ok(())
     }
 
+    #[tracing::instrument(skip(self), err(level = "info"))]
+    pub async fn set_one_access(
+        &self,
+        library_id: i64,
+        user_id: i64,
+        granted: bool,
+    ) -> Result<(), LibraryError> {
+        let mut tx = self.db.begin_write().await?;
+        let exists = sqlx::query_scalar!(
+            r#"SELECT EXISTS (SELECT 1 FROM libraries WHERE id = ?1)
+                  AND EXISTS (SELECT 1 FROM users WHERE id = ?2) AS "exists!: bool""#,
+            library_id,
+            user_id,
+        )
+        .with_operation("SELECT", "libraries")
+        .fetch_one(&mut tx)
+        .await?;
+        if !exists {
+            return Err(LibraryError::NotFound);
+        }
+        if granted {
+            let now = now_ms();
+            sqlx::query!(
+                "INSERT OR IGNORE INTO library_permissions (user_id, library_id, created_at)
+                 VALUES (?, ?, ?)",
+                user_id,
+                library_id,
+                now,
+            )
+            .with_operation("INSERT", "library_permissions")
+            .execute(&mut tx)
+            .await?;
+        } else {
+            sqlx::query!(
+                "DELETE FROM library_permissions WHERE user_id = ? AND library_id = ?",
+                user_id,
+                library_id,
+            )
+            .with_operation("DELETE", "library_permissions")
+            .execute(&mut tx)
+            .await?;
+        }
+        tx.commit().await?;
+        Ok(())
+    }
+
+    /// Unknown library ids are ignored.
+    #[tracing::instrument(skip(self, library_ids), err(level = "info"))]
+    pub async fn set_user_access(
+        &self,
+        user_id: i64,
+        library_ids: &[i64],
+    ) -> Result<(), LibraryError> {
+        let mut tx = self.db.begin_write().await?;
+        sqlx::query!("DELETE FROM library_permissions WHERE user_id = ?", user_id)
+            .with_operation("DELETE", "library_permissions")
+            .execute(&mut tx)
+            .await?;
+        let now = now_ms();
+        for library_id in library_ids {
+            sqlx::query!(
+                "INSERT OR IGNORE INTO library_permissions (user_id, library_id, created_at)
+                 SELECT ?, id, ? FROM libraries WHERE id = ?",
+                user_id,
+                now,
+                library_id,
+            )
+            .with_operation("INSERT", "library_permissions")
+            .execute(&mut tx)
+            .await?;
+        }
+        tx.commit().await?;
+        Ok(())
+    }
+
+    #[tracing::instrument(skip(self))]
+    pub async fn all_grants(&self) -> Result<Vec<(i64, i64)>, LibraryError> {
+        Ok(sqlx::query!(
+            r#"SELECT user_id AS "user_id!", library_id AS "library_id!" FROM library_permissions"#
+        )
+        .with_operation("SELECT", "library_permissions")
+        .fetch_all(self.db.pool())
+        .await?
+        .into_iter()
+        .map(|row| (row.user_id, row.library_id))
+        .collect())
+    }
+
     #[tracing::instrument(skip(self))]
     pub async fn accessible(
         &self,
@@ -291,6 +379,52 @@ pub async fn list_subdirs(path: &str) -> Result<DirListing, LibraryError> {
     })
 }
 
+const AUDIO_PROBE_ENTRIES: usize = 20_000;
+const AUDIO_PROBE_TIME: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// Whether each folder holds an audio file anywhere below it; `None` when the probe gave up.
+#[tracing::instrument(name = "library.probe_audio", skip_all, fields(dirs = dirs.len()))]
+pub async fn probe_audio(dirs: Vec<PathBuf>) -> Vec<Option<bool>> {
+    let span = tracing::Span::current();
+    let count = dirs.len();
+    tokio::task::spawn_blocking(move || {
+        span.in_scope(|| {
+            let deadline = std::time::Instant::now() + AUDIO_PROBE_TIME;
+            let mut budget = AUDIO_PROBE_ENTRIES;
+            dirs.iter()
+                .map(|dir| holds_audio(dir, &mut budget, deadline))
+                .collect()
+        })
+    })
+    .await
+    .unwrap_or_else(|_| vec![None; count])
+}
+
+fn holds_audio(root: &Path, budget: &mut usize, deadline: std::time::Instant) -> Option<bool> {
+    let mut pending = vec![root.to_path_buf()];
+    while let Some(dir) = pending.pop() {
+        let entries = match std::fs::read_dir(&dir) {
+            Ok(entries) => entries,
+            Err(_) if dir == root => return None,
+            Err(_) => continue,
+        };
+        for entry in entries.flatten() {
+            if *budget == 0 || std::time::Instant::now() > deadline {
+                return None;
+            }
+            *budget -= 1;
+            let path = entry.path();
+            let hidden = entry.file_name().to_string_lossy().starts_with('.');
+            match std::fs::metadata(&path) {
+                Ok(meta) if meta.is_dir() && !hidden => pending.push(path),
+                Ok(meta) if meta.is_file() && crate::catalog::is_audio(&path) => return Some(true),
+                _ => {}
+            }
+        }
+    }
+    Some(false)
+}
+
 async fn canonical_dir(path: &str) -> Result<PathBuf, LibraryError> {
     if !Path::new(path).is_absolute() {
         return Err(LibraryError::RelativePath);
@@ -344,6 +478,25 @@ mod tests {
 
     async fn service() -> LibraryService {
         LibraryService::new(Database::open_in_memory().await.unwrap())
+    }
+
+    #[tokio::test]
+    async fn the_audio_probe_tells_audio_none_and_unknown_apart() {
+        let dir = TempDir::new();
+        std::fs::create_dir_all(dir.join("music/deep")).unwrap();
+        std::fs::copy(
+            crate::testing::fixture("silence.flac"),
+            dir.join("music/deep/a.flac"),
+        )
+        .unwrap();
+        std::fs::create_dir_all(dir.join("photos")).unwrap();
+        let found = probe_audio(vec![
+            dir.join("music"),
+            dir.join("photos"),
+            dir.join("gone"),
+        ])
+        .await;
+        assert_eq!(found, [Some(true), Some(false), None]);
     }
 
     #[test]

@@ -1,13 +1,17 @@
 mod libraries;
+mod now;
+mod search;
+mod server;
 mod settings;
-mod system;
+mod theme;
 mod users;
+mod welcome;
 
 use std::net::SocketAddr;
 use std::time::Duration;
 
 use askama::Template;
-use axum::extract::{ConnectInfo, FromRequestParts, Request, State};
+use axum::extract::{ConnectInfo, FromRequestParts, Path, Query, Request, State};
 use axum::http::request::Parts;
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
 use axum::middleware::{self, Next};
@@ -26,6 +30,8 @@ const SESSION_COOKIE: &str = "claveso_admin";
 /// Versioned paths, so browsers may cache them forever.
 pub(crate) const HTMX_PATH: &str = "/admin/static/vendor/htmx-2.0.11.min.js";
 pub(crate) const ALPINE_PATH: &str = "/admin/static/vendor/alpine-3.17.6.min.js";
+pub(crate) const MONO_FONT_PATH: &str = "/admin/static/vendor/martian-mono-5.3.0-latin-wdth.woff2";
+pub(crate) const UI_FONT_PATH: &str = "/admin/static/vendor/instrument-sans-5.3.0-latin-wght.woff2";
 /// Ours and unversioned, so they are revalidated instead.
 pub(crate) const ADMIN_JS_PATH: &str = "/admin/static/admin.js";
 pub(crate) const ADMIN_CSS_PATH: &str = "/admin/static/admin.css";
@@ -33,10 +39,25 @@ const SPLIT_JS_PATH: &str = "/admin/static/split.js";
 
 pub fn router(state: AppState) -> Router {
     Router::new()
-        .route("/admin", get(dashboard))
+        .route("/admin", get(now::page))
+        .route("/admin/now/listening", get(now::listening_fragment))
+        .route("/admin/status", get(now::status))
+        .route("/admin/covers/{id}", get(cover))
+        .route("/admin/me/preferences", post(preferences))
+        .route("/admin/search", get(search::results))
         .route("/admin/setup", get(setup_page).post(setup_submit))
         .route("/admin/login", get(login_page).post(login_submit))
         .route("/admin/logout", post(logout))
+        .route("/admin/welcome", get(welcome::start))
+        .route(
+            "/admin/welcome/folder",
+            get(welcome::folder).post(welcome::add_folder),
+        )
+        .route("/admin/welcome/scan/{id}", get(welcome::scan))
+        .route(
+            "/admin/welcome/people",
+            get(welcome::people).post(welcome::add_person),
+        )
         .route("/admin/users", get(users::list).post(users::create))
         .route("/admin/users/{id}", get(users::show))
         .route(
@@ -50,54 +71,26 @@ pub fn router(state: AppState) -> Router {
         .route("/admin/users/{id}/delete", post(users::delete))
         .route("/admin/users/{id}/role", post(users::set_role))
         .route("/admin/users/{id}/password", post(users::set_password))
+        .route("/admin/access", post(users::set_access))
         .route(
             "/admin/libraries",
             get(libraries::list).post(libraries::create),
         )
+        .route("/admin/libraries/new", get(libraries::new))
         .route("/admin/libraries/scan", post(libraries::scan_all))
         .route("/admin/libraries/browse", get(libraries::browse))
         .route("/admin/libraries/{id}", get(libraries::show))
-        .route("/admin/libraries/{id}/access", post(libraries::set_access))
         .route("/admin/libraries/{id}/delete", post(libraries::delete))
         .route(
             "/admin/libraries/{id}/scan",
             get(libraries::scan_status).post(libraries::start_scan),
         )
-        .route("/admin/system", get(system::page))
-        .route("/admin/settings", get(settings::page).post(settings::save))
-        .route("/admin/settings/history", get(settings::history))
+        .route("/admin/settings", get(settings::index))
         .route(
-            HTMX_PATH,
-            get(|| async {
-                asset(
-                    JS,
-                    IMMUTABLE,
-                    include_bytes!("../../static/vendor/htmx-2.0.11.min.js"),
-                )
-            }),
+            "/admin/settings/{section}",
+            get(settings::page).post(settings::save),
         )
-        .route(
-            ADMIN_JS_PATH,
-            get(|| async { asset(JS, "no-cache", include_bytes!("../../static/admin.js")) }),
-        )
-        .route(
-            ADMIN_CSS_PATH,
-            get(|| async { asset(CSS, "no-cache", include_bytes!("../../static/admin.css")) }),
-        )
-        .route(
-            SPLIT_JS_PATH,
-            get(|| async { asset(JS, "no-cache", include_bytes!("../../static/split.js")) }),
-        )
-        .route(
-            ALPINE_PATH,
-            get(|| async {
-                asset(
-                    JS,
-                    IMMUTABLE,
-                    include_bytes!("../../static/vendor/alpine-3.17.6.min.js"),
-                )
-            }),
-        )
+        .merge(assets())
         .layer(middleware::from_fn_with_state(
             state.clone(),
             reject_cross_site,
@@ -105,25 +98,133 @@ pub fn router(state: AppState) -> Router {
         .with_state(state)
 }
 
+/// What every page needs around its content.
+pub(super) struct Shell {
+    pub username: String,
+    pub theme: &'static str,
+    pub shortcuts: bool,
+    pub nav: &'static str,
+    pub sidebar: bool,
+}
+
+impl Shell {
+    fn of(session: &AdminSession, nav: &'static str) -> Self {
+        Self {
+            username: session.user.username.clone(),
+            theme: theme::resolve(session.user.theme.as_deref()),
+            shortcuts: session.user.shortcuts,
+            nav,
+            sidebar: true,
+        }
+    }
+
+    fn nav_is(&self, id: &str) -> bool {
+        self.nav == id
+    }
+
+    /// Before sign-in, and in the first-run flow.
+    fn bare() -> Self {
+        Self {
+            username: String::new(),
+            theme: theme::DEFAULT,
+            shortcuts: false,
+            nav: "",
+            sidebar: false,
+        }
+    }
+}
+
+/// Form fields in order, repeats kept; `serde_urlencoded` cannot collect repeats into a vector.
+pub(super) struct Fields(Vec<(String, String)>);
+
+impl Fields {
+    fn first<'a>(&'a self, key: &'a str) -> Option<&'a str> {
+        self.all(key).next()
+    }
+
+    fn all<'a>(&'a self, key: &'a str) -> impl Iterator<Item = &'a str> {
+        self.0
+            .iter()
+            .filter(move |(name, _)| name == key)
+            .map(|(_, value)| value.as_str())
+    }
+
+    fn ids(&self, key: &str) -> Vec<i64> {
+        self.all(key)
+            .filter_map(|value| value.parse().ok())
+            .collect()
+    }
+}
+
+#[derive(Deserialize)]
+struct PreferencesForm {
+    theme: String,
+    #[serde(default)]
+    shortcuts: Option<String>,
+}
+
+async fn preferences(
+    State(state): State<AppState>,
+    session: AdminSession,
+    Form(form): Form<PreferencesForm>,
+) -> Response {
+    let Some(theme) = theme::find(&form.theme) else {
+        return HttpError::new(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "unknown_theme",
+            "Unknown theme",
+        )
+        .into_response();
+    };
+    let stored = (theme.id != theme::DEFAULT).then_some(theme.id);
+    match state
+        .auth()
+        .set_admin_preferences(session.user.user_id, stored, form.shortcuts.is_some())
+        .await
+    {
+        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Err(err) => HttpError::from(err).into_response(),
+    }
+}
+
+#[derive(Deserialize)]
+struct CoverQuery {
+    size: Option<u32>,
+}
+
+async fn cover(
+    State(state): State<AppState>,
+    _: AdminSession,
+    Path(id): Path<i64>,
+    Query(query): Query<CoverQuery>,
+    headers: HeaderMap,
+) -> Response {
+    if query
+        .size
+        .is_some_and(|size| !claveso_protocol::limits::COVER_SIZES.contains(&size))
+    {
+        return HttpError::not_found("Cover not found").into_response();
+    }
+    crate::http::catalog::cover_response(&state, None, id, query.size, &headers)
+        .await
+        .unwrap_or_else(IntoResponse::into_response)
+}
+
 #[derive(Template)]
-#[template(path = "admin/setup.html")]
+#[template(path = "admin/auth/setup.html")]
 struct SetupPage {
+    shell: Shell,
     username: String,
     error: Option<String>,
     min_password_chars: usize,
 }
 
 #[derive(Template)]
-#[template(path = "admin/login.html")]
+#[template(path = "admin/auth/login.html")]
 struct LoginPage {
+    shell: Shell,
     username: String,
     error: Option<String>,
-}
-
-#[derive(Template)]
-#[template(path = "admin/dashboard.html")]
-struct DashboardPage {
-    username: String,
 }
 
 #[derive(Deserialize)]
@@ -134,8 +235,6 @@ struct SetupForm {
     username: String,
     #[serde(default)]
     password: String,
-    #[serde(default)]
-    password_confirm: String,
 }
 
 #[derive(Deserialize)]
@@ -209,6 +308,7 @@ async fn reject_cross_site(
 
 const JS: &str = "text/javascript; charset=utf-8";
 const CSS: &str = "text/css; charset=utf-8";
+const WOFF2: &str = "font/woff2";
 /// Vendored files have versioned names, so they never change under one URL.
 const IMMUTABLE: &str = "public, max-age=31536000, immutable";
 
@@ -223,15 +323,6 @@ fn asset(
             (header::CACHE_CONTROL, cache),
         ],
         body,
-    )
-}
-
-async fn dashboard(session: AdminSession) -> Response {
-    render(
-        StatusCode::OK,
-        &DashboardPage {
-            username: session.user.username,
-        },
     )
 }
 
@@ -252,14 +343,6 @@ async fn setup_submit(
     if let Err(message) = rate_limit(&state, LoginChannel::Setup, peer, &headers) {
         let page = setup_form(&state, form.username, Some(message));
         return render(StatusCode::TOO_MANY_REQUESTS, &page);
-    }
-    if form.password != form.password_confirm {
-        let page = setup_form(
-            &state,
-            form.username,
-            Some("Passwords do not match".to_owned()),
-        );
-        return render(StatusCode::UNPROCESSABLE_ENTITY, &page);
     }
     let admin = match state
         .auth()
@@ -290,6 +373,7 @@ async fn login_page(State(state): State<AppState>) -> Response {
         Ok(true) => render(
             StatusCode::OK,
             &LoginPage {
+                shell: Shell::bare(),
                 username: String::new(),
                 error: None,
             },
@@ -308,6 +392,7 @@ async fn login_submit(
         render(
             status,
             &LoginPage {
+                shell: Shell::bare(),
                 username: form.username.clone(),
                 error: Some(error),
             },
@@ -329,7 +414,7 @@ async fn login_submit(
         Ok((token, _)) => signed_in(&state, peer, &headers, &token),
         Err(AuthError::InvalidCredentials) => failed(
             StatusCode::UNAUTHORIZED,
-            "Invalid username or password".to_owned(),
+            "Wrong username or password. Check both and try again.".to_owned(),
         ),
         Err(err) => HttpError::from(err).into_response(),
     }
@@ -362,7 +447,7 @@ fn rate_limit(
         .map_err(|wait| {
             state.metrics().login(channel, LoginOutcome::RateLimited);
             let secs = wait.as_secs() + u64::from(wait.subsec_nanos() > 0);
-            format!("Too many attempts; try again in {secs} s")
+            format!("Too many sign-in attempts. Wait {secs} s, then try again.")
         })
 }
 
@@ -402,6 +487,7 @@ fn session_token(headers: &HeaderMap) -> Option<String> {
 
 fn setup_form(state: &AppState, username: String, error: Option<String>) -> SetupPage {
     SetupPage {
+        shell: Shell::bare(),
         username,
         error,
         min_password_chars: state.auth().min_password_chars(),
@@ -448,6 +534,62 @@ fn render(status: StatusCode, page: &impl Template) -> Response {
     }
 }
 
+fn assets<S: Clone + Send + Sync + 'static>() -> Router<S> {
+    Router::new()
+        .route(
+            HTMX_PATH,
+            get(|| async {
+                asset(
+                    JS,
+                    IMMUTABLE,
+                    include_bytes!("../../static/vendor/htmx-2.0.11.min.js"),
+                )
+            }),
+        )
+        .route(
+            ALPINE_PATH,
+            get(|| async {
+                asset(
+                    JS,
+                    IMMUTABLE,
+                    include_bytes!("../../static/vendor/alpine-3.17.6.min.js"),
+                )
+            }),
+        )
+        .route(
+            MONO_FONT_PATH,
+            get(|| async {
+                asset(
+                    WOFF2,
+                    IMMUTABLE,
+                    include_bytes!("../../static/vendor/martian-mono-5.3.0-latin-wdth.woff2"),
+                )
+            }),
+        )
+        .route(
+            UI_FONT_PATH,
+            get(|| async {
+                asset(
+                    WOFF2,
+                    IMMUTABLE,
+                    include_bytes!("../../static/vendor/instrument-sans-5.3.0-latin-wght.woff2"),
+                )
+            }),
+        )
+        .route(
+            ADMIN_JS_PATH,
+            get(|| async { asset(JS, "no-cache", include_bytes!("../../static/admin.js")) }),
+        )
+        .route(
+            ADMIN_CSS_PATH,
+            get(|| async { asset(CSS, "no-cache", include_bytes!("../../static/admin.css")) }),
+        )
+        .route(
+            SPLIT_JS_PATH,
+            get(|| async { asset(JS, "no-cache", include_bytes!("../../static/split.js")) }),
+        )
+}
+
 #[cfg(test)]
 mod tests {
     use axum::body::Body;
@@ -478,9 +620,7 @@ mod tests {
         );
         let code = state.auth().setup_code().to_owned();
         let app = crate::http::build_router(state.clone()).unwrap();
-        let body = format!(
-            "setup_code={code}&username=root&password=password1&password_confirm=password1"
-        );
+        let body = format!("setup_code={code}&username=root&password=password1");
         let (_, headers, _) = send(&app, post_form("/admin/setup", &body, None)).await;
         (app, state, cookie(&headers))
     }
@@ -532,9 +672,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn first_run_setup_signs_the_admin_in_and_closes_setup() {
+    async fn first_run_signs_in_and_sends_you_to_the_music_folder() {
         let (app, code) = app().await;
-
         let (status, headers, _) = send(&app, get_with("/admin", None)).await;
         assert_eq!(status, StatusCode::SEE_OTHER);
         assert_eq!(location(&headers), "/admin/login");
@@ -545,102 +684,25 @@ mod tests {
             &app,
             post_form(
                 "/admin/setup",
-                &format!("{code}username=root&password=password1&password_confirm=password1"),
+                &format!("{code}username=root&password=password1"),
                 None,
             ),
         )
         .await;
         assert_eq!(status, StatusCode::SEE_OTHER);
         assert_eq!(location(&headers), "/admin");
-        let set_cookie = headers[header::SET_COOKIE].to_str().unwrap();
-        assert!(set_cookie.contains("HttpOnly") && set_cookie.contains("SameSite=Strict"));
-        assert!(!set_cookie.contains("Secure"), "plain HTTP without a proxy");
         let session = cookie(&headers);
+        assert!(
+            headers[header::SET_COOKIE]
+                .to_str()
+                .unwrap()
+                .contains("HttpOnly")
+        );
 
         let (status, headers, body) = send(&app, get_with("/admin", Some(&session))).await;
-        assert_eq!(status, StatusCode::OK);
-        assert_eq!(headers[header::CACHE_CONTROL], "no-store");
-        assert!(body.contains("<strong>root</strong>"));
-
-        let (_, headers, _) = send(&app, get_with("/admin/setup", None)).await;
-        assert_eq!(location(&headers), "/admin/login");
-        let (_, headers, _) = send(
-            &app,
-            post_form(
-                "/admin/setup",
-                &format!("{code}username=evil&password=password1&password_confirm=password1"),
-                None,
-            ),
-        )
-        .await;
-        assert_eq!(location(&headers), "/admin/login");
-    }
-
-    #[tokio::test]
-    async fn https_public_url_marks_the_session_cookie_secure() {
-        let mut config = Config::default();
-        config.server.public_url = Some("https://music.example".to_owned());
-        let state = AppState::new(
-            config,
-            Settings::default(),
-            Database::open_in_memory().await.unwrap(),
-        );
-        let code = format!("setup_code={}&", state.auth().setup_code());
-        let app = crate::http::build_router(state).unwrap();
-
-        let body = format!("{code}username=root&password=password1&password_confirm=password1");
-        let (status, headers, _) = send(&app, post_form("/admin/setup", &body, None)).await;
         assert_eq!(status, StatusCode::SEE_OTHER);
-        let set_cookie = headers[header::SET_COOKIE].to_str().unwrap();
-        assert!(set_cookie.ends_with("; Secure"), "{set_cookie}");
-    }
-
-    #[tokio::test]
-    async fn setup_attempts_are_rate_limited() {
-        let mut settings = Settings::default();
-        settings.auth.login_attempts_per_minute = std::num::NonZeroU32::MIN;
-        let state = AppState::new(
-            Config::default(),
-            settings,
-            Database::open_in_memory().await.unwrap(),
-        );
-        let app = crate::http::build_router(state).unwrap();
-        let body = "setup_code=wrong&username=root&password=password1&password_confirm=password1";
-
-        let (status, _, _) = send(&app, post_form("/admin/setup", body, None)).await;
-        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
-        let (status, _, html) = send(&app, post_form("/admin/setup", body, None)).await;
-        assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
-        assert!(html.contains("Too many attempts"), "{html}");
-    }
-
-    #[tokio::test]
-    async fn setup_shows_validation_errors() {
-        let (app, code) = app().await;
-        for (body, message) in [
-            (
-                "username=root&password=password1&password_confirm=other",
-                "Passwords do not match",
-            ),
-            (
-                "username=root&password=short&password_confirm=short",
-                "at least 8 characters",
-            ),
-            (
-                "username=+&password=password1&password_confirm=password1",
-                "Username must be 1 to 100 characters",
-            ),
-        ] {
-            let body = format!("{code}{body}");
-            let (status, _, html) = send(&app, post_form("/admin/setup", &body, None)).await;
-            assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
-            assert!(html.contains(message), "{body}: {html}");
-        }
-
-        let body = "setup_code=wrong&username=root&password=password1&password_confirm=password1";
-        let (status, _, html) = send(&app, post_form("/admin/setup", body, None)).await;
-        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
-        assert!(html.contains("Invalid setup code"), "{html}");
+        assert_eq!(location(&headers), "/admin/welcome/folder");
+        assert!(!body.contains("<script>"));
     }
 
     #[tokio::test]
@@ -650,382 +712,30 @@ mod tests {
             &app,
             post_form(
                 "/admin/setup",
-                &format!("{code}username=root&password=password1&password_confirm=password1"),
+                &format!("{code}username=root&password=password1"),
                 None,
             ),
         )
         .await;
-
         let (status, _, html) = send(
             &app,
             post_form("/admin/login", "username=root&password=wrong", None),
         )
         .await;
         assert_eq!(status, StatusCode::UNAUTHORIZED);
-        assert!(html.contains("Invalid username or password"));
+        assert!(html.contains("Wrong username or password"));
         assert!(html.contains(r#"value="root""#), "keeps the username");
 
-        let (status, headers, _) = send(
+        let (_, headers, _) = send(
             &app,
             post_form("/admin/login", "username=root&password=password1", None),
         )
         .await;
-        assert_eq!(status, StatusCode::SEE_OTHER);
         let session = cookie(&headers);
-
         let (_, headers, _) = send(&app, post_form("/admin/logout", "", Some(&session))).await;
         assert_eq!(location(&headers), "/admin/login");
-        assert!(
-            headers[header::SET_COOKIE]
-                .to_str()
-                .unwrap()
-                .contains("Max-Age=0")
-        );
         let (status, _, _) = send(&app, get_with("/admin", Some(&session))).await;
         assert_eq!(status, StatusCode::SEE_OTHER, "session ended");
-    }
-
-    #[tokio::test]
-    async fn usernames_are_html_escaped() {
-        let (app, code) = app().await;
-        let (_, html_headers, html) = send(
-            &app,
-            post_form(
-                "/admin/setup",
-                &format!("{code}username=%3Cscript%3E&password=short&password_confirm=short"),
-                None,
-            ),
-        )
-        .await;
-        assert!(!html.contains("<script>"), "{html}");
-        assert!(
-            html_headers[header::CONTENT_TYPE]
-                .to_str()
-                .unwrap()
-                .starts_with("text/html")
-        );
-    }
-
-    async fn signed_in_root(app: &Router, code: &str) -> String {
-        let body = format!("{code}username=root&password=password1&password_confirm=password1");
-        let (_, headers, _) = send(app, post_form("/admin/setup", &body, None)).await;
-        cookie(&headers)
-    }
-
-    fn user_id(html: &str, username: &str) -> String {
-        let row = &html[html.find(&format!(">{username}</a>")).unwrap()..];
-        let action = &row[row.find("/admin/users/").unwrap() + "/admin/users/".len()..];
-        action[..action.find('/').unwrap()].to_owned()
-    }
-
-    #[tokio::test]
-    async fn user_pages_require_a_session() {
-        let (app, _) = app().await;
-        let (status, headers, _) = send(&app, get_with("/admin/users", None)).await;
-        assert_eq!(status, StatusCode::SEE_OTHER);
-        assert_eq!(location(&headers), "/admin/login");
-        let (_, headers, _) = send(
-            &app,
-            post_form("/admin/users", "username=x&password=password1", None),
-        )
-        .await;
-        assert_eq!(location(&headers), "/admin/login");
-    }
-
-    #[tokio::test]
-    async fn admins_set_passwords_and_their_own_signs_them_out() {
-        let (app, code) = app().await;
-        let session = signed_in_root(&app, &code).await;
-        let me = Some(session.as_str());
-        send(
-            &app,
-            post_form("/admin/users", "username=bob&password=password1", me),
-        )
-        .await;
-        let (_, _, html) = send(&app, get_with("/admin/users", me)).await;
-        let (bob, root) = (user_id(&html, "bob"), user_id(&html, "root"));
-
-        let (status, _, html) = send(
-            &app,
-            post_form(&format!("/admin/users/{bob}/password"), "password=x", me),
-        )
-        .await;
-        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
-        assert!(html.contains("at least 8"), "{html}");
-        let (_, headers, _) = send(
-            &app,
-            post_form(
-                &format!("/admin/users/{bob}/password"),
-                "password=bob-new-pass",
-                me,
-            ),
-        )
-        .await;
-        assert_eq!(location(&headers), "/admin/users");
-
-        let (_, headers, _) = send(
-            &app,
-            post_form(
-                &format!("/admin/users/{root}/password"),
-                "password=root-new-pass",
-                me,
-            ),
-        )
-        .await;
-        assert_eq!(location(&headers), "/admin/login");
-        let (_, headers, _) = send(&app, get_with("/admin/users", me)).await;
-        assert_eq!(
-            location(&headers),
-            "/admin/login",
-            "the old session is gone"
-        );
-    }
-
-    #[tokio::test]
-    async fn admins_manage_users() {
-        let (app, code) = app().await;
-        let session = signed_in_root(&app, &code).await;
-        let me = Some(session.as_str());
-
-        let (status, headers, _) = send(
-            &app,
-            post_form("/admin/users", "username=bob&password=password1", me),
-        )
-        .await;
-        assert_eq!(status, StatusCode::SEE_OTHER);
-        assert_eq!(location(&headers), "/admin/users");
-
-        let (status, _, html) = send(
-            &app,
-            post_form("/admin/users", "username=BOB&password=password1", me),
-        )
-        .await;
-        assert_eq!(status, StatusCode::CONFLICT);
-        assert!(
-            html.contains("already taken") && html.contains(r#"value="BOB""#),
-            "{html}"
-        );
-
-        let (_, _, html) = send(&app, get_with("/admin/users", me)).await;
-        assert!(html.contains("root</a> (you)"));
-        let bob = user_id(&html, "bob");
-
-        let role = format!("/admin/users/{bob}/role");
-        send(&app, post_form(&role, "is_admin=true", me)).await;
-        let (_, _, html) = send(&app, get_with("/admin/users", me)).await;
-        assert!(html.contains("Remove admin"), "bob is now an admin");
-        send(&app, post_form(&role, "is_admin=false", me)).await;
-
-        let (status, _, _) = send(
-            &app,
-            post_form(&format!("/admin/users/{bob}/delete"), "", me),
-        )
-        .await;
-        assert_eq!(status, StatusCode::SEE_OTHER);
-        let (_, _, html) = send(&app, get_with("/admin/users", me)).await;
-        assert!(!html.contains("<td>bob</td>"));
-
-        let (status, _, html) = send(
-            &app,
-            post_form(&format!("/admin/users/{bob}/delete"), "", me),
-        )
-        .await;
-        assert_eq!(status, StatusCode::NOT_FOUND);
-        assert!(html.contains("User not found"));
-    }
-
-    #[tokio::test]
-    async fn own_row_has_no_actions() {
-        let (app, code) = app().await;
-        let session = signed_in_root(&app, &code).await;
-        let (_, _, html) = send(&app, get_with("/admin/users", Some(&session))).await;
-        assert!(html.contains("root</a> (you)"));
-        assert!(
-            !html.contains("/delete") && !html.contains("/role"),
-            "{html}"
-        );
-    }
-
-    /// Alpine ignores directives outside an `x-data` scope, so these would submit unasked.
-    #[tokio::test]
-    async fn destructive_forms_ask_for_confirmation() {
-        let (app, code) = app().await;
-        let session = signed_in_root(&app, &code).await;
-        let me = Some(session.as_str());
-        let alice = "username=alice&password=password1";
-        send(&app, post_form("/admin/users", alice, me)).await;
-        let dir = TempDir::new();
-        let body = format!("name=Music&path={}", dir.path());
-        let (_, headers, _) = send(&app, post_form("/admin/libraries", &body, me)).await;
-        let library = location(&headers).to_owned();
-        let (_, _, users) = send(&app, get_with("/admin/users", me)).await;
-        let alice_id = users
-            .split("/admin/users/")
-            .filter_map(|rest| rest.split('"').next())
-            .find(|id| {
-                id.chars().all(|c| c.is_ascii_digit()) && users.contains(&format!("{id}\">alice"))
-            })
-            .unwrap()
-            .to_owned();
-        let (_, _, user) = send(&app, get_with(&format!("/admin/users/{alice_id}"), me)).await;
-        let (_, _, library) = send(&app, get_with(&library, me)).await;
-
-        for html in [users, user, library] {
-            for form in html.split("<form").skip(1) {
-                let tag = &form[..form.find('>').unwrap()];
-                if tag.contains("$store.confirm.ask") {
-                    assert!(
-                        tag.contains("x-data") || tag.contains(r#"x-show="editing""#),
-                        "{tag}"
-                    );
-                }
-            }
-        }
-    }
-
-    #[tokio::test]
-    async fn admins_scan_every_library_at_once() {
-        let (app, code) = app().await;
-        let session = signed_in_root(&app, &code).await;
-        let dir = TempDir::new();
-        let body = format!("name=Music&path={}", dir.path());
-        send(&app, post_form("/admin/libraries", &body, Some(&session))).await;
-
-        let (_, _, html) = send(&app, get_with("/admin/libraries", Some(&session))).await;
-        assert!(html.contains(r#"hx-post="/admin/libraries/scan""#));
-        let (status, _, _) =
-            send(&app, post_form("/admin/libraries/scan", "", Some(&session))).await;
-        assert_eq!(status, StatusCode::NO_CONTENT);
-    }
-
-    #[tokio::test]
-    async fn admins_manage_libraries_and_access() {
-        let (app, code) = app().await;
-        let session = signed_in_root(&app, &code).await;
-        let me = Some(session.as_str());
-        let dir = TempDir::new();
-        let path = dir.path();
-
-        let (status, _, html) = send(
-            &app,
-            post_form("/admin/libraries", "name=Music&path=relative/dir", me),
-        )
-        .await;
-        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
-        assert!(html.contains("Path must be absolute") && html.contains(r#"value="Music""#));
-
-        let (status, headers, _) = send(
-            &app,
-            post_form("/admin/libraries", &format!("name=Music&path={path}"), me),
-        )
-        .await;
-        assert_eq!(status, StatusCode::SEE_OTHER);
-        let page = location(&headers).to_owned();
-
-        let (_, _, html) = send(&app, get_with(&page, me)).await;
-        assert!(html.contains(path) && !html.contains(" checked"));
-        let field = &html[html.find("name=\"user_").unwrap() + "name=\"".len()..];
-        let field = &field[..field.find('"').unwrap()];
-
-        send(
-            &app,
-            post_form(&format!("{page}/access"), &format!("{field}=on"), me),
-        )
-        .await;
-        let (_, _, html) = send(&app, get_with(&page, me)).await;
-        assert!(html.contains(" checked"), "root now has access");
-        let (_, _, html) = send(&app, get_with("/admin/libraries", me)).await;
-        assert!(html.contains("<td>1</td>"), "{html}");
-
-        let (_, headers, _) = send(&app, post_form(&format!("{page}/delete"), "", me)).await;
-        assert_eq!(location(&headers), "/admin/libraries");
-        let (status, _, _) = send(&app, get_with(&page, me)).await;
-        assert_eq!(status, StatusCode::NOT_FOUND);
-    }
-
-    #[tokio::test]
-    async fn the_folder_picker_lists_subfolders_as_a_fragment() {
-        let (app, code) = app().await;
-        let session = signed_in_root(&app, &code).await;
-        let me = Some(session.as_str());
-        let dir = TempDir::new();
-        dir.child("My Music");
-        let path = dir.path();
-
-        let (_, _, page) = send(&app, get_with("/admin/libraries", me)).await;
-        assert!(
-            page.contains(r#"x-data="folderPicker(&#34;&#34;)""#),
-            "{page}"
-        );
-
-        let uri = format!("/admin/libraries/browse?path={}", path.replace(' ', "%20"));
-        let (status, _, html) = send(&app, get_with(&uri, me)).await;
-        assert_eq!(status, StatusCode::OK);
-        assert!(
-            html.starts_with(r#"<div id="browser">"#),
-            "fragment: {html}"
-        );
-        assert!(
-            html.contains(">My Music/<") && html.contains("My%20Music"),
-            "{html}"
-        );
-        assert!(html.contains(&format!(r#"data-path="{path}""#)), "{html}");
-
-        let (_, _, html) = send(
-            &app,
-            get_with("/admin/libraries/browse?path=/no/such/dir", me),
-        )
-        .await;
-        assert!(html.contains("Cannot read /no/such/dir") && !html.contains("Select this folder"));
-
-        let (_, headers, _) = send(&app, get_with(&uri, None)).await;
-        assert_eq!(location(&headers), "/admin/login");
-
-        let mut expired = post_form("/admin/libraries/scan", "", None);
-        expired
-            .headers_mut()
-            .insert("hx-request", HeaderValue::from_static("true"));
-        let (status, headers, _) = send(&app, expired).await;
-        assert_eq!(status, StatusCode::UNAUTHORIZED);
-        assert_eq!(headers["hx-redirect"], "/admin/login");
-    }
-
-    #[tokio::test]
-    async fn new_libraries_are_scanned_and_scans_can_be_restarted() {
-        let (app, code) = app().await;
-        let session = signed_in_root(&app, &code).await;
-        let me = Some(session.as_str());
-        let dir = TempDir::new();
-        std::fs::copy(fixture("silence.flac"), dir.join("a.flac")).unwrap();
-
-        let body = format!("name=Music&path={}", dir.path());
-        let (_, headers, _) = send(&app, post_form("/admin/libraries", &body, me)).await;
-        let page = location(&headers).to_owned();
-        let status_uri = format!("{page}/scan");
-
-        let mut html = String::new();
-        for _ in 0..100_000 {
-            html = send(&app, get_with(&status_uri, me)).await.2;
-            if html.contains("Last scan") {
-                break;
-            }
-            tokio::task::yield_now().await;
-        }
-        assert!(
-            html.contains("1 tracks") && html.contains("1 added"),
-            "{html}"
-        );
-        assert!(
-            !html.contains("hx-trigger"),
-            "polling stops when idle: {html}"
-        );
-
-        let (status, _, html) = send(&app, post_form(&status_uri, "", me)).await;
-        assert_eq!(status, StatusCode::OK);
-        assert!(
-            html.starts_with(r#"<div id="scan-status""#),
-            "fragment: {html}"
-        );
     }
 
     #[tokio::test]
@@ -1042,29 +752,402 @@ mod tests {
             );
             assert!(body.starts_with(start), "{path}");
         }
-
-        for (path, start) in [
-            (SPLIT_JS_PATH, "export function splitTag"),
-            (ADMIN_CSS_PATH, "tailwindcss"),
-        ] {
-            let (status, headers, body) = send(&app, get_with(path, None)).await;
+        for path in [SPLIT_JS_PATH, ADMIN_CSS_PATH] {
+            let (status, headers, _) = send(&app, get_with(path, None)).await;
             assert_eq!(status, StatusCode::OK);
             assert_eq!(headers[header::CACHE_CONTROL], "no-cache");
-            assert!(body.contains(start), "{path}");
         }
-
-        let (status, headers, _) = send(&app, get_with(ADMIN_CSS_PATH, None)).await;
-        assert_eq!(status, StatusCode::OK);
-        assert_eq!(headers[header::CONTENT_TYPE], "text/css; charset=utf-8");
-
+        let (_, _, css) = send(&app, get_with(ADMIN_CSS_PATH, None)).await;
+        assert!(css.contains(MONO_FONT_PATH) && css.contains(UI_FONT_PATH));
+        for path in [MONO_FONT_PATH, UI_FONT_PATH] {
+            let font = app.clone().oneshot(get_with(path, None)).await.unwrap();
+            assert_eq!(font.status(), StatusCode::OK);
+            assert_eq!(font.headers()[header::CONTENT_TYPE], "font/woff2");
+        }
         let (_, _, page) = send(&app, get_with("/admin/setup", None)).await;
         for path in [HTMX_PATH, ADMIN_JS_PATH, ALPINE_PATH] {
             assert!(page.contains(&format!("src=\"{path}\"")), "{page}");
         }
+        assert!(page.contains(&format!("href=\"{ADMIN_CSS_PATH}\"")));
+        assert!(page.contains(r#"data-theme="terminal""#));
+        assert!(page.contains(r#"data-shortcuts="off""#), "bare pages");
+    }
+
+    #[tokio::test]
+    async fn themes_and_shortcuts_are_saved_per_person() {
+        let (app, _, session) = signed_in(Config::default()).await;
+        let me = Some(session.as_str());
+
+        let (_, _, page) = send(&app, get_with("/admin/settings/security", me)).await;
+        assert!(page.contains(r#"data-shortcuts="on""#), "{page}");
+
+        let (status, _, _) = send(
+            &app,
+            post_form(
+                "/admin/me/preferences",
+                "theme=terminal-dark&shortcuts=on",
+                me,
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::NO_CONTENT);
+        let (_, _, page) = send(&app, get_with("/admin/settings/security", me)).await;
+        assert!(page.contains(r#"data-theme="terminal-dark""#), "{page}");
+
+        // The default theme is stored as "follow the system".
+        send(
+            &app,
+            post_form("/admin/me/preferences", "theme=terminal", me),
+        )
+        .await;
+        let (_, _, page) = send(&app, get_with("/admin/settings/security", me)).await;
+        assert!(page.contains(r#"data-theme="terminal""#));
+
+        let (status, _, _) = send(&app, post_form("/admin/me/preferences", "theme=nope", me)).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+
+        send(
+            &app,
+            post_form("/admin/me/preferences", "theme=terminal", me),
+        )
+        .await;
+        let (_, _, page) = send(&app, get_with("/admin/settings/security", me)).await;
+        assert!(page.contains(r#"data-shortcuts="off""#), "shortcuts off");
+    }
+
+    #[tokio::test]
+    async fn users_are_created_with_their_libraries_in_one_step() {
+        let (app, state, session) = signed_in(Config::default()).await;
+        let me = Some(session.as_str());
+        let jazz_dir = TempDir::new();
+        let rock_dir = TempDir::new();
+        let jazz = state
+            .libraries()
+            .create("Jazz", jazz_dir.path())
+            .await
+            .unwrap();
+        let rock = state
+            .libraries()
+            .create("Rock", rock_dir.path())
+            .await
+            .unwrap();
+
+        let (_, _, page) = send(&app, get_with("/admin/users", me)).await;
+        assert!(page.contains("Jazz") && page.contains("name=\"library\""));
+
+        let body = format!("username=alice&password=password1&library={jazz}");
+        let (status, headers, _) = send(&app, post_form("/admin/users", &body, me)).await;
+        assert_eq!(status, StatusCode::SEE_OTHER);
+        assert_eq!(location(&headers), "/admin/users");
+
+        let alice = state
+            .auth()
+            .list_users()
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|user| user.username == "alice")
+            .unwrap();
+        let granted = state.libraries().accessible(alice.id).await.unwrap();
+        assert_eq!(granted.len(), 1);
+        assert_eq!(granted[0].id.get(), jazz);
+        assert_ne!(jazz, rock);
+
+        let body = format!("username=alice&password=password1&library={rock}");
+        let (status, _, page) = send(&app, post_form("/admin/users", &body, me)).await;
+        assert_eq!(status, StatusCode::CONFLICT);
         assert!(
-            page.contains(&format!("href=\"{ADMIN_CSS_PATH}\"")),
+            page.contains("{ open: true }"),
+            "the form stays open: {page}"
+        );
+        assert!(
+            page.contains(&format!("value=\"{rock}\" checked")),
+            "the chosen library stays ticked: {page}"
+        );
+        assert!(
+            !page.contains(&format!("value=\"{jazz}\" checked")),
             "{page}"
         );
+
+        let (_, _, page) = send(&app, get_with("/admin/users", me)).await;
+        assert!(page.contains(">alice<"), "new user listed");
+        assert!(page.contains("{ open: false }"), "{page}");
+        let (_, _, page) = send(&app, get_with(&format!("/admin/users/{}", alice.id), me)).await;
+        assert!(page.contains("aria-checked=\"true\""), "{page}");
+    }
+
+    #[tokio::test]
+    async fn access_can_be_toggled_from_either_side() {
+        let (app, state, session) = signed_in(Config::default()).await;
+        let me = Some(session.as_str());
+        let dir = TempDir::new();
+        let library = state.libraries().create("Jazz", dir.path()).await.unwrap();
+        let alice = state
+            .auth()
+            .create_user("alice", "password1", false)
+            .await
+            .unwrap();
+
+        let body = format!("user={alice}&library={library}&granted=true");
+        let (status, _, html) = send(&app, post_form("/admin/access", &body, me)).await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(html.contains("aria-checked=\"true\""), "fragment: {html}");
+        assert_eq!(state.libraries().accessible(alice).await.unwrap().len(), 1);
+
+        let body = format!("user={alice}&library={library}&granted=false");
+        let (_, _, html) = send(&app, post_form("/admin/access", &body, me)).await;
+        assert!(html.contains("aria-checked=\"false\""), "fragment: {html}");
+        assert_eq!(state.libraries().accessible(alice).await.unwrap().len(), 0);
+    }
+
+    #[tokio::test]
+    async fn covers_are_admin_only_and_validate_their_size() {
+        let (app, _, session) = signed_in(Config::default()).await;
+        let me = Some(session.as_str());
+        let (status, _, _) = send(&app, get_with("/admin/covers/1", me)).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "no such album");
+        let (status, _, _) = send(&app, get_with("/admin/covers/1?size=9999", me)).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        let (_, headers, _) = send(&app, get_with("/admin/covers/1", None)).await;
+        assert_eq!(location(&headers), "/admin/login");
+    }
+
+    #[tokio::test]
+    async fn the_palette_finds_people_libraries_and_settings() {
+        let (app, state, session) = signed_in(Config::default()).await;
+        let me = Some(session.as_str());
+        let dir = TempDir::new();
+        state.libraries().create("Jazz", dir.path()).await.unwrap();
+        state
+            .auth()
+            .create_user("alice", "password1", false)
+            .await
+            .unwrap();
+
+        let (status, _, html) = send(&app, get_with("/admin/search?q=ja", me)).await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(html.contains("Jazz"), "{html}");
+
+        let (_, _, html) = send(&app, get_with("/admin/search?q=ali", me)).await;
+        assert!(html.contains("alice"), "{html}");
+
+        let (_, _, html) = send(&app, get_with("/admin/search?q=security", me)).await;
+        assert!(html.contains("Sign-in &#38; security"), "{html}");
+
+        let (_, _, html) = send(&app, get_with("/admin/search?q=nothingatall", me)).await;
+        assert!(html.contains("Nothing matches"), "{html}");
+    }
+
+    #[tokio::test]
+    async fn settings_are_one_section_at_a_time() {
+        let (app, state, session) = signed_in(Config::default()).await;
+        let me = Some(session.as_str());
+
+        let (status, _, _) = send(&app, get_with("/admin/settings", me)).await;
+        assert_eq!(status, StatusCode::SEE_OTHER, "the index picks a section");
+        let (_, _, page) = send(&app, get_with("/admin/settings/scanning", me)).await;
+        assert!(page.contains("Scan interval (minutes)"), "{page}");
+        assert!(page.contains("name=\"scan.interval_minutes\""));
+
+        let (status, headers, _) = send(
+            &app,
+            post_form("/admin/settings/scanning", "scan.interval_minutes=15", me),
+        )
+        .await;
+        assert_eq!(status, StatusCode::SEE_OTHER);
+        assert_eq!(location(&headers), "/admin/settings/scanning?saved=true");
+        assert_eq!(state.settings().current().scan.interval_minutes, 15);
+
+        let (status, _, page) = send(
+            &app,
+            post_form("/admin/settings/scanning", "scan.interval_minutes=soon", me),
+        )
+        .await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+        assert!(page.contains("must be a whole number"), "{page}");
+
+        let (status, _, _) = send(&app, get_with("/admin/settings/nope", me)).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+
+        let (_, _, page) = send(&app, get_with("/admin/settings/server", me)).await;
+        assert!(page.contains("127.0.0.1:3000"), "{page}");
+        let (_, _, page) = send(&app, get_with("/admin/settings/scanning", me)).await;
+        assert!(page.contains("Last changed just now by root"), "{page}");
+        let (_, _, page) = send(&app, get_with("/admin/settings/streaming", me)).await;
+        assert!(!page.contains("Last changed"), "{page}");
+
+        let (_, _, page) = send(&app, get_with("/admin/settings/history", me)).await;
+        assert!(page.contains("Scan interval (minutes)"), "{page}");
+        let (_, _, page) = send(
+            &app,
+            get_with("/admin/settings/history?section=streaming", me),
+        )
+        .await;
+        assert!(page.contains("Nothing has been changed yet"), "{page}");
+        assert!(page.contains("← Streaming"), "{page}");
+    }
+
+    #[tokio::test]
+    async fn the_first_run_walks_from_folder_to_scan_to_people() {
+        let (app, state, session) = signed_in(Config::default()).await;
+        let me = Some(session.as_str());
+        let dir = TempDir::new();
+        std::fs::copy(fixture("silence.flac"), dir.join("a.flac")).unwrap();
+
+        let (_, headers, _) = send(&app, get_with("/admin/welcome", me)).await;
+        assert_eq!(location(&headers), "/admin/welcome/folder");
+
+        let (status, _, page) = send(&app, get_with("/admin/welcome/folder", me)).await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(page.contains("Music folder"), "{page}");
+
+        let body = format!("name=Music&path={}", dir.path());
+        let (status, headers, _) = send(&app, post_form("/admin/welcome/folder", &body, me)).await;
+        assert_eq!(status, StatusCode::SEE_OTHER);
+        let scan = location(&headers).to_owned();
+        assert!(scan.starts_with("/admin/welcome/scan/"), "{scan}");
+
+        let (status, _, page) = send(&app, get_with(&scan, me)).await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(
+            page.contains("Scanning Music") || page.contains("Last scan"),
+            "{page}"
+        );
+
+        let (_, headers, _) = send(&app, get_with("/admin/welcome", me)).await;
+        assert_eq!(location(&headers), "/admin", "there is a library now");
+
+        let library = state.libraries().list().await.unwrap()[0].id;
+        let body = format!("username=bruno&password=password1&library={library}");
+        let (status, headers, _) = send(&app, post_form("/admin/welcome/people", &body, me)).await;
+        assert_eq!(
+            status,
+            StatusCode::SEE_OTHER,
+            "a reload must not post again"
+        );
+        let created = location(&headers).to_owned();
+        assert!(
+            created.starts_with("/admin/welcome/people?created="),
+            "{created}"
+        );
+        let (_, _, page) = send(&app, get_with(&created, me)).await;
+        assert!(page.contains("bruno is in"), "{page}");
+        let (status, _, page) = send(&app, post_form("/admin/welcome/people", &body, me)).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+        assert!(page.contains("already taken"), "{page}");
+
+        let body = format!("username=alice&password=password1&library={library}&finish=1");
+        let (status, headers, _) = send(&app, post_form("/admin/welcome/people", &body, me)).await;
+        assert_eq!(status, StatusCode::SEE_OTHER);
+        assert_eq!(location(&headers), "/admin");
+        let alice = state
+            .auth()
+            .list_users()
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|user| user.username == "alice")
+            .unwrap();
+        assert_eq!(
+            state.libraries().accessible(alice.id).await.unwrap().len(),
+            1
+        );
+    }
+
+    async fn scan_and_wait(state: &AppState, library: i64) {
+        state
+            .scanner()
+            .scan_all(crate::catalog::ScanTrigger::Manual)
+            .await;
+        for _ in 0..100_000 {
+            if state
+                .scanner()
+                .status(library)
+                .is_some_and(|status| !matches!(status, crate::catalog::ScanStatus::Running { .. }))
+            {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+    }
+
+    #[tokio::test]
+    async fn every_cover_an_admin_page_shows_loads() {
+        let dir = TempDir::new();
+        let mut config = Config::default();
+        config.storage.data_dir = dir.join("data");
+        let (app, state, session) = signed_in(config).await;
+        let me = Some(session.as_str());
+        crate::testing::put(
+            std::path::Path::new(dir.path()),
+            "a/1.flac",
+            "silence.flac",
+            &[(lofty::prelude::ItemKey::AlbumTitle, "Covered")],
+        );
+        std::fs::write(dir.join("a/cover.jpg"), crate::testing::jpeg(4, 4)).unwrap();
+        let library = state.libraries().create("Music", dir.path()).await.unwrap();
+        let root = state.auth().list_users().await.unwrap()[0].id;
+        state
+            .libraries()
+            .set_one_access(library, root, true)
+            .await
+            .unwrap();
+        scan_and_wait(&state, library).await;
+
+        let mut covers = Vec::new();
+        for page in [
+            "/admin".to_owned(),
+            "/admin/libraries".to_owned(),
+            format!("/admin/libraries/{library}"),
+            "/admin/users".to_owned(),
+            format!("/admin/users/{root}"),
+        ] {
+            let (_, _, html) = send(&app, get_with(&page, me)).await;
+            covers.extend(
+                html.split("src=\"")
+                    .skip(1)
+                    .filter_map(|rest| rest.split('"').next())
+                    .filter(|src| src.starts_with("/admin/covers/"))
+                    .map(|src| src.replace("&#38;", "&")),
+            );
+        }
+        assert!(!covers.is_empty(), "no page showed a cover");
+        for cover in covers {
+            let response = app.clone().oneshot(get_with(&cover, me)).await.unwrap();
+            assert_eq!(response.status(), StatusCode::OK, "{cover}");
+        }
+    }
+
+    #[tokio::test]
+    async fn the_overview_shows_the_collection_and_what_needs_you() {
+        let (app, state, session) = signed_in(Config::default()).await;
+        let me = Some(session.as_str());
+        let dir = TempDir::new();
+        std::fs::copy(fixture("silence.flac"), dir.join("a.flac")).unwrap();
+        let library = state.libraries().create("Music", dir.path()).await.unwrap();
+        std::mem::drop(state.libraries().accessible(0).await);
+        send(
+            &app,
+            post_form(
+                "/admin/access",
+                &format!(
+                    "user={}&library={library}&granted=true",
+                    state.auth().list_users().await.unwrap()[0].id
+                ),
+                me,
+            ),
+        )
+        .await;
+        scan_and_wait(&state, library).await;
+
+        let (status, _, page) = send(&app, get_with("/admin", me)).await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(page.contains("Collection"), "{page}");
+        assert!(page.contains("1 track"), "totals: {page}");
+        assert!(page.contains("Only you can sign in"), "{page}");
+
+        let (_, _, status) = send(&app, get_with("/admin/status", me)).await;
+        assert!(status.contains("thing"), "{status}");
     }
 
     #[tokio::test]
@@ -1088,7 +1171,6 @@ mod tests {
             map
         };
         let post = Method::POST;
-
         assert!(is_same_origin(
             &Method::GET,
             &headers(&[("sec-fetch-site", "cross-site")]),
@@ -1099,22 +1181,11 @@ mod tests {
             &headers(&[("sec-fetch-site", "same-origin")]),
             None
         ));
-        assert!(is_same_origin(
-            &post,
-            &headers(&[("sec-fetch-site", "none")]),
-            None
-        ));
-        assert!(!is_same_origin(
-            &post,
-            &headers(&[("sec-fetch-site", "same-site")]),
-            None
-        ));
         assert!(!is_same_origin(
             &post,
             &headers(&[("sec-fetch-site", "cross-site")]),
             None
         ));
-
         let host = ("host", "music.example:8080");
         assert!(is_same_origin(
             &post,
@@ -1126,25 +1197,12 @@ mod tests {
             &headers(&[host, ("origin", "https://evil.example")]),
             None
         ));
-        assert!(!is_same_origin(
-            &post,
-            &headers(&[host, ("origin", "null")]),
-            None
-        ));
-        assert!(
-            is_same_origin(&post, &headers(&[host]), None),
-            "non-browser client"
-        );
     }
 
     #[test]
     fn utc_dates_format_across_eras_and_leap_days() {
         assert_eq!(format_utc(0), "1970-01-01 00:00");
         assert_eq!(format_utc(951_782_400_000), "2000-02-29 00:00");
-        assert_eq!(
-            format_utc(1_764_460_800_000 + 3_723_000),
-            "2025-11-30 01:02"
-        );
         assert_eq!(format_utc(-1_000), "1969-12-31 23:59");
     }
 

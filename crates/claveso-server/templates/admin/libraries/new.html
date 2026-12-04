@@ -1,0 +1,29 @@
+{% extends "admin/layout/base.html" %}
+{% block title %}Add a library{% endblock %}
+{% block content %}
+<nav aria-label="Breadcrumb" class="mono mb-2 text-xs text-faint"><a href="/admin/libraries" class="text-faint">Libraries</a> /</nav>
+<h1>Add a library</h1>
+<p class="mt-2 max-w-[62ch] text-soft">A folder of music on this server. Claveso only reads it: nothing is moved or edited.</p>
+{% if let Some(error) = error %}<p class="alert-error" role="alert" tabindex="-1">{{ error }}</p>{% endif %}
+<form method="post" action="/admin/libraries" class="mt-8 max-w-2xl space-y-5" x-data="folderPicker({{ path_json }})">
+  <label class="label-f">Name
+    <input class="field" name="name" value="{{ name }}" autocomplete="off" required>
+  </label>
+  <div>
+    <label class="label-f" for="path">Folder on this server</label>
+    <div class="mt-1.5 flex gap-2">
+      <input id="path" class="field mono mt-0" name="path" x-model="path" placeholder="/srv/music…" autocomplete="off" spellcheck="false" autocapitalize="none" aria-describedby="path-hint" required>
+      <button type="button" class="btn shrink-0" @click="browse()">Browse…</button>
+    </div>
+    <small id="path-hint" class="hint">An absolute path the server can read.</small>
+  </div>
+  <button type="submit" class="btn btn-primary">Add library</button>
+
+  <dialog x-ref="picker" aria-labelledby="browse-title" @click.self="close()">
+    <div class="p-6">
+      <h2 id="browse-title" class="mb-1">Choose a folder</h2>
+      <div id="browser"><p class="mt-4 text-soft">Loading…</p></div>
+    </div>
+  </dialog>
+</form>
+{% endblock %}

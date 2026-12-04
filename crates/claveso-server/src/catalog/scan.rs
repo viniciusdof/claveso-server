@@ -529,7 +529,7 @@ async fn save_track_row(
     let pid = tags.pid();
     if let Some(id) = existing_id {
         sqlx::query!(
-            "UPDATE tracks SET relative_path = ?, album_id = ?, title = ?, track_number = ?, disc_number = ?, duration_ms = ?, format = ?,
+            "UPDATE tracks SET relative_path = ?, album_id = ?, title = ?, artist_tag = ?, track_number = ?, disc_number = ?, duration_ms = ?, format = ?,
                         bitrate_kbps = ?, sample_rate_hz = ?, bit_depth = ?, channels = ?,
                         file_size_bytes = ?, file_modified_at = ?, isrc = ?,
                         musicbrainz_recording_id = ?, musicbrainz_track_id = ?, has_cover = ?, pid = ?,
@@ -538,6 +538,7 @@ async fn save_track_row(
             file.relative_path,
             album_id,
             tags.title,
+            tags.artist_tag,
             tags.track_number,
             tags.disc_number,
             tags.duration_ms,
@@ -563,16 +564,17 @@ async fn save_track_row(
     }
     let id = db.new_id()?;
     sqlx::query!(
-        "INSERT INTO tracks (id, library_id, album_id, relative_path, title, track_number, disc_number, duration_ms, format, bitrate_kbps,
+        "INSERT INTO tracks (id, library_id, album_id, relative_path, title, artist_tag, track_number, disc_number, duration_ms, format, bitrate_kbps,
                         sample_rate_hz, bit_depth, channels, file_size_bytes, file_modified_at,
                         isrc, musicbrainz_recording_id, musicbrainz_track_id, has_cover, pid,
                         created_at, updated_at)
-                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         id,
         library_id,
         album_id,
         file.relative_path,
         tags.title,
+        tags.artist_tag,
         tags.track_number,
         tags.disc_number,
         tags.duration_ms,

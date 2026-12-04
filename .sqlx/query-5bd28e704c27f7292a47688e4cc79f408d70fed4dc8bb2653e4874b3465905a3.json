@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT OR IGNORE INTO library_permissions (user_id, library_id, created_at)\n                 VALUES (?, ?, ?)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": []
+  },
+  "hash": "5bd28e704c27f7292a47688e4cc79f408d70fed4dc8bb2653e4874b3465905a3"
+}

@@ -1,10 +1,12 @@
 CREATE TABLE users (
-    id            INTEGER PRIMARY KEY,
-    username      TEXT    NOT NULL COLLATE NOCASE UNIQUE,
-    password_hash TEXT    NOT NULL,
-    is_admin      INTEGER NOT NULL DEFAULT 0 CHECK (is_admin IN (0, 1)),
-    created_at    INTEGER NOT NULL,
-    updated_at    INTEGER NOT NULL
+    id              INTEGER PRIMARY KEY,
+    username        TEXT    NOT NULL COLLATE NOCASE UNIQUE,
+    password_hash   TEXT    NOT NULL,
+    is_admin        INTEGER NOT NULL DEFAULT 0 CHECK (is_admin IN (0, 1)),
+    admin_theme     TEXT,
+    admin_shortcuts INTEGER NOT NULL DEFAULT 1 CHECK (admin_shortcuts IN (0, 1)),
+    created_at      INTEGER NOT NULL,
+    updated_at      INTEGER NOT NULL
 ) STRICT;
 
 CREATE TABLE devices (
@@ -115,6 +117,7 @@ CREATE TABLE tracks (
     album_id                 INTEGER REFERENCES albums (id) ON DELETE SET NULL,
     relative_path            TEXT    NOT NULL,
     title                    TEXT    NOT NULL,
+    artist_tag               TEXT,
     track_number             INTEGER,
     disc_number              INTEGER,
     duration_ms              INTEGER NOT NULL CHECK (duration_ms >= 0),

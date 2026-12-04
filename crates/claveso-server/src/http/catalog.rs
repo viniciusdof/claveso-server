@@ -207,11 +207,22 @@ pub async fn get_album_cover(
             &format!("Must be {}", cover_sizes_text()),
         )]));
     }
+    cover_response(&state, Some(user.user_id), id, params.size, &headers).await
+}
+
+/// `viewer` as in `ArtworkService::album_cover`; `size` must already be one of `COVER_SIZES`.
+pub(crate) async fn cover_response(
+    state: &AppState,
+    viewer: Option<i64>,
+    album_id: i64,
+    size: Option<u32>,
+    headers: &HeaderMap,
+) -> Result<Response, HttpError> {
     let not_found = || HttpError::not_found("Cover not found");
     let internal = |err: crate::catalog::ArtworkError| HttpError::internal(&err);
     let artwork = state.artwork();
     let source = artwork
-        .album_cover(user.user_id, id, params.size)
+        .album_cover(viewer, album_id, size)
         .await
         .map_err(internal)?
         .ok_or_else(not_found)?;

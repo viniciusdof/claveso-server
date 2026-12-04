@@ -32,6 +32,8 @@ const AUDIO_TYPES: [(&str, &str); 15] = [
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct TrackTags {
     pub title: String,
+    /// The single artist tag as written, before splitting.
+    pub artist_tag: Option<String>,
     pub artists: Vec<String>,
     pub artist_mbids: Vec<String>,
     pub album: Option<String>,
@@ -193,6 +195,15 @@ fn from_tag(tag: Option<&Tag>, file_stem: &str, rules: &TagRules) -> TrackTags {
     let ids = |key: ItemKey| split(key, &[";".to_owned()]);
 
     let artists = artists_of(ItemKey::TrackArtists, ItemKey::TrackArtist);
+    let artist_tag = if tag.get_strings(ItemKey::TrackArtists).next().is_none() {
+        let mut single = tag.get_strings(ItemKey::TrackArtist);
+        match (single.next(), single.next()) {
+            (Some(value), None) if !value.trim().is_empty() => Some(value.trim().to_owned()),
+            _ => None,
+        }
+    } else {
+        None
+    };
     let is_compilation = text(ItemKey::FlagCompilation).is_some_and(|flag| flag == "1");
     let artist_mbids = ids(ItemKey::MusicBrainzArtistId);
     let mut album_artists = artists_of(ItemKey::AlbumArtists, ItemKey::AlbumArtist);
@@ -217,6 +228,7 @@ fn from_tag(tag: Option<&Tag>, file_stem: &str, rules: &TagRules) -> TrackTags {
             .map(|title| title.trim().to_owned())
             .filter(|title| !title.is_empty())
             .unwrap_or_else(|| file_stem.to_owned()),
+        artist_tag,
         artists,
         artist_mbids,
         album: tag

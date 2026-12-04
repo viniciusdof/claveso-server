@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT DISTINCT artist_tag AS \"artist_tag!\" FROM tracks\n               WHERE artist_tag IS NOT NULL AND missing_at IS NULL\n                 AND (artist_tag GLOB '*[^A-Za-z0-9 ]*'\n                      OR lower(artist_tag) GLOB '* feat*' OR lower(artist_tag) GLOB '* ft*'\n                      OR lower(artist_tag) GLOB '* with *' OR lower(artist_tag) GLOB '* and *'\n                      OR lower(artist_tag) GLOB '* vs*' OR lower(artist_tag) GLOB '* x *')\n               ORDER BY artist_tag COLLATE NOCASE LIMIT ?",
+  "describe": {
+    "columns": [
+      {
+        "name": "artist_tag!",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "tracks",
+            "name": "artist_tag"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      true
+    ]
+  },
+  "hash": "68d0749745860e69f59dafa7c0cdbcf16785cb963ae1b848d9cd63ef94c0ae43"
+}

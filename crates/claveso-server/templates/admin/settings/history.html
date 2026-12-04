@@ -1,0 +1,39 @@
+{% extends "admin/layout/base.html" %}
+{% block title %}Change history{% endblock %}
+{% block content %}
+<header class="border-b border-line pb-4">
+  {% if let Some((id, label)) = section %}
+  <a href="/admin/settings/{{ id }}" class="mono text-xs text-soft no-underline hover:text-fg">← {{ label }}</a>
+  {% else %}
+  <a href="/admin/settings" class="mono text-xs text-soft no-underline hover:text-fg">← Settings</a>
+  {% endif %}
+  <h1 class="mt-2">Change history</h1>
+  <p class="mt-2 max-w-[62ch] text-soft">{% if let Some((_, label)) = section %}Changes to {{ label }}, newest first. <a href="/admin/settings/history">Show every setting</a>{% else %}Every settings change, newest first.{% endif %}</p>
+</header>
+<div class="mt-6">
+  {% if entries.is_empty() %}
+  <p class="text-soft">Nothing has been changed yet.</p>
+  {% else %}
+  <div class="overflow-x-auto">
+  <table class="tbl">
+    <thead><tr><th>When (UTC)</th><th>Setting</th><th>From</th><th>To</th><th>By</th></tr></thead>
+    <tbody>
+    {% for (at, name, entry) in entries %}
+    <tr>
+      <td class="mono whitespace-nowrap text-soft">{{ at }}</td>
+      <td>{% if let Some(name) = name %}{{ name }}{% else %}<code>{{ entry.key }}</code>{% endif %}</td>
+      <td class="text-soft">{% if let Some(old) = entry.old_value %}<code>{{ old }}</code>{% else %}default{% endif %}</td>
+      <td>{% if let Some(new) = entry.new_value %}<code>{{ new }}</code>{% else %}default{% endif %}</td>
+      <td>{% if let Some(username) = entry.username %}{{ username }}{% else %}deleted user{% endif %}</td>
+    </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  </div>
+  {% endif %}
+  <nav aria-label="Pages" class="mt-6 flex justify-between text-sm">
+    <span>{% if let Some(link) = newer %}<a href="/admin/settings/history{{ link }}">Newer changes</a>{% endif %}</span>
+    <span>{% if let Some(link) = older %}<a href="/admin/settings/history{{ link }}">Older changes</a>{% endif %}</span>
+  </nav>
+</div>
+{% endblock %}

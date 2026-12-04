@@ -1,0 +1,19 @@
+<div id="browser">
+  <p class="mono mt-4 rounded-ui border border-line bg-well px-3 py-2 text-xs"><code>{{ browser.path }}</code></p>
+  {% if let Some(error) = browser.error %}<p class="alert-error" role="alert">{{ error }}</p>{% endif %}
+  <ul class="folders mt-3 max-h-72 overflow-y-auto overscroll-contain border-t border-line" aria-label="Folders in {{ browser.path }}">
+    {% if let Some(parent) = browser.parent %}
+    <li class="border-b border-line"><button type="button" class="flex w-full items-center gap-2 rounded-none border-0 px-2 py-2 text-left text-sm text-soft hover:text-fg" hx-get="/admin/libraries/browse?path={{ parent|urlencode }}" hx-target="#browser" hx-swap="outerHTML">↑ parent folder</button></li>
+    {% endif %}
+    {% for (dir, full, audio) in browser.subdirs %}
+    <li class="border-b border-line"><button type="button" class="mono flex w-full items-center gap-2 rounded-none border-0 px-2 py-2 text-left text-[0.8125rem] hover:bg-well" hx-get="/admin/libraries/browse?path={{ full|urlencode }}" hx-target="#browser" hx-swap="outerHTML"><span class="min-w-0 flex-1 truncate">{{ dir }}/</span><span class="shrink-0 text-xs text-faint">{% if let Some(true) = audio %}audio{% else if let Some(false) = audio %}no audio{% endif %}</span></button></li>
+    {% endfor %}
+  </ul>
+  {% if browser.truncated %}<p class="mt-2 text-xs text-faint">Showing the first {{ max_listed_dirs }} folders.</p>{% endif %}
+  <div class="mt-5 flex justify-end gap-2">
+    <button type="button" class="btn" @click="close()">Cancel</button>
+    {% if browser.error.is_none() %}
+    <button type="button" class="btn btn-primary" data-path="{{ browser.path }}" @click="choose($el.dataset.path)">Select this folder</button>
+    {% endif %}
+  </div>
+</div>
