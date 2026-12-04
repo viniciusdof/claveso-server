@@ -8,7 +8,7 @@ use claveso_protocol::{
     ChangePasswordRequest, CoverQuery, CreatePlaylistRequest, CurrentUser, Device, HistoryEntry,
     HistoryReceipt, Id, Library, ListQuery, LoginRequest, LoginResponse, Page, PageQuery,
     PlaybackEvent, Playlist, PlaylistDetail, RecordHistoryRequest, ScanStatus, SearchQuery,
-    SearchResults, ServerInfo, Track, UpdateProfileRequest,
+    SearchResults, ServerInfo, SmartRules, Track, UpdateProfileRequest,
 };
 use json_patch::jsonptr::PointerBuf;
 use json_patch::{
@@ -473,6 +473,26 @@ impl Client {
         let body = CreatePlaylistRequest {
             name: name.to_owned(),
             tracks: tracks.to_vec(),
+            rules: None,
+        };
+        self.data(self.request(Method::POST, "/playlists").json(&body))
+            .await
+    }
+
+    /// Creates a smart playlist, whose entries are the tracks `rules` match on each read.
+    ///
+    /// # Errors
+    ///
+    /// [`SdkError::Validation`] for a bad name or rules out of bounds.
+    pub async fn create_smart_playlist(
+        &self,
+        name: &str,
+        rules: &SmartRules,
+    ) -> Result<PlaylistDetail, SdkError> {
+        let body = CreatePlaylistRequest {
+            name: name.to_owned(),
+            tracks: Vec::new(),
+            rules: Some(rules.clone()),
         };
         self.data(self.request(Method::POST, "/playlists").json(&body))
             .await
@@ -489,7 +509,7 @@ impl Client {
         Ok(())
     }
 
-    /// Applies a JSON Patch to `{name, revision, tracks}` atomically.
+    /// Applies a JSON Patch to `{name, revision, tracks}`, or `{name, revision, rules}` when smart.
     ///
     /// # Errors
     ///
@@ -513,6 +533,23 @@ impl Client {
             value: name.into(),
         });
         self.patch_playlist(id, &Patch(vec![rename])).await
+    }
+
+    /// Replaces the rules of a smart playlist.
+    ///
+    /// # Errors
+    ///
+    /// See [`Client::patch_playlist`].
+    pub async fn set_playlist_rules(
+        &self,
+        id: Id,
+        rules: &SmartRules,
+    ) -> Result<PlaylistDetail, SdkError> {
+        let replace = PatchOperation::Replace(ReplaceOperation {
+            path: pointer(["rules"]),
+            value: serde_json::to_value(rules).unwrap_or_default(),
+        });
+        self.patch_playlist(id, &Patch(vec![replace])).await
     }
 
     /// Appends tracks to a playlist.

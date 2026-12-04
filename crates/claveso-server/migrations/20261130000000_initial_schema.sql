@@ -203,6 +203,7 @@ CREATE TABLE playlists (
     id         INTEGER PRIMARY KEY,
     user_id    INTEGER NOT NULL REFERENCES users (id) ON DELETE CASCADE,
     name       TEXT    NOT NULL,
+    rules      TEXT    CHECK (rules IS NULL OR json_valid(rules)),
     revision   INTEGER NOT NULL DEFAULT 0,
     created_at INTEGER NOT NULL,
     updated_at INTEGER NOT NULL

@@ -314,7 +314,8 @@ mod tests {
         use claveso_protocol::limits::{
             COVER_SIZES, DEFAULT_PAGE_LIMIT, DEFAULT_SEARCH_LIMIT, MAX_DEVICE_NAME_CHARS,
             MAX_HISTORY_BATCH, MAX_PAGE_LIMIT, MAX_PLAYLIST_LEN, MAX_PLAYLIST_NAME_CHARS,
-            MAX_SEARCH_LIMIT, MAX_SEARCH_QUERY_CHARS, MAX_USERNAME_CHARS,
+            MAX_RULE_DEPTH, MAX_RULE_TEXT_CHARS, MAX_RULES, MAX_SEARCH_LIMIT,
+            MAX_SEARCH_QUERY_CHARS, MAX_SORT_KEYS, MAX_USERNAME_CHARS,
         };
 
         let app = build_router(test_state(Config::default()).await).unwrap();
@@ -384,6 +385,21 @@ mod tests {
             (
                 property("CreatePlaylistRequest", "tracks"),
                 vec![format!("at most {MAX_PLAYLIST_LEN}")],
+            ),
+            (
+                property("SmartRules", "match"),
+                vec![
+                    format!("at most {MAX_RULES} rules"),
+                    format!("at most {MAX_RULE_DEPTH} deep"),
+                ],
+            ),
+            (
+                property("SmartRules", "sort"),
+                vec![format!("at most {MAX_SORT_KEYS}")],
+            ),
+            (
+                property("TextMatch", "value"),
+                vec![format!("1 to {MAX_RULE_TEXT_CHARS} characters")],
             ),
         ];
         for (description, expected) in cases {

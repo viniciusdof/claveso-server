@@ -1,6 +1,6 @@
 {
   "db_name": "SQLite",
-  "query": "SELECT name, revision, created_at, updated_at FROM playlists\n             WHERE id = ? AND user_id = ?",
+  "query": "SELECT name, rules AS \"rules: Json<SmartRules>\", revision, created_at, updated_at\n               FROM playlists WHERE id = ? AND user_id = ?",
   "describe": {
     "columns": [
       {
@@ -15,8 +15,19 @@
         }
       },
       {
-        "name": "revision",
+        "name": "rules: Json<SmartRules>",
         "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "playlists",
+            "name": "rules"
+          }
+        }
+      },
+      {
+        "name": "revision",
+        "ordinal": 2,
         "type_info": "Integer",
         "origin": {
           "Table": {
@@ -27,7 +38,7 @@
       },
       {
         "name": "created_at",
-        "ordinal": 2,
+        "ordinal": 3,
         "type_info": "Integer",
         "origin": {
           "Table": {
@@ -38,7 +49,7 @@
       },
       {
         "name": "updated_at",
-        "ordinal": 3,
+        "ordinal": 4,
         "type_info": "Integer",
         "origin": {
           "Table": {
@@ -53,10 +64,11 @@
     },
     "nullable": [
       false,
+      true,
       false,
       false,
       false
     ]
   },
-  "hash": "469c37bc6e61ff632b60b7a7fa0d9fb288300bcadda603cca6c240ad6a8cb4be"
+  "hash": "456641a2c64ae351f682be85c7a3f5f19914a872ab5d6dcfcd8fea74bf6581e1"
 }

@@ -32,7 +32,10 @@ pub use history::{
 pub use id::Id;
 pub use info::{HealthResponse, HealthStatus, ServerFeatures, ServerInfo, TranscodeProfile};
 pub use library::{Library, ScanReport, ScanStatus};
-pub use playlist::{CreatePlaylistRequest, Playlist, PlaylistDetail, PlaylistEntry};
+pub use playlist::{
+    Condition, CreatePlaylistRequest, DateMatch, IdMatch, NumberMatch, Playlist, PlaylistDetail,
+    PlaylistEntry, Rule, SmartLimit, SmartRules, SortBy, SortKey, TextMatch, TextOp,
+};
 
 /// HTTP API version segment.
 pub const API_VERSION: &str = "v1";

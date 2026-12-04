@@ -34,6 +34,9 @@ impl From<PlaylistError> for HttpError {
             PlaylistError::UnknownTrack => {
                 Self::validation(vec![field_error("tracks", "unknown_track", &message)])
             }
+            PlaylistError::InvalidRules(_) => {
+                Self::validation(vec![field_error("rules", "invalid", &message)])
+            }
             PlaylistError::Database(err) => Self::internal(&err),
             PlaylistError::Clock(err) => Self::internal(&err),
         }
@@ -82,7 +85,7 @@ pub async fn list(
         (status = 201, description = "The new playlist", body = ApiResponse<PlaylistDetail>),
         (status = 400, description = "Malformed body", body = ApiErrorResponse),
         (status = 401, description = "Missing, invalid or revoked token", body = ApiErrorResponse),
-        (status = 422, description = "Invalid name, more than 10000 tracks, or a track that is not accessible", body = ApiErrorResponse)
+        (status = 422, description = "Invalid name or rules, more than 10000 tracks, a track that is not accessible, or both tracks and rules", body = ApiErrorResponse)
     )
 )]
 pub async fn create(
@@ -93,7 +96,12 @@ pub async fn create(
     let Json(request) = body?;
     let detail = state
         .playlists()
-        .create(user.user_id, &request.name, &request.tracks)
+        .create(
+            user.user_id,
+            &request.name,
+            &request.tracks,
+            request.rules.as_ref(),
+        )
         .await?;
     Ok((StatusCode::CREATED, Json(ApiResponse::new(detail))))
 }
@@ -103,7 +111,7 @@ pub async fn create(
     path = "/api/v1/playlists/{id}",
     operation_id = "getPlaylist",
     summary = "Get a playlist and its entries",
-    description = "Entries whose file is gone or whose library is not accessible keep their position, with `track` set to `null`.",
+    description = "Entries whose file is gone or whose library is not accessible keep their position, with `track` set to `null`. A smart playlist's entries are the tracks its rules match right now.",
     tag = "playlists",
     security(("bearer_auth" = [])),
     params(("id" = Id, Path, description = "Playlist id")),
@@ -130,7 +138,7 @@ pub async fn get(
     path = "/api/v1/playlists/{id}",
     operation_id = "patchPlaylist",
     summary = "Edit a playlist with a JSON Patch",
-    description = "An RFC 6902 JSON Patch on the document `{\"name\": \"…\", \"revision\": 7, \"tracks\": [\"<track id>\", …]}`, applied atomically. `/tracks/N` is the entry at `position` N. Any operation other than `add` at `/tracks/-` or `replace` at `/name` must follow a leading `{\"op\": \"test\", \"path\": \"/revision\", \"value\": <current revision>}`; a failing `test` changes nothing and returns 409. Tracks new to the playlist must be accessible; unavailable entries can still be moved or removed. At most 10000 operations and 10000 tracks.",
+    description = "An RFC 6902 JSON Patch on the document `{\"name\": \"…\", \"revision\": 7, \"tracks\": [\"<track id>\", …]}`, or `{\"name\", \"revision\", \"rules\"}` for a smart playlist, applied atomically; a playlist cannot switch between the two. `/tracks/N` is the entry at `position` N. Any operation other than `add` at `/tracks/-` or `replace` at `/name` or `/rules` must follow a leading `{\"op\": \"test\", \"path\": \"/revision\", \"value\": <current revision>}`; a failing `test` changes nothing and returns 409. Tracks new to the playlist must be accessible; unavailable entries can still be moved or removed. At most 10000 operations and 10000 tracks.",
     tag = "playlists",
     security(("bearer_auth" = [])),
     params(("id" = Id, Path, description = "Playlist id")),
@@ -442,6 +450,46 @@ mod tests {
                 (&detail["field"], &detail["code"]),
                 (&json!(field), &json!(code))
             );
+        }
+    }
+
+    #[tokio::test]
+    async fn smart_playlists_are_created_from_rules() {
+        let f = fixture().await;
+        let rules = json!({
+            "match": { "where": { "field": "title", "op": "is", "value": "one" } },
+            "sort": [],
+            "limit": { "tracks": 10 }
+        });
+        let (status, created) = call(
+            &f.app,
+            Method::POST,
+            "/api/v1/playlists",
+            &f.alice,
+            Some((
+                "application/json",
+                json!({ "name": "Ones", "rules": rules }),
+            )),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED, "{created}");
+        assert_eq!(created["data"]["playlist"]["rules"], rules);
+        assert_eq!(created["data"]["entries"][0]["track"]["title"], "One");
+
+        for body in [
+            json!({ "name": "Both", "tracks": [f.track], "rules": rules }),
+            json!({ "name": "Zero", "rules": { "match": { "all": [] }, "limit": { "tracks": 0 } } }),
+        ] {
+            let (status, reply) = call(
+                &f.app,
+                Method::POST,
+                "/api/v1/playlists",
+                &f.alice,
+                Some(("application/json", body)),
+            )
+            .await;
+            assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+            assert_eq!(reply["error"]["details"][0]["field"], "rules");
         }
     }
 

@@ -36,5 +36,20 @@ pub const MAX_PLAYLIST_LEN: usize = 10_000;
 /// Longest playlist name, in characters.
 pub const MAX_PLAYLIST_NAME_CHARS: usize = 100;
 
+/// Most rules, groups included, in one smart playlist.
+pub const MAX_RULES: usize = 30;
+
+/// Most sort keys in one smart playlist.
+pub const MAX_SORT_KEYS: usize = 9;
+
+/// Deepest nesting of smart playlist rules.
+pub const MAX_RULE_DEPTH: usize = 8;
+
+/// Longest text in a smart playlist condition, in characters.
+pub const MAX_RULE_TEXT_CHARS: usize = 200;
+
+/// Longest `in_last` window of a smart playlist condition, in days.
+pub const MAX_RULE_DAYS: u32 = 36_500;
+
 /// Loudest Connect volume; 0 is silent.
 pub const MAX_VOLUME: u8 = 100;

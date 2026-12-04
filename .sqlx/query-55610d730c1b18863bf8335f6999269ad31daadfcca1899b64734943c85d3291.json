@@ -1,6 +1,6 @@
 {
   "db_name": "SQLite",
-  "query": "SELECT p.id AS \"id!\", p.name, p.revision, p.created_at, p.updated_at,\n                      (SELECT COUNT(*) FROM playlist_tracks pt WHERE pt.playlist_id = p.id)\n                        AS \"track_count!: i64\",\n                      (SELECT COALESCE(SUM(t.duration_ms), 0) FROM playlist_tracks pt\n                       JOIN tracks t ON t.id = pt.track_id AND t.missing_at IS NULL\n                       JOIN library_permissions lp ON lp.library_id = t.library_id\n                                                  AND lp.user_id = p.user_id\n                       WHERE pt.playlist_id = p.id) AS \"duration_ms!: i64\",\n                      COUNT(*) OVER () AS \"total!: i64\"\n               FROM playlists p WHERE p.user_id = ?1\n               ORDER BY p.updated_at DESC, p.id DESC LIMIT ?2 OFFSET ?3",
+  "query": "SELECT p.id AS \"id!\", p.name, p.rules AS \"rules: Json<SmartRules>\",\n                      p.revision, p.created_at, p.updated_at,\n                      (SELECT COUNT(*) FROM playlist_tracks pt WHERE pt.playlist_id = p.id)\n                        AS \"track_count!: i64\",\n                      (SELECT COALESCE(SUM(t.duration_ms), 0) FROM playlist_tracks pt\n                       JOIN tracks t ON t.id = pt.track_id AND t.missing_at IS NULL\n                       JOIN library_permissions lp ON lp.library_id = t.library_id\n                                                  AND lp.user_id = p.user_id\n                       WHERE pt.playlist_id = p.id) AS \"duration_ms!: i64\",\n                      COUNT(*) OVER () AS \"total!: i64\"\n               FROM playlists p WHERE p.user_id = ?1\n               ORDER BY p.updated_at DESC, p.id DESC LIMIT ?2 OFFSET ?3",
   "describe": {
     "columns": [
       {
@@ -26,8 +26,19 @@
         }
       },
       {
-        "name": "revision",
+        "name": "rules: Json<SmartRules>",
         "ordinal": 2,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "playlists",
+            "name": "rules"
+          }
+        }
+      },
+      {
+        "name": "revision",
+        "ordinal": 3,
         "type_info": "Integer",
         "origin": {
           "Table": {
@@ -38,7 +49,7 @@
       },
       {
         "name": "created_at",
-        "ordinal": 3,
+        "ordinal": 4,
         "type_info": "Integer",
         "origin": {
           "Table": {
@@ -49,7 +60,7 @@
       },
       {
         "name": "updated_at",
-        "ordinal": 4,
+        "ordinal": 5,
         "type_info": "Integer",
         "origin": {
           "Table": {
@@ -60,19 +71,19 @@
       },
       {
         "name": "track_count!: i64",
-        "ordinal": 5,
-        "type_info": "Null",
-        "origin": "Expression"
-      },
-      {
-        "name": "duration_ms!: i64",
         "ordinal": 6,
         "type_info": "Null",
         "origin": "Expression"
       },
       {
-        "name": "total!: i64",
+        "name": "duration_ms!: i64",
         "ordinal": 7,
+        "type_info": "Null",
+        "origin": "Expression"
+      },
+      {
+        "name": "total!: i64",
+        "ordinal": 8,
         "type_info": "Null",
         "origin": "Expression"
       }
@@ -83,6 +94,7 @@
     "nullable": [
       null,
       false,
+      true,
       false,
       false,
       false,
@@ -91,5 +103,5 @@
       null
     ]
   },
-  "hash": "68d1e2bffb20f5b0cc028ab059b36cd84cc52813c4dc1bc8647008474b5cf8ff"
+  "hash": "55610d730c1b18863bf8335f6999269ad31daadfcca1899b64734943c85d3291"
 }

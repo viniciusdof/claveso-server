@@ -1,7 +1,7 @@
 use std::collections::{HashMap, HashSet};
 
 use claveso_protocol::limits::{MAX_PLAYLIST_LEN, MAX_PLAYLIST_NAME_CHARS};
-use claveso_protocol::{Id, Page, Playlist, PlaylistDetail, PlaylistEntry};
+use claveso_protocol::{Id, Page, Playlist, PlaylistDetail, PlaylistEntry, SmartRules};
 use json_patch::{PatchErrorKind, PatchOperation};
 use serde::{Deserialize, Serialize};
 use sqlx::types::Json;
@@ -10,6 +10,8 @@ use thiserror::Error;
 
 use crate::catalog::{CatalogService, PageRequest};
 use crate::db::{ClockMovedBack, Database, Tx, now_ms};
+
+mod smart;
 
 #[derive(Debug, Error)]
 pub enum PlaylistError {
@@ -31,6 +33,9 @@ pub enum PlaylistError {
     #[error("a track does not exist or is not accessible")]
     UnknownTrack,
 
+    #[error("{0}")]
+    InvalidRules(String),
+
     #[error("database error: {0}")]
     Database(#[from] sqlx::Error),
 
@@ -43,11 +48,15 @@ pub enum PlaylistError {
 struct Editable {
     name: String,
     revision: i64,
-    tracks: Vec<Id>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    tracks: Option<Vec<Id>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    rules: Option<SmartRules>,
 }
 
 struct Stored {
     name: String,
+    rules: Option<Json<SmartRules>>,
     revision: i64,
     created_at: i64,
     updated_at: i64,
@@ -72,7 +81,8 @@ impl PlaylistService {
         page: PageRequest,
     ) -> Result<Page<Playlist>, sqlx::Error> {
         let rows = sqlx::query!(
-            r#"SELECT p.id AS "id!", p.name, p.revision, p.created_at, p.updated_at,
+            r#"SELECT p.id AS "id!", p.name, p.rules AS "rules: Json<SmartRules>",
+                      p.revision, p.created_at, p.updated_at,
                       (SELECT COUNT(*) FROM playlist_tracks pt WHERE pt.playlist_id = p.id)
                         AS "track_count!: i64",
                       (SELECT COALESCE(SUM(t.duration_ms), 0) FROM playlist_tracks pt
@@ -93,14 +103,18 @@ impl PlaylistService {
         let total = rows.first().map_or(0, |row| row.total);
         let items = rows
             .into_iter()
-            .map(|row| Playlist {
-                id: row.id.into(),
-                name: row.name,
-                track_count: row.track_count,
-                duration_ms: row.duration_ms,
-                revision: row.revision,
-                created_at: row.created_at,
-                updated_at: row.updated_at,
+            .map(|row| {
+                let plain = row.rules.is_none();
+                Playlist {
+                    id: row.id.into(),
+                    name: row.name,
+                    track_count: plain.then_some(row.track_count),
+                    duration_ms: plain.then_some(row.duration_ms),
+                    revision: row.revision,
+                    created_at: row.created_at,
+                    updated_at: row.updated_at,
+                    rules: row.rules.map(|rules| rules.0),
+                }
             })
             .collect();
         Ok(page.page(items, total))
@@ -112,9 +126,12 @@ impl PlaylistService {
         user_id: i64,
         playlist_id: i64,
     ) -> Result<Option<PlaylistDetail>, sqlx::Error> {
-        let Some((row, ids)) = self.fetch(user_id, playlist_id).await? else {
+        let Some((row, mut ids)) = self.fetch(user_id, playlist_id).await? else {
             return Ok(None);
         };
+        if let Some(rules) = &row.rules {
+            ids = self.evaluate(user_id, &rules.0).await?;
+        }
         let available: HashMap<Id, claveso_protocol::Track> = self
             .catalog
             .tracks_by_id(user_id, &ids)
@@ -140,24 +157,38 @@ impl PlaylistService {
             playlist: Playlist {
                 id: playlist_id.into(),
                 name: row.name,
-                track_count: i64::try_from(entries.len()).unwrap_or(i64::MAX),
-                duration_ms,
+                track_count: Some(i64::try_from(entries.len()).unwrap_or(i64::MAX)),
+                duration_ms: Some(duration_ms),
                 revision: row.revision,
                 created_at: row.created_at,
                 updated_at: row.updated_at,
+                rules: row.rules.map(|rules| rules.0),
             },
             entries,
         }))
     }
 
-    #[tracing::instrument(skip(self, name, tracks), fields(tracks = tracks.len()), err(level = "info"))]
+    #[tracing::instrument(
+        skip(self, name, tracks, rules),
+        fields(tracks = tracks.len(), smart = rules.is_some()),
+        err(level = "info")
+    )]
     pub async fn create(
         &self,
         user_id: i64,
         name: &str,
         tracks: &[Id],
+        rules: Option<&SmartRules>,
     ) -> Result<PlaylistDetail, PlaylistError> {
         let name = valid_name(name)?;
+        if let Some(rules) = rules {
+            if !tracks.is_empty() {
+                return Err(PlaylistError::InvalidRules(
+                    "a smart playlist takes rules, not tracks".to_owned(),
+                ));
+            }
+            smart::validate(rules).map_err(PlaylistError::InvalidRules)?;
+        }
         if tracks.len() > MAX_PLAYLIST_LEN {
             return Err(PlaylistError::TooLong);
         }
@@ -169,17 +200,21 @@ impl PlaylistService {
         let now = now_ms();
         let mut tx = self.db.begin_write().await?;
         sqlx::query!(
-            "INSERT INTO playlists (id, user_id, name, created_at, updated_at) VALUES (?, ?, ?, ?, ?)",
+            "INSERT INTO playlists (id, user_id, name, rules, created_at, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?)",
             id,
             user_id,
             name,
+            rules.map(Json),
             now,
             now
         )
         .with_operation("INSERT", "playlists")
         .execute(&mut tx)
         .await?;
-        write_tracks(&mut tx, id, &ids).await?;
+        if rules.is_none() {
+            write_tracks(&mut tx, id, &ids).await?;
+        }
         tx.commit().await?;
         self.get(user_id, id).await?.ok_or(PlaylistError::NotFound)
     }
@@ -217,10 +252,12 @@ impl PlaylistService {
             .fetch(user_id, playlist_id)
             .await?
             .ok_or(PlaylistError::NotFound)?;
+        let smart = stored.rules.is_some();
         let before = Editable {
             name: stored.name,
             revision: stored.revision,
-            tracks: tracks.into_iter().map(Id::from).collect(),
+            tracks: (!smart).then(|| tracks.into_iter().map(Id::from).collect()),
+            rules: stored.rules.map(|rules| rules.0),
         };
         let after = apply(&before, ops)?;
         let added: Vec<i64> = new_tracks(&before, &after).map(Id::get).collect();
@@ -234,9 +271,10 @@ impl PlaylistService {
         let mut tx = self.db.begin_write().await?;
         // The revision check replaces locking around the reads and access check above.
         let updated = sqlx::query!(
-            "UPDATE playlists SET name = ?, revision = revision + 1, updated_at = ?
+            "UPDATE playlists SET name = ?, rules = ?, revision = revision + 1, updated_at = ?
              WHERE id = ? AND revision = ?",
             after.name,
+            after.rules.as_ref().map(Json),
             now,
             playlist_id,
             before.revision
@@ -247,8 +285,12 @@ impl PlaylistService {
         if updated.rows_affected() == 0 {
             return Err(PlaylistError::Conflict);
         }
-        if after.tracks != before.tracks {
-            let ids: Vec<i64> = after.tracks.iter().map(|id| id.get()).collect();
+        if let Some(tracks) = after
+            .tracks
+            .as_ref()
+            .filter(|_| after.tracks != before.tracks)
+        {
+            let ids: Vec<i64> = tracks.iter().map(|id| id.get()).collect();
             write_tracks(&mut tx, playlist_id, &ids).await?;
         }
         tx.commit().await?;
@@ -262,8 +304,8 @@ impl PlaylistService {
     ) -> Result<Option<(Stored, Vec<i64>)>, sqlx::Error> {
         let Some(stored) = sqlx::query_as!(
             Stored,
-            "SELECT name, revision, created_at, updated_at FROM playlists
-             WHERE id = ? AND user_id = ?",
+            r#"SELECT name, rules AS "rules: Json<SmartRules>", revision, created_at, updated_at
+               FROM playlists WHERE id = ? AND user_id = ?"#,
             playlist_id,
             user_id
         )
@@ -273,6 +315,9 @@ impl PlaylistService {
         else {
             return Ok(None);
         };
+        if stored.rules.is_some() {
+            return Ok(Some((stored, Vec::new())));
+        }
         let tracks = sqlx::query_scalar!(
             "SELECT track_id FROM playlist_tracks WHERE playlist_id = ? ORDER BY position",
             playlist_id
@@ -294,6 +339,18 @@ impl PlaylistService {
         .execute(self.db.pool())
         .await?;
         Ok(deleted.rows_affected() > 0)
+    }
+
+    #[tracing::instrument(skip(self, rules), fields(matched), err(level = "info"))]
+    async fn evaluate(&self, user_id: i64, rules: &SmartRules) -> Result<Vec<i64>, sqlx::Error> {
+        let mut query = smart::query(rules, user_id, now_ms());
+        let matched: Vec<i64> = query
+            .build_query_scalar()
+            .with_operation("SELECT", "tracks")
+            .fetch_all(self.db.pool())
+            .await?;
+        tracing::Span::current().record("matched", matched.len());
+        Ok(matched)
     }
 }
 
@@ -335,7 +392,7 @@ fn check_ops(ops: &[PatchOperation]) -> Result<(), PlaylistError> {
     let positional = ops.iter().any(|op| match op {
         PatchOperation::Test(_) => false,
         PatchOperation::Add(add) => add.path.as_str() != "/tracks/-",
-        PatchOperation::Replace(replace) => replace.path.as_str() != "/name",
+        PatchOperation::Replace(replace) => !matches!(replace.path.as_str(), "/name" | "/rules"),
         _ => true,
     });
     let tested = matches!(ops.first(), Some(PatchOperation::Test(test)) if test.path.as_str() == "/revision");
@@ -361,18 +418,33 @@ fn apply(before: &Editable, ops: &[PatchOperation]) -> Result<Editable, Playlist
             "the revision cannot be changed".to_owned(),
         ));
     }
+    if after.tracks.is_some() != before.tracks.is_some()
+        || after.rules.is_some() != before.rules.is_some()
+    {
+        return Err(PlaylistError::InvalidPatch(
+            "a playlist cannot switch between plain and smart".to_owned(),
+        ));
+    }
     after.name = valid_name(&after.name)?.to_owned();
-    if after.tracks.len() > MAX_PLAYLIST_LEN {
+    if after
+        .tracks
+        .as_ref()
+        .is_some_and(|tracks| tracks.len() > MAX_PLAYLIST_LEN)
+    {
         return Err(PlaylistError::TooLong);
+    }
+    if let Some(rules) = after.rules.as_ref().filter(|_| after.rules != before.rules) {
+        smart::validate(rules).map_err(PlaylistError::InvalidRules)?;
     }
     Ok(after)
 }
 
 fn new_tracks<'a>(before: &Editable, after: &'a Editable) -> impl Iterator<Item = Id> + 'a {
-    let known: HashSet<Id> = before.tracks.iter().copied().collect();
+    let known: HashSet<Id> = before.tracks.iter().flatten().copied().collect();
     after
         .tracks
         .iter()
+        .flatten()
         .copied()
         .filter(move |id| !known.contains(id))
 }
@@ -392,7 +464,8 @@ mod tests {
         Editable {
             name: "Mix".to_owned(),
             revision: 3,
-            tracks: tracks.iter().copied().map(Id::from).collect(),
+            tracks: Some(tracks.iter().copied().map(Id::from).collect()),
+            rules: None,
         }
     }
 
@@ -444,7 +517,7 @@ mod tests {
                     {"op":"replace","path":"/name","value":"  Road trip "}]"#),
         )
         .unwrap();
-        assert_eq!(after.tracks, [3, 2, 9].map(Id::from));
+        assert_eq!(after.tracks, Some([3, 2, 9].map(Id::from).to_vec()));
         assert_eq!(after.name, "Road trip");
 
         let stale = ops(
@@ -543,7 +616,7 @@ mod tests {
         let f = fixture().await;
         let created = f
             .service
-            .create(f.alice, " Mix ", &[f.rock_track])
+            .create(f.alice, " Mix ", &[f.rock_track], None)
             .await
             .unwrap();
         let id = created.playlist.id.get();
@@ -567,7 +640,7 @@ mod tests {
         };
         assert_eq!(f.service.list(f.bob, page).await.unwrap().total, 0);
         assert!(matches!(
-            f.service.create(f.bob, "Mine", &[f.rock_track]).await,
+            f.service.create(f.bob, "Mine", &[f.rock_track], None).await,
             Err(PlaylistError::UnknownTrack)
         ));
 
@@ -591,7 +664,7 @@ mod tests {
         let tracks = [f.rock_track, f.jazz_track, f.rock_track];
         let id = f
             .service
-            .create(f.alice, "Mix", &tracks)
+            .create(f.alice, "Mix", &tracks, None)
             .await
             .unwrap()
             .playlist
@@ -599,7 +672,7 @@ mod tests {
             .get();
         let other = f
             .service
-            .create(f.alice, "Rock only", &[f.rock_track])
+            .create(f.alice, "Rock only", &[f.rock_track], None)
             .await
             .unwrap()
             .playlist
@@ -621,7 +694,7 @@ mod tests {
                 (2, f.rock_track, true)
             ]
         );
-        assert_eq!(detail.playlist.track_count, 3);
+        assert_eq!(detail.playlist.track_count, Some(3));
         let listed = f
             .service
             .list(
@@ -671,7 +744,7 @@ mod tests {
         let f = fixture().await;
         let id = f
             .service
-            .create(f.alice, "Mix", &[f.rock_track])
+            .create(f.alice, "Mix", &[f.rock_track], None)
             .await
             .unwrap()
             .playlist
@@ -697,7 +770,7 @@ mod tests {
         let f = fixture().await;
         let id = f
             .service
-            .create(f.alice, "Mix", &[f.jazz_track, f.rock_track])
+            .create(f.alice, "Mix", &[f.jazz_track, f.rock_track], None)
             .await
             .unwrap()
             .playlist

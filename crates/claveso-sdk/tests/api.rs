@@ -4,7 +4,8 @@ use std::time::Duration;
 
 use claveso_sdk::protocol::Id;
 use claveso_sdk::protocol::{
-    ArtistListQuery, ListQuery, PageQuery, PlaybackEvent, PlaybackKind, ScanStatus, SearchQuery,
+    ArtistListQuery, Condition, ListQuery, NumberMatch, PageQuery, PlaybackEvent, PlaybackKind,
+    Rule, ScanStatus, SearchQuery, SmartRules,
 };
 use claveso_sdk::{Client, SdkError};
 use common::{server, testdata};
@@ -117,6 +118,39 @@ async fn edits_playlists() {
     assert!(matches!(
         client.playlist(id).await,
         Err(SdkError::NotFound(_))
+    ));
+}
+
+#[tokio::test]
+async fn keeps_smart_playlists_in_sync_with_their_rules() {
+    let server = server("smart").await.unwrap();
+    let mut client = Client::builder(&server.url).build().unwrap();
+    client.login("alice", "password", "phone").await.unwrap();
+    let rules = |op| SmartRules {
+        matches: Rule::Where(Condition::DurationMs(op)),
+        sort: vec![],
+        limit: None,
+    };
+
+    let none = client
+        .create_smart_playlist("Long", &rules(NumberMatch::GreaterThan { value: i64::MAX }))
+        .await
+        .unwrap();
+    assert_eq!(none.entries.len(), 0);
+    let all = client
+        .set_playlist_rules(
+            none.playlist.id,
+            &rules(NumberMatch::GreaterThan { value: -1 }),
+        )
+        .await
+        .unwrap();
+    assert_ne!(all.entries.len(), 0);
+    assert_eq!(all.playlist.revision, 1);
+    assert!(matches!(
+        client
+            .add_to_playlist(all.playlist.id, &[all.entries[0].track_id])
+            .await,
+        Err(SdkError::Validation(error)) if error.code == "invalid_patch"
     ));
 }
 
