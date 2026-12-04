@@ -14,6 +14,7 @@ use crate::db::Database;
 use crate::history::HistoryService;
 use crate::http::auth::AuthLimiters;
 use crate::library::LibraryService;
+use crate::lyrics::LyricsService;
 use crate::maintenance::Maintenance;
 use crate::metrics::Metrics;
 use crate::playlists::PlaylistService;
@@ -30,6 +31,7 @@ pub struct AppState {
     artwork: ArtworkService,
     streaming: StreamingService,
     analysis: AnalysisService,
+    lyrics: LyricsService,
     connect: ConnectService,
     history: HistoryService,
     playlists: PlaylistService,
@@ -90,6 +92,7 @@ impl AppState {
                 metrics.clone(),
             ),
             playlists: PlaylistService::new(db.clone(), catalog.clone()),
+            lyrics: LyricsService::new(db.clone(), metrics.clone()),
             catalog,
             auth,
             artwork,
@@ -167,6 +170,11 @@ impl AppState {
     #[must_use]
     pub fn analysis(&self) -> &AnalysisService {
         &self.analysis
+    }
+
+    #[must_use]
+    pub fn lyrics(&self) -> &LyricsService {
+        &self.lyrics
     }
 
     #[must_use]

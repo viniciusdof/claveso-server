@@ -94,6 +94,7 @@ pub fn build_router(state: AppState) -> Result<Router, ServerError> {
         .routes(routes!(catalog::get_album_cover))
         .routes(routes!(catalog::get_track))
         .routes(routes!(catalog::get_track_waveform))
+        .routes(routes!(catalog::get_track_lyrics))
         .routes(routes!(streaming::stream_track))
         .routes(routes!(connect::connect))
         .routes(routes!(history::record, history::list))

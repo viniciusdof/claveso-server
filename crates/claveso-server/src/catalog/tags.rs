@@ -2,9 +2,11 @@ use std::path::Path;
 use std::str::FromStr as _;
 
 use claveso_protocol::Role;
+use lofty::config::ParseOptions;
 use lofty::file::FileType;
 use lofty::picture::{Picture, PictureType};
 use lofty::prelude::*;
+use lofty::probe::Probe;
 use lofty::tag::Tag;
 use lofty::tag::items::Timestamp;
 use sha2::{Digest as _, Sha256};
@@ -29,6 +31,10 @@ const AUDIO_TYPES: [(&str, &str); 15] = [
     ("wv", "audio/x-wavpack"),
 ];
 
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "independent facts read from a file's tags"
+)]
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct TrackTags {
     pub title: String,
@@ -58,6 +64,7 @@ pub struct TrackTags {
     pub bit_depth: Option<u8>,
     pub channels: Option<u8>,
     pub has_cover: bool,
+    pub has_lyrics: bool,
     pub credits: Vec<TagCredit>,
 }
 
@@ -143,7 +150,28 @@ pub fn read(path: &Path, rules: &TagRules) -> Result<TrackTags, lofty::error::Fi
     tags.bit_depth = properties.bit_depth();
     tags.channels = properties.channels();
     tags.has_cover = file.tags().iter().any(|tag| !tag.pictures().is_empty());
+    tags.has_lyrics = lyrics_of(file.tags())
+        .and_then(crate::lyrics::parse)
+        .is_some();
     Ok(tags)
+}
+
+pub fn embedded_lyrics(path: &Path) -> Result<Option<String>, lofty::error::FileParseError> {
+    let options = ParseOptions::new()
+        .read_cover_art(false)
+        .read_properties(false);
+    let file = Probe::open(path)?.options(options).read()?;
+    Ok(lyrics_of(file.tags()).map(ToOwned::to_owned))
+}
+
+fn lyrics_of(tags: &[Tag]) -> Option<&str> {
+    tags.iter()
+        .flat_map(|tag| {
+            [ItemKey::Lyrics, ItemKey::UnsyncLyrics]
+                .into_iter()
+                .flat_map(move |key| tag.get_strings(key))
+        })
+        .find(|text| !text.trim().is_empty())
 }
 
 pub fn embedded_cover(path: &Path) -> Result<Option<Vec<u8>>, lofty::error::FileParseError> {
@@ -643,6 +671,35 @@ mod tests {
         assert_eq!(base.pid(), shouting.pid());
         assert_ne!(base.pid(), other.pid());
         assert_ne!(base.pid(), longer.pid(), "same name, different recording");
+    }
+
+    #[test]
+    fn embedded_lyrics_are_found_in_vorbis_comments_and_id3() {
+        let dir = crate::testing::TempDir::new();
+        let root = Path::new(dir.path());
+        for (file, key) in [
+            ("a.flac", ItemKey::Lyrics),
+            ("b.mp3", ItemKey::UnsyncLyrics),
+        ] {
+            let source = format!("silence.{}", &file[2..]);
+            crate::testing::put(root, file, &source, &[(key, "[00:01.00]Hi")]);
+            let path = root.join(file);
+            assert!(
+                read(&path, &TagRules::default()).unwrap().has_lyrics,
+                "{file}"
+            );
+            assert_eq!(
+                embedded_lyrics(&path).unwrap().as_deref(),
+                Some("[00:01.00]Hi")
+            );
+        }
+        let bare = root.join("bare.flac");
+        crate::testing::put(root, "bare.flac", "silence.flac", &[]);
+        assert_eq!(embedded_lyrics(&bare).unwrap(), None);
+        let headers = [(ItemKey::Lyrics, "[ar:X]\n[ti:Y]")];
+        crate::testing::put(root, "headers.flac", "silence.flac", &headers);
+        let tags = read(&root.join("headers.flac"), &TagRules::default()).unwrap();
+        assert!(!tags.has_lyrics, "LRC headers alone are not lyrics");
     }
 
     #[test]

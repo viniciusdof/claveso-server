@@ -196,6 +196,68 @@ pub struct Track {
     pub musicbrainz_track_id: Option<String>,
     /// Loudness normalization; `null` until analysed, or for a silent track.
     pub replay_gain: Option<ReplayGain>,
+    /// Whether the last scan found lyrics for `GET /api/v1/tracks/{id}/lyrics`.
+    pub has_lyrics: bool,
+}
+
+/// A track's lyrics.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct Lyrics {
+    /// Where the lyrics were found.
+    pub source: LyricsSource,
+    /// The lines, timed or not.
+    #[serde(flatten)]
+    pub text: LyricsText,
+}
+
+/// Where lyrics were found.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum LyricsSource {
+    /// In the audio file's tags.
+    Embedded,
+    /// In an `.lrc` file named after the audio file.
+    Sidecar,
+}
+
+impl LyricsSource {
+    /// The `snake_case` name used on the wire.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Embedded => "embedded",
+            Self::Sidecar => "sidecar",
+        }
+    }
+}
+
+/// Lyrics lines, with start times when synced.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum LyricsText {
+    /// Timed lines, in time order.
+    Synced {
+        /// The lines.
+        lines: Vec<SyncedLine>,
+    },
+    /// Untimed lines; empty ones separate verses.
+    Plain {
+        /// The lines.
+        lines: Vec<String>,
+    },
+}
+
+/// A lyrics line with its start time.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct SyncedLine {
+    /// Start time, in milliseconds from the start of the track.
+    pub start_ms: u64,
+    /// The words; empty during instrumental parts.
+    pub text: String,
 }
 
 /// `ReplayGain` 2.0 values, relative to -18 LUFS.

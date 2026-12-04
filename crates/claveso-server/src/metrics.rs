@@ -60,6 +60,7 @@ pub struct Metrics {
     scan_files: opentelemetry::metrics::Counter<u64>,
     analysis_duration: opentelemetry::metrics::Histogram<f64>,
     artwork: opentelemetry::metrics::Counter<u64>,
+    lyrics: opentelemetry::metrics::Counter<u64>,
     streams: opentelemetry::metrics::Counter<u64>,
     transcodes: opentelemetry::metrics::Counter<u64>,
     connect_sockets: opentelemetry::metrics::UpDownCounter<i64>,
@@ -119,6 +120,10 @@ impl Metrics {
             artwork: meter
                 .u64_counter("claveso.artwork.requests")
                 .with_description("Cover requests served, by how they were served")
+                .build(),
+            lyrics: meter
+                .u64_counter("claveso.lyrics.requests")
+                .with_description("Lyrics requests, by source and kind of lyrics found")
                 .build(),
             streams: meter
                 .u64_counter("claveso.streaming.requests")
@@ -226,6 +231,29 @@ impl Metrics {
                 "claveso.artwork.result",
                 outcome,
             )],
+        );
+    }
+
+    pub fn lyrics(&self, found: Option<&claveso_protocol::Lyrics>) {
+        use claveso_protocol::LyricsText;
+        use opentelemetry::KeyValue;
+
+        let (source, kind) = match found {
+            None => ("none", "none"),
+            Some(lyrics) => (
+                lyrics.source.as_str(),
+                match lyrics.text {
+                    LyricsText::Synced { .. } => "synced",
+                    LyricsText::Plain { .. } => "plain",
+                },
+            ),
+        };
+        self.lyrics.add(
+            1,
+            &[
+                KeyValue::new("claveso.lyrics.source", source),
+                KeyValue::new("claveso.lyrics.kind", kind),
+            ],
         );
     }
 

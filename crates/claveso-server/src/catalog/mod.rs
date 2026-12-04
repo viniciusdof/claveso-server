@@ -12,7 +12,7 @@ pub use claveso_protocol::{ScanReport, ScanStatus};
 pub use overview::{AlbumCard, CollectionTotals, ProblemCounts, TrackCard};
 pub use scan::ScanError;
 pub use scanner::{ScanTrigger, Scanner};
-pub use tags::{audio_content_type, is_audio};
+pub use tags::{audio_content_type, embedded_lyrics, is_audio};
 
 use crate::db::Database;
 use sqlx_otel::QueryAnnotateExt as _;

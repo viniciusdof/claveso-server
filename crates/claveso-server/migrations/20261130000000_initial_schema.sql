@@ -132,6 +132,9 @@ CREATE TABLE tracks (
     musicbrainz_recording_id TEXT,
     musicbrainz_track_id     TEXT,
     has_cover                INTEGER NOT NULL DEFAULT 0 CHECK (has_cover IN (0, 1)),
+    has_embedded_lyrics      INTEGER NOT NULL DEFAULT 0 CHECK (has_embedded_lyrics IN (0, 1)),
+    -- A sidecar `.lrc` file, else the audio file itself when its tags hold lyrics.
+    lyrics_path              TEXT,
     pid                      TEXT    NOT NULL,
     -- Kept on removal, so offline mounts and moves keep history.
     missing_at               INTEGER,

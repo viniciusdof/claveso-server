@@ -14,7 +14,7 @@ use claveso_protocol::limits::{
 };
 use claveso_protocol::{
     Album, AlbumDetail, ApiErrorResponse, ApiResponse, Artist, ArtistDetail, ArtistListQuery,
-    CoverQuery, Id, ListQuery, Page, SearchQuery, SearchResults, Track, Waveform,
+    CoverQuery, Id, ListQuery, Lyrics, Page, SearchQuery, SearchResults, Track, Waveform,
 };
 
 const COVER_CACHE_CONTROL: &str = "private, no-cache";
@@ -315,6 +315,34 @@ pub async fn get_track_waveform(
 
 #[utoipa::path(
     get,
+    path = "/api/v1/tracks/{id}/lyrics",
+    operation_id = "getTrackLyrics",
+    summary = "Get a track's lyrics",
+    description = "From an `.lrc` file named after the audio file, else from its tags. LRC timings make them `synced`; anything else is `plain`.",
+    tag = "catalog",
+    security(("bearer_auth" = [])),
+    params(("id" = Id, Path, description = "Track id")),
+    responses(
+        (status = 200, description = "The lyrics", body = ApiResponse<Lyrics>),
+        (status = 400, description = "Malformed id", body = ApiErrorResponse),
+        (status = 401, description = "Missing, invalid or revoked token", body = ApiErrorResponse),
+        (status = 404, description = "No such track in the user's libraries, or no lyrics", body = ApiErrorResponse)
+    )
+)]
+pub async fn get_track_lyrics(
+    State(state): State<AppState>,
+    user: AuthUser,
+    id: Result<Path<Id>, PathRejection>,
+) -> Result<Json<ApiResponse<Lyrics>>, HttpError> {
+    match state.lyrics().lyrics(user.user_id, id?.0.get()).await {
+        Ok(Some(lyrics)) => Ok(Json(ApiResponse::new(lyrics))),
+        Ok(None) => Err(HttpError::not_found("Lyrics not found")),
+        Err(err) => Err(HttpError::internal(&err)),
+    }
+}
+
+#[utoipa::path(
+    get,
     path = "/api/v1/search",
     operation_id = "search",
     summary = "Search artists, albums and tracks",
@@ -459,6 +487,114 @@ mod tests {
             body["data"]["replay_gain"]["album_gain_db"],
             Value::Null,
             "no album"
+        );
+    }
+
+    fn lyrics_library(music: &std::path::Path) {
+        let lyrics = "Verse one\n\nVerse two";
+        let plain = [(ItemKey::TrackTitle, "Plain"), (ItemKey::Lyrics, lyrics)];
+        put(music, "plain.flac", "silence.flac", &plain);
+        put(
+            music,
+            "synced.flac",
+            "silence.flac",
+            &[(ItemKey::TrackTitle, "Synced")],
+        );
+        let lrc = "[ar:Me]\n[00:02.50]Two\n[00:01.00]One\n";
+        std::fs::write(music.join("synced.lrc"), lrc).unwrap();
+        put(
+            music,
+            "none.flac",
+            "silence.flac",
+            &[(ItemKey::TrackTitle, "None")],
+        );
+    }
+
+    #[tokio::test]
+    async fn lyrics_are_served_synced_or_plain_to_permitted_users() {
+        let state = AppState::new(
+            Config::default(),
+            Settings::default(),
+            Database::open_in_memory().await.unwrap(),
+        );
+        let alice = state
+            .auth()
+            .create_user("alice", "password", false)
+            .await
+            .unwrap();
+        state
+            .auth()
+            .create_user("bob", "password", false)
+            .await
+            .unwrap();
+        let dir = TempDir::new();
+        let root = dir.child("music");
+        let music = std::path::Path::new(&root);
+        lyrics_library(music);
+        let id = state.libraries().create("Music", &root).await.unwrap();
+        state.libraries().set_access(id, &[alice]).await.unwrap();
+        scan(state.db(), &state.libraries().get(id).await.unwrap()).await;
+        let ids: std::collections::HashMap<String, i64> =
+            sqlx::query_as("SELECT title, id FROM tracks")
+                .fetch_all(state.db().pool())
+                .await
+                .unwrap()
+                .into_iter()
+                .collect();
+        let (alice_token, _) = state
+            .auth()
+            .login("alice", "password", "phone")
+            .await
+            .unwrap();
+        let (bob_token, _) = state
+            .auth()
+            .login("bob", "password", "phone")
+            .await
+            .unwrap();
+        let app = build_router(state).unwrap();
+        let uri = |title: &str| format!("/api/v1/tracks/{}/lyrics", ids[title]);
+        let me = Some(alice_token.as_str());
+
+        let (status, body) = get(&app, &uri("Synced"), me).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(
+            body["data"],
+            serde_json::json!({
+                "source": "sidecar",
+                "kind": "synced",
+                "lines": [{"start_ms": 1000, "text": "One"}, {"start_ms": 2500, "text": "Two"}],
+            })
+        );
+        let (_, body) = get(&app, &uri("Plain"), me).await;
+        assert_eq!(
+            body["data"],
+            serde_json::json!({
+                "source": "embedded",
+                "kind": "plain",
+                "lines": ["Verse one", "", "Verse two"],
+            })
+        );
+        let track = format!("/api/v1/tracks/{}", ids["Plain"]);
+        assert_eq!(get(&app, &track, me).await.1["data"]["has_lyrics"], true);
+        let track = format!("/api/v1/tracks/{}", ids["None"]);
+        assert_eq!(get(&app, &track, me).await.1["data"]["has_lyrics"], false);
+
+        assert_eq!(get(&app, &uri("None"), me).await.0, StatusCode::NOT_FOUND);
+        assert_eq!(
+            get(&app, &uri("Synced"), Some(&bob_token)).await.0,
+            StatusCode::NOT_FOUND,
+            "no access to the library"
+        );
+        std::fs::remove_file(music.join("synced.lrc")).unwrap();
+        assert_eq!(
+            get(&app, &uri("Synced"), me).await.0,
+            StatusCode::NOT_FOUND,
+            "a sidecar deleted since the scan"
+        );
+        let (_, spec) = get(&app, "/api/openapi.json", None).await;
+        assert_eq!(
+            spec["paths"]["/api/v1/tracks/{id}/lyrics"]["get"]["operationId"],
+            "getTrackLyrics"
         );
     }
 

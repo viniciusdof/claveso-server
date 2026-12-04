@@ -15,6 +15,7 @@ use super::search;
 use super::tags::{self, TrackTags};
 use crate::db::{Database, Tx, now_ms};
 use crate::library::Library;
+use crate::lyrics;
 use crate::settings::TagRules;
 
 /// Files read in parallel and written in one transaction.
@@ -50,6 +51,7 @@ struct Walk {
     files: Vec<FoundFile>,
     unreadable: Vec<PathBuf>,
     covers: HashMap<PathBuf, (usize, String)>,
+    sidecars_by_stem: HashMap<String, String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -256,6 +258,7 @@ async fn reconcile(
     sync_album_presence(&mut tx, library_id, now).await?;
     sync_library_artists(&mut tx, library_id).await?;
     sync_album_covers(&mut tx, library_id, walked).await?;
+    sync_track_lyrics(&mut tx, library_id, walked).await?;
     sync_unreadable_files(&mut tx, library_id, failures).await?;
     tx.commit().await?;
     Ok(())
@@ -344,6 +347,10 @@ fn walk(root: &Path, cancel: &CancellationToken) -> Result<Walk, ScanError> {
             if rank < best.0 {
                 *best = (rank, relative.to_owned());
             }
+        } else if lyrics::is_sidecar(path) {
+            walked
+                .sidecars_by_stem
+                .insert(without_extension(relative), relative.to_owned());
         } else if tags::is_audio(path)
             && let Ok(meta) = entry.metadata()
         {
@@ -527,13 +534,16 @@ async fn save_track_row(
 ) -> Result<i64, ScanError> {
     let now = now_ms();
     let pid = tags.pid();
+    // Sidecars are added once the scan reconciles; a stale path must not outlive a move.
+    let lyrics_path = tags.has_lyrics.then_some(file.relative_path.as_str());
     if let Some(id) = existing_id {
         sqlx::query!(
             "UPDATE tracks SET relative_path = ?, album_id = ?, title = ?, artist_tag = ?, track_number = ?, disc_number = ?, duration_ms = ?, format = ?,
                         bitrate_kbps = ?, sample_rate_hz = ?, bit_depth = ?, channels = ?,
                         file_size_bytes = ?, file_modified_at = ?, isrc = ?,
-                        musicbrainz_recording_id = ?, musicbrainz_track_id = ?, has_cover = ?, pid = ?,
-                        missing_at = NULL, updated_at = ?
+                        musicbrainz_recording_id = ?, musicbrainz_track_id = ?, has_cover = ?,
+                        has_embedded_lyrics = ?, lyrics_path = ?, pid = ?, missing_at = NULL,
+                        updated_at = ?
                  WHERE id = ?",
             file.relative_path,
             album_id,
@@ -553,6 +563,8 @@ async fn save_track_row(
             tags.mb_recording_id,
             tags.mb_track_id,
             tags.has_cover,
+            tags.has_lyrics,
+            lyrics_path,
             pid,
             now,
             id,
@@ -566,9 +578,9 @@ async fn save_track_row(
     sqlx::query!(
         "INSERT INTO tracks (id, library_id, album_id, relative_path, title, artist_tag, track_number, disc_number, duration_ms, format, bitrate_kbps,
                         sample_rate_hz, bit_depth, channels, file_size_bytes, file_modified_at,
-                        isrc, musicbrainz_recording_id, musicbrainz_track_id, has_cover, pid,
-                        created_at, updated_at)
-                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                        isrc, musicbrainz_recording_id, musicbrainz_track_id, has_cover,
+                        has_embedded_lyrics, lyrics_path, pid, created_at, updated_at)
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         id,
         library_id,
         album_id,
@@ -589,6 +601,8 @@ async fn save_track_row(
         tags.mb_recording_id,
         tags.mb_track_id,
         tags.has_cover,
+        tags.has_lyrics,
+        lyrics_path,
         pid,
         now,
         now,
@@ -1041,6 +1055,56 @@ async fn sync_album_covers(tx: &mut Tx, library_id: i64, walked: &Walk) -> Resul
     Ok(())
 }
 
+async fn sync_track_lyrics(tx: &mut Tx, library_id: i64, walked: &Walk) -> Result<(), sqlx::Error> {
+    let rows = sqlx::query!(
+        r#"SELECT id AS "id!", relative_path, lyrics_path,
+                  has_embedded_lyrics AS "embedded: bool"
+           FROM tracks WHERE library_id = ? AND missing_at IS NULL"#,
+        library_id,
+    )
+    .with_operation("SELECT", "tracks")
+    .fetch_all(&mut *tx)
+    .await?;
+    for row in rows {
+        let path = Path::new(&row.relative_path);
+        if walked.unreadable.iter().any(|dir| path.starts_with(dir)) {
+            continue;
+        }
+        let lyrics = pick_lyrics(&row.relative_path, row.embedded, &walked.sidecars_by_stem);
+        if lyrics.as_deref() == row.lyrics_path.as_deref() {
+            continue;
+        }
+        sqlx::query!(
+            "UPDATE tracks SET lyrics_path = ? WHERE id = ?",
+            lyrics,
+            row.id
+        )
+        .with_operation("UPDATE", "tracks")
+        .execute(&mut *tx)
+        .await?;
+    }
+    Ok(())
+}
+
+fn pick_lyrics(
+    relative_path: &str,
+    embedded: bool,
+    sidecars: &HashMap<String, String>,
+) -> Option<String> {
+    sidecars
+        .get(&without_extension(relative_path))
+        .cloned()
+        .or_else(|| embedded.then(|| relative_path.to_owned()))
+}
+
+fn without_extension(relative_path: &str) -> String {
+    let path = Path::new(relative_path);
+    match path.extension().and_then(|ext| ext.to_str()) {
+        Some(ext) => relative_path[..relative_path.len() - ext.len() - 1].to_owned(),
+        None => relative_path.to_owned(),
+    }
+}
+
 async fn sync_unreadable_files(
     tx: &mut Tx,
     library_id: i64,
@@ -1346,6 +1410,125 @@ mod tests {
         put(&root, "a/01.flac", "silence.flac", ONE);
         scan(&db, &library).await;
         assert_eq!(cover().await, None);
+    }
+
+    #[tokio::test]
+    async fn lyrics_prefer_a_sidecar_over_tags_and_follow_file_changes() {
+        let dir = TempDir::new();
+        let root = PathBuf::from(dir.child("music"));
+        put(&root, "a/01.flac", "silence.flac", ONE);
+        put(
+            &root,
+            "a/02.flac",
+            "silence.flac",
+            &[(ItemKey::TrackTitle, "Two"), (ItemKey::Lyrics, "La la")],
+        );
+        put(&root, "a/03.flac", "silence.flac", &[]);
+        std::fs::write(root.join("a/01.lrc"), "[00:01.00]Hi").unwrap();
+        let (db, library) = library(&root).await;
+        let lyrics = || async {
+            sqlx::query_as::<_, (String, Option<String>)>(
+                "SELECT relative_path, lyrics_path FROM tracks ORDER BY relative_path",
+            )
+            .fetch_all(db.pool())
+            .await
+            .unwrap()
+        };
+        let row = |track: &str, lyrics: Option<&str>| (track.to_owned(), lyrics.map(str::to_owned));
+
+        scan(&db, &library).await;
+        assert_eq!(
+            lyrics().await,
+            [
+                row("a/01.flac", Some("a/01.lrc")),
+                row("a/02.flac", Some("a/02.flac")),
+                row("a/03.flac", None),
+            ]
+        );
+
+        std::fs::remove_file(root.join("a/01.lrc")).unwrap();
+        std::fs::write(root.join("a/02.LRC"), "[00:01.00]La").unwrap();
+        retag(&root.join("a/03.flac"), &[(ItemKey::UnsyncLyrics, "Oh")]);
+        scan(&db, &library).await;
+        assert_eq!(
+            lyrics().await,
+            [
+                row("a/01.flac", None),
+                row("a/02.flac", Some("a/02.LRC")),
+                row("a/03.flac", Some("a/03.flac")),
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn rewritten_rows_point_at_their_own_lyrics_before_the_scan_reconciles() {
+        let dir = TempDir::new();
+        let root = PathBuf::from(dir.child("music"));
+        put(
+            &root,
+            "a/1.flac",
+            "silence.flac",
+            &[(ItemKey::Lyrics, "La")],
+        );
+        let (db, library) = library(&root).await;
+        scan(&db, &library).await;
+        let id = track_id(&db, "a/1.flac").await;
+        let library_id = library.id;
+
+        std::fs::create_dir_all(root.join("b")).unwrap();
+        std::fs::rename(root.join("a/1.flac"), root.join("b/1.flac")).unwrap();
+        put(
+            &root,
+            "a/1.flac",
+            "silence.flac",
+            &[(ItemKey::TrackTitle, "Other")],
+        );
+        let save = |relative: &'static str, existing: Option<i64>| {
+            let (db, root) = (db.clone(), root.clone());
+            async move {
+                let path = root.join(relative);
+                let meta = std::fs::metadata(&path).unwrap();
+                let file = found_file(relative, &path, &meta);
+                let tags = tags::read(&path, &TagRules::default()).unwrap();
+                let mut tx = db.begin_write().await.unwrap();
+                let id = save_track_row(&mut tx, &db, library_id, None, &file, &tags, existing)
+                    .await
+                    .unwrap();
+                tx.commit().await.unwrap();
+                sqlx::query_scalar::<_, Option<String>>(
+                    "SELECT lyrics_path FROM tracks WHERE id = ?",
+                )
+                .bind(id)
+                .fetch_one(db.pool())
+                .await
+                .unwrap()
+            }
+        };
+        assert_eq!(
+            save("b/1.flac", Some(id)).await.as_deref(),
+            Some("b/1.flac")
+        );
+        assert_eq!(
+            save("a/1.flac", None).await,
+            None,
+            "the new file has no lyrics"
+        );
+    }
+
+    #[test]
+    fn sidecars_match_the_whole_path_but_the_extension() {
+        let sidecars =
+            HashMap::from([(without_extension("a/b.c/1.LRC"), "a/b.c/1.LRC".to_owned())]);
+        assert_eq!(
+            pick_lyrics("a/b.c/1.flac", true, &sidecars).as_deref(),
+            Some("a/b.c/1.LRC")
+        );
+        assert_eq!(
+            pick_lyrics("a/1.flac", true, &sidecars).as_deref(),
+            Some("a/1.flac")
+        );
+        assert_eq!(pick_lyrics("a/b.c/10.flac", false, &sidecars), None);
+        assert_eq!(without_extension("a.b/noext"), "a.b/noext");
     }
 
     #[cfg(unix)]

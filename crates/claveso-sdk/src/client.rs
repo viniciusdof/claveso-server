@@ -6,7 +6,7 @@ use bytes::Bytes;
 use claveso_protocol::{
     API_VERSION, Album, AlbumDetail, ApiResponse, Artist, ArtistDetail, ArtistListQuery,
     ChangePasswordRequest, CoverQuery, CreatePlaylistRequest, CurrentUser, Device, HistoryEntry,
-    HistoryReceipt, Id, Library, ListQuery, LoginRequest, LoginResponse, Page, PageQuery,
+    HistoryReceipt, Id, Library, ListQuery, LoginRequest, LoginResponse, Lyrics, Page, PageQuery,
     PlaybackEvent, Playlist, PlaylistDetail, RecordHistoryRequest, ScanStatus, SearchQuery,
     SearchResults, ServerInfo, SmartRules, Track, UpdateProfileRequest, Waveform,
 };
@@ -437,6 +437,16 @@ impl Client {
     /// [`SdkError::NotFound`] until the server has analysed the track.
     pub async fn waveform(&self, id: Id) -> Result<Waveform, SdkError> {
         self.data(self.request(Method::GET, &format!("/tracks/{id}/waveform")))
+            .await
+    }
+
+    /// A track's lyrics, synced or plain.
+    ///
+    /// # Errors
+    ///
+    /// [`SdkError::NotFound`] when the track has no lyrics.
+    pub async fn lyrics(&self, id: Id) -> Result<Lyrics, SdkError> {
+        self.data(self.request(Method::GET, &format!("/tracks/{id}/lyrics")))
             .await
     }
 

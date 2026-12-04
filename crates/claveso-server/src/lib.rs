@@ -14,6 +14,7 @@ pub mod error;
 pub mod history;
 pub mod http;
 pub mod library;
+pub mod lyrics;
 pub mod maintenance;
 pub mod metrics;
 pub mod playlists;
