@@ -25,7 +25,7 @@ ffmpeg_path = "ffmpeg"
 [connectors]
 # CLAVESO_CONNECTORS_OUTBOUND: the operator's hard off for every connector request.
 # Even with a connector enabled, nothing leaves the server while this is false.
-outbound = false
+outbound = true
 # CLAVESO_SECRET_KEY: base64 of 32 random bytes, e.g. from `openssl rand -base64 32`.
 # When unset, <storage.data_dir>/secret.key is generated on first boot with mode 0600.
 

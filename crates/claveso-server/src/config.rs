@@ -154,11 +154,17 @@ impl Default for StreamingConfig {
     }
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct ConnectorsConfig {
     /// The operator's hard off for every connector request.
     pub outbound: bool,
+}
+
+impl Default for ConnectorsConfig {
+    fn default() -> Self {
+        Self { outbound: true }
+    }
 }
 
 impl Config {
@@ -443,6 +449,7 @@ mod tests {
         assert_eq!(config.server.cors_allowed_origins, Vec::<String>::new());
         assert_eq!(config.logging.format, LogFormat::Pretty);
         assert!(config.openapi.enabled);
+        assert!(config.connectors.outbound);
         assert_eq!(config.storage.database_path(), in_cwd("data/claveso.db"));
     }
 
@@ -503,7 +510,7 @@ data_dir = "/srv/claveso"
                 ("CLAVESO_SERVER_PUBLIC_URL", "https://music.example.com"),
                 ("CLAVESO_STORAGE_DATA_DIR", "/srv/claveso"),
                 ("CLAVESO_STREAMING_FFMPEG_PATH", "/opt/ffmpeg"),
-                ("CLAVESO_CONNECTORS_OUTBOUND", "true"),
+                ("CLAVESO_CONNECTORS_OUTBOUND", "false"),
                 ("CLAVESO_LOGGING_FILTER", "debug"),
                 ("CLAVESO_LOGGING_FORMAT", "json"),
                 ("CLAVESO_OPENAPI_ENABLED", "false"),
