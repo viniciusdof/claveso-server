@@ -6,31 +6,31 @@ use crate::auth::AuthError;
 use crate::catalog::ScanReport;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum LoginChannel {
+pub enum SignInChannel {
     Api,
     Admin,
     Setup,
     PasswordChange,
 }
 
-impl LoginChannel {
+impl SignInChannel {
     pub const ALL: [Self; 4] = [Self::Api, Self::Admin, Self::Setup, Self::PasswordChange];
 }
 
 #[derive(Debug, Clone, Copy)]
-pub enum LoginOutcome {
+pub enum SignInOutcome {
     Success,
-    InvalidCredentials,
+    WrongCredentials,
     RateLimited,
     Failed,
 }
 
-impl LoginOutcome {
+impl SignInOutcome {
     #[must_use]
     pub fn of<T>(result: &Result<T, AuthError>) -> Self {
         match result {
             Ok(_) => Self::Success,
-            Err(AuthError::InvalidCredentials) => Self::InvalidCredentials,
+            Err(AuthError::WrongCredentials) => Self::WrongCredentials,
             Err(_) => Self::Failed,
         }
     }
@@ -55,7 +55,7 @@ pub enum ScanOutcome {
 #[derive(Clone)]
 pub struct Metrics {
     http_duration: opentelemetry::metrics::Histogram<f64>,
-    logins: opentelemetry::metrics::Counter<u64>,
+    sign_ins: opentelemetry::metrics::Counter<u64>,
     scan_duration: opentelemetry::metrics::Histogram<f64>,
     scan_files: opentelemetry::metrics::Counter<u64>,
     analysis_duration: opentelemetry::metrics::Histogram<f64>,
@@ -65,6 +65,8 @@ pub struct Metrics {
     transcodes: opentelemetry::metrics::Counter<u64>,
     connect_sockets: opentelemetry::metrics::UpDownCounter<i64>,
     connect_commands: opentelemetry::metrics::Counter<u64>,
+    connect_shared: opentelemetry::metrics::Counter<u64>,
+    connect_jam: opentelemetry::metrics::Counter<u64>,
     history: opentelemetry::metrics::Counter<u64>,
     playlist_edits: opentelemetry::metrics::Counter<u64>,
     settings_updates: opentelemetry::metrics::Counter<u64>,
@@ -97,9 +99,9 @@ impl Metrics {
                     0.005, 0.01, 0.025, 0.05, 0.075, 0.1, 0.25, 0.5, 0.75, 1.0, 2.5, 5.0, 7.5, 10.0,
                 ])
                 .build(),
-            logins: meter
-                .u64_counter("claveso.auth.logins")
-                .with_description("Login attempts by channel and outcome")
+            sign_ins: meter
+                .u64_counter("claveso.auth.sign_ins")
+                .with_description("Sign-in attempts by channel and outcome")
                 .build(),
             scan_duration: meter
                 .f64_histogram("claveso.scan.duration")
@@ -141,9 +143,17 @@ impl Metrics {
                 .u64_counter("claveso.connect.commands")
                 .with_description("Connect commands, by command and result")
                 .build(),
+            connect_shared: meter
+                .u64_counter("claveso.connect.shared_devices")
+                .with_description("Shared devices claimed by or released from a session")
+                .build(),
+            connect_jam: meter
+                .u64_counter("claveso.connect.jam")
+                .with_description("Jam invitations and membership changes, by action and result")
+                .build(),
             history: meter
-                .u64_counter("claveso.history.playbacks")
-                .with_description("Reported playbacks, by whether they were stored")
+                .u64_counter("claveso.history.entries")
+                .with_description("Reported listening history entries, by whether they were stored")
                 .build(),
             playlist_edits: meter
                 .u64_counter("claveso.playlists.edits")
@@ -295,6 +305,25 @@ impl Metrics {
         );
     }
 
+    pub fn connect_shared(&self, event: &'static str) {
+        self.connect_shared.add(
+            1,
+            &[opentelemetry::KeyValue::new("claveso.connect.event", event)],
+        );
+    }
+
+    pub fn connect_jam(&self, action: &'static str, result: &'static str) {
+        use opentelemetry::KeyValue;
+
+        self.connect_jam.add(
+            1,
+            &[
+                KeyValue::new("claveso.connect.jam.action", action),
+                KeyValue::new("claveso.connect.jam.result", result),
+            ],
+        );
+    }
+
     pub fn connect_socket(&self, delta: i64) {
         self.connect_sockets.add(delta, &[]);
     }
@@ -361,22 +390,22 @@ impl Metrics {
         );
     }
 
-    pub fn login(&self, channel: LoginChannel, outcome: LoginOutcome) {
+    pub fn sign_in(&self, channel: SignInChannel, outcome: SignInOutcome) {
         use opentelemetry::KeyValue;
 
         let channel = match channel {
-            LoginChannel::Api => "api",
-            LoginChannel::Admin => "admin",
-            LoginChannel::Setup => "setup",
-            LoginChannel::PasswordChange => "password_change",
+            SignInChannel::Api => "api",
+            SignInChannel::Admin => "admin",
+            SignInChannel::Setup => "setup",
+            SignInChannel::PasswordChange => "password_change",
         };
         let outcome = match outcome {
-            LoginOutcome::Success => "success",
-            LoginOutcome::InvalidCredentials => "invalid_credentials",
-            LoginOutcome::RateLimited => "rate_limited",
-            LoginOutcome::Failed => "error",
+            SignInOutcome::Success => "success",
+            SignInOutcome::WrongCredentials => "wrong_credentials",
+            SignInOutcome::RateLimited => "rate_limited",
+            SignInOutcome::Failed => "error",
         };
-        self.logins.add(
+        self.sign_ins.add(
             1,
             &[
                 KeyValue::new("claveso.auth.channel", channel),

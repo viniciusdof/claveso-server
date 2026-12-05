@@ -154,17 +154,17 @@ mod tests {
         let dir = TempDir::new();
         let libraries = state.libraries();
         let music_id = libraries
-            .create("Music", &dir.child("music"))
+            .create("Music", &dir.child("music"), None)
             .await
             .unwrap();
         libraries
-            .create("Books", &dir.child("books"))
+            .create("Books", &dir.child("books"), None)
             .await
             .unwrap();
         libraries.set_access(music_id, &[alice]).await.unwrap();
         let (token, _) = state
             .auth()
-            .login("alice", "password", "phone")
+            .sign_in("alice", "password", "phone")
             .await
             .unwrap();
 
@@ -203,11 +203,11 @@ mod tests {
         let dir = TempDir::new();
         let id = state
             .libraries()
-            .create("Music", &dir.child("music"))
+            .create("Music", &dir.child("music"), None)
             .await
             .unwrap();
-        let (root, _) = auth.login("root", "password", "phone").await.unwrap();
-        let (bob, _) = auth.login("bob", "password", "phone").await.unwrap();
+        let (root, _) = auth.sign_in("root", "password", "phone").await.unwrap();
+        let (bob, _) = auth.sign_in("bob", "password", "phone").await.unwrap();
         let app = build_router(state).unwrap();
         let send = |method: &str, uri: String, token: &str| {
             let request = Request::builder()

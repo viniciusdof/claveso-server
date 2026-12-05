@@ -3,7 +3,7 @@ pub mod password;
 pub mod token;
 mod users;
 
-pub use admin::{AdminSessionLimits, AdminSessionSummary, AdminUser};
+pub use admin::{AdminSignInLimits, AdminSignInSummary, AdminUser};
 pub use users::{NewDevice, UserSummary};
 
 use std::num::NonZeroUsize;
@@ -24,8 +24,8 @@ const LAST_SEEN_RESOLUTION_MS: i64 = 5 * 60 * 1000;
 
 #[derive(Debug, Error)]
 pub enum AuthError {
-    #[error("invalid username or password")]
-    InvalidCredentials,
+    #[error("wrong username or password")]
+    WrongCredentials,
 
     #[error("missing, malformed or revoked token")]
     InvalidToken,
@@ -82,6 +82,7 @@ pub struct AuthUser {
 pub struct DeviceSummary {
     pub id: i64,
     pub name: String,
+    pub shared: bool,
     pub created_at: i64,
     pub last_seen_at: Option<i64>,
 }
@@ -129,8 +130,8 @@ impl AuthService {
     }
 
     #[must_use]
-    pub fn admin_session_limits(&self) -> AdminSessionLimits {
-        self.settings.current().auth.admin_session_limits()
+    pub fn admin_sign_in_limits(&self) -> AdminSignInLimits {
+        self.settings.current().auth.admin_sign_in_limits()
     }
 
     #[tracing::instrument(skip(self, password), err(level = "info"))]
@@ -217,12 +218,12 @@ impl AuthService {
                 is_admin: user.is_admin,
                 password_hash: user.password_hash,
             }),
-            _ => Err(AuthError::InvalidCredentials),
+            _ => Err(AuthError::WrongCredentials),
         }
     }
 
     #[tracing::instrument(skip(self, password), err(level = "info"))]
-    pub async fn login(
+    pub async fn sign_in(
         &self,
         username: &str,
         password: &str,
@@ -250,7 +251,7 @@ impl AuthService {
         .await?
         .rows_affected();
         if inserted == 0 {
-            return Err(AuthError::InvalidCredentials);
+            return Err(AuthError::WrongCredentials);
         }
 
         tracing::info!(user_id = %user.id, %device_id, "device token issued");
@@ -358,7 +359,7 @@ impl AuthService {
     pub async fn devices(&self, user_id: i64) -> Result<Vec<DeviceSummary>, AuthError> {
         Ok(sqlx::query_as!(
             DeviceSummary,
-            r#"SELECT id AS "id!", name, created_at, last_seen_at FROM devices
+            r#"SELECT id AS "id!", name, shared AS "shared: bool", created_at, last_seen_at FROM devices
                WHERE user_id = ? AND revoked_at IS NULL
                ORDER BY COALESCE(last_seen_at, created_at) DESC"#,
             user_id,
@@ -382,6 +383,39 @@ impl AuthService {
         .execute(self.db.pool())
         .await?;
         Ok(result.rows_affected() == 1)
+    }
+
+    /// Returns whether the device exists, belongs to the user and is not revoked.
+    #[tracing::instrument(skip(self), err(level = "info"))]
+    pub async fn set_shared(
+        &self,
+        user_id: i64,
+        device_id: i64,
+        shared: bool,
+    ) -> Result<bool, AuthError> {
+        let result = sqlx::query!(
+            "UPDATE devices SET shared = ? WHERE id = ? AND user_id = ? AND revoked_at IS NULL",
+            shared,
+            device_id,
+            user_id,
+        )
+        .with_operation("UPDATE", "devices")
+        .execute(self.db.pool())
+        .await?;
+        Ok(result.rows_affected() == 1)
+    }
+
+    /// The id and stored spelling of a username, compared without case.
+    #[tracing::instrument(skip(self), err(level = "info"))]
+    pub async fn find_user(&self, username: &str) -> Result<Option<(i64, String)>, AuthError> {
+        Ok(sqlx::query!(
+            r#"SELECT id AS "id!", username FROM users WHERE username = ?"#,
+            username.trim(),
+        )
+        .with_operation("SELECT", "users")
+        .fetch_optional(self.db.pool())
+        .await?
+        .map(|row| (row.id, row.username)))
     }
 
     #[tracing::instrument(skip(self), err(level = "info"))]
@@ -433,11 +467,11 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
-    async fn login_issues_a_token_that_authenticates() {
+    async fn sign_in_issues_a_token_that_authenticates() {
         let auth = service().await;
         let user_id = auth.create_user("Alice", "s3cret!!", true).await.unwrap();
 
-        let (token, user) = auth.login("alice", "s3cret!!", "phone").await.unwrap();
+        let (token, user) = auth.sign_in("alice", "s3cret!!", "phone").await.unwrap();
         assert_eq!(user.user_id, user_id);
         assert_eq!(user.username, "Alice");
         assert!(user.is_admin);
@@ -451,8 +485,8 @@ pub(crate) mod tests {
         auth.create_user("alice", "s3cret!!", false).await.unwrap();
 
         for (username, password) in [("alice", "wrong"), ("bob", "s3cret!!")] {
-            let err = auth.login(username, password, "phone").await.unwrap_err();
-            assert!(matches!(err, AuthError::InvalidCredentials), "{err}");
+            let err = auth.sign_in(username, password, "phone").await.unwrap_err();
+            assert!(matches!(err, AuthError::WrongCredentials), "{err}");
         }
     }
 
@@ -474,7 +508,7 @@ pub(crate) mod tests {
     async fn usernames_are_trimmed_and_must_not_be_empty() {
         let auth = service().await;
         auth.create_user(" bob ", "password", false).await.unwrap();
-        let (_, user) = auth.login("bob", "password", "phone").await.unwrap();
+        let (_, user) = auth.sign_in("bob", "password", "phone").await.unwrap();
         assert_eq!(user.username, "bob");
 
         let err = auth
@@ -511,8 +545,8 @@ pub(crate) mod tests {
     async fn idle_device_tokens_expire_unless_disabled() {
         let auth = service().await;
         auth.create_user("alice", "s3cret!!", false).await.unwrap();
-        let (phone, phone_user) = auth.login("alice", "s3cret!!", "phone").await.unwrap();
-        let (laptop, laptop_user) = auth.login("alice", "s3cret!!", "laptop").await.unwrap();
+        let (phone, phone_user) = auth.sign_in("alice", "s3cret!!", "phone").await.unwrap();
+        let (laptop, laptop_user) = auth.sign_in("alice", "s3cret!!", "laptop").await.unwrap();
         let days_ago = |days: i64| now_ms() - days * 24 * 3_600_000;
         set_last_seen(&auth, phone_user.device_id, days_ago(91)).await;
         set_last_seen(&auth, laptop_user.device_id, days_ago(89)).await;
@@ -537,7 +571,7 @@ pub(crate) mod tests {
     async fn device_activity_is_recorded_at_most_every_few_minutes() {
         let auth = service().await;
         auth.create_user("alice", "s3cret!!", false).await.unwrap();
-        let (_, user) = auth.login("alice", "s3cret!!", "phone").await.unwrap();
+        let (_, user) = auth.sign_in("alice", "s3cret!!", "phone").await.unwrap();
         let last_seen = || async {
             auth.devices(user.user_id).await.unwrap()[0]
                 .last_seen_at
@@ -559,7 +593,7 @@ pub(crate) mod tests {
     async fn stores_only_the_token_digest() {
         let auth = service().await;
         auth.create_user("alice", "s3cret!!", false).await.unwrap();
-        let (token, _) = auth.login("alice", "s3cret!!", "phone").await.unwrap();
+        let (token, _) = auth.sign_in("alice", "s3cret!!", "phone").await.unwrap();
 
         let stored: Vec<u8> = sqlx::query_scalar("SELECT token_hash FROM devices")
             .fetch_one(auth.db.pool())
@@ -572,8 +606,8 @@ pub(crate) mod tests {
     async fn revoking_a_device_invalidates_only_its_token() {
         let auth = service().await;
         auth.create_user("alice", "s3cret!!", false).await.unwrap();
-        let (phone, phone_user) = auth.login("alice", "s3cret!!", "phone").await.unwrap();
-        let (laptop, _) = auth.login("alice", "s3cret!!", "laptop").await.unwrap();
+        let (phone, phone_user) = auth.sign_in("alice", "s3cret!!", "phone").await.unwrap();
+        let (laptop, _) = auth.sign_in("alice", "s3cret!!", "laptop").await.unwrap();
 
         assert!(
             auth.revoke_device(phone_user.user_id, phone_user.device_id)
@@ -602,7 +636,7 @@ pub(crate) mod tests {
             .await
             .unwrap();
         auth.create_user("bob", "password-b", false).await.unwrap();
-        let (bob_token, bob) = auth.login("bob", "password-b", "phone").await.unwrap();
+        let (bob_token, bob) = auth.sign_in("bob", "password-b", "phone").await.unwrap();
 
         assert!(!auth.revoke_device(alice_id, bob.device_id).await.unwrap());
         assert!(auth.authenticate(&bob_token).await.is_ok());

@@ -131,7 +131,7 @@ impl AnalysisService {
             Ok(batch) if batch.is_empty() => return false,
             Ok(batch) => batch,
             Err(err) => {
-                tracing::warn!(error = %err, "cannot list tracks to analyse");
+                tracing::warn!(error = %err, "cannot list tracks to analyze");
                 return self.pause().await;
             }
         };
@@ -345,21 +345,22 @@ impl AnalysisService {
         Ok(())
     }
 
-    /// `None` until analysed, when the analysis failed, or when the user cannot see the track.
+    /// `None` until analyzed, when the analysis failed, or when `viewer` cannot see the track.
     #[tracing::instrument(skip(self), err(level = "info"))]
     pub async fn waveform(
         &self,
-        user_id: i64,
+        viewer: Option<i64>,
         track_id: i64,
     ) -> Result<Option<Vec<u8>>, sqlx::Error> {
         sqlx::query_scalar!(
             r#"SELECT a.waveform AS "waveform!" FROM track_analysis a
                JOIN tracks t ON t.id = a.track_id
-               JOIN library_permissions p ON p.library_id = t.library_id AND p.user_id = ?1
                WHERE a.track_id = ?2 AND t.missing_at IS NULL AND a.waveform IS NOT NULL
                  AND a.file_modified_at = t.file_modified_at
-                 AND a.file_size_bytes = t.file_size_bytes"#,
-            user_id,
+                 AND a.file_size_bytes = t.file_size_bytes
+                 AND (?1 IS NULL OR EXISTS (SELECT 1 FROM library_permissions p
+                                            WHERE p.library_id = t.library_id AND p.user_id = ?1))"#,
+            viewer,
             track_id,
         )
         .with_operation("SELECT", "track_analysis")
@@ -449,7 +450,7 @@ mod tests {
         let db = Database::open_in_memory().await.unwrap();
         let libraries = LibraryService::new(db.clone());
         let alice = user(&db, "alice").await;
-        let id = libraries.create("Music", &root).await.unwrap();
+        let id = libraries.create("Music", &root, None).await.unwrap();
         libraries.set_access(id, &[alice]).await.unwrap();
         scan(&db, &libraries.get(id).await.unwrap()).await;
         let settings = SettingsService::new(db.clone(), Metrics::new(), Settings::default());
@@ -475,7 +476,11 @@ mod tests {
                 .fetch_one(self.db.pool())
                 .await
                 .unwrap();
-            self.catalog.track(self.alice, id).await.unwrap().unwrap()
+            self.catalog
+                .track(Some(self.alice), id)
+                .await
+                .unwrap()
+                .unwrap()
         }
     }
 
@@ -522,14 +527,19 @@ mod tests {
         );
 
         let id = f.track("loud.flac").await.id.get();
-        let waveform = f.service.waveform(f.alice, id).await.unwrap().unwrap();
+        let waveform = f
+            .service
+            .waveform(Some(f.alice), id)
+            .await
+            .unwrap()
+            .unwrap();
         assert_eq!(waveform.len(), WAVEFORM_PEAKS);
         assert!(
             waveform.iter().all(|&peak| (30..=33).contains(&peak)),
             "a steady 1/8 tone"
         );
         let stranger = user(&f.db, "bob").await;
-        assert_eq!(f.service.waveform(stranger, id).await.unwrap(), None);
+        assert_eq!(f.service.waveform(Some(stranger), id).await.unwrap(), None);
         assert_eq!(
             f.service.progress().await.unwrap(),
             Progress {
@@ -557,7 +567,7 @@ mod tests {
         assert_eq!(silence.replay_gain, None);
         let waveform = f
             .service
-            .waveform(f.alice, silence.id.get())
+            .waveform(Some(f.alice), silence.id.get())
             .await
             .unwrap()
             .unwrap();

@@ -4,14 +4,17 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use axum::extract::ws::Utf8Bytes;
-use claveso_protocol::{ConnectDevice, Id, ServerMessage, SessionCommand, SessionState};
-use tokio::sync::broadcast;
+use claveso_protocol::limits::MAX_QUEUE_LEN;
+use claveso_protocol::{
+    ConnectDevice, DeviceStatus, Id, Invitation, Invitations, MemberRole, ServerMessage,
+    SessionCommand, SessionMember, SessionState,
+};
+use tokio::sync::{broadcast, watch};
 use tokio_util::sync::{CancellationToken, WaitForCancellationFuture};
 use tokio_util::task::TaskTracker;
 use tokio_util::task::task_tracker::TrackedFuture;
 
-use claveso_protocol::limits::MAX_QUEUE_LEN;
-
+use super::jam::{self, JamError};
 use super::machine::{self, CommandError, Context};
 use crate::auth::AuthService;
 use crate::catalog::CatalogService;
@@ -22,12 +25,13 @@ use crate::settings::SettingsService;
 const UPDATE_BUFFER: usize = 64;
 /// A socket stuck sending to a frozen client must not hold up shutdown.
 const SHUTDOWN_WAIT: Duration = Duration::from_secs(3);
+pub const INVITATION_TTL: Duration = Duration::from_mins(15);
 
 #[derive(Clone)]
 pub struct ConnectService(Arc<Inner>);
 
 struct Inner {
-    sessions: Mutex<HashMap<i64, Arc<Session>>>,
+    world: Mutex<World>,
     auth: AuthService,
     catalog: CatalogService,
     metrics: Metrics,
@@ -42,20 +46,39 @@ impl std::fmt::Debug for ConnectService {
     }
 }
 
-pub struct Session {
-    shared: Mutex<Shared>,
-    updates: broadcast::Sender<Utf8Bytes>,
-}
-
-struct Shared {
-    state: SessionState,
+#[derive(Default)]
+struct World {
+    sessions: HashMap<Id, Session>,
+    personal: HashMap<Id, Id>,
+    guest_in: HashMap<Id, Id>,
+    /// Sessions a shared device sits in while nobody uses it.
+    standby: HashMap<Id, Id>,
     devices: BTreeMap<Id, Presence>,
+    users: HashMap<Id, broadcast::Sender<Utf8Bytes>>,
+    invitations: Vec<Invite>,
     next_epoch: u64,
 }
 
+struct Session {
+    state: SessionState,
+    updates: broadcast::Sender<Utf8Bytes>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Joining {
+    pub user_id: Id,
+    pub username: String,
+    pub device_id: Id,
+    pub name: String,
+    pub player: bool,
+    pub shared: bool,
+}
+
 struct Presence {
-    device: ConnectDevice,
+    device: Joining,
+    session: Id,
     link: Link,
+    home: watch::Sender<Id>,
 }
 
 enum Link {
@@ -63,18 +86,42 @@ enum Link {
     Grace { epoch: u64 },
 }
 
+struct Invite {
+    invitation: Invitation,
+    from: Id,
+    to: Id,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Listening {
     pub user_id: i64,
+    pub guests: Vec<String>,
     pub device: Option<String>,
     pub track_id: i64,
     pub playback: claveso_protocol::Playback,
 }
 
+/// Whose listening a device's playback is, and which tracks it may use through its session.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Access {
+    pub listener: i64,
+    pub queued: Vec<i64>,
+}
+
 pub struct Joined {
-    pub session: Arc<Session>,
-    pub welcome: Utf8Bytes,
+    pub home: watch::Receiver<Id>,
+    pub personal: Option<broadcast::Receiver<Utf8Bytes>>,
+}
+
+pub struct Attached {
+    pub frames: Vec<Utf8Bytes>,
     pub updates: broadcast::Receiver<Utf8Bytes>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UserRef {
+    pub user_id: Id,
+    pub username: String,
 }
 
 impl ConnectService {
@@ -86,7 +133,7 @@ impl ConnectService {
         settings: SettingsService,
     ) -> Self {
         Self(Arc::new(Inner {
-            sessions: Mutex::new(HashMap::new()),
+            world: Mutex::new(World::default()),
             auth,
             catalog,
             metrics,
@@ -137,109 +184,117 @@ impl ConnectService {
     /// Every session with a current track, for the admin overview.
     #[must_use]
     pub fn listening(&self) -> Vec<Listening> {
-        let sessions: Vec<(i64, Arc<Session>)> = lock(&self.0.sessions)
-            .iter()
-            .map(|(user_id, session)| (*user_id, Arc::clone(session)))
-            .collect();
-        sessions
-            .into_iter()
-            .filter_map(|(user_id, session)| {
-                let shared = lock(&session.shared);
-                let index = shared.state.playback.index()?;
-                let track_id = shared.state.queue.get(index)?.get();
-                let device = shared
-                    .state
+        let world = self.world();
+        world
+            .sessions
+            .values()
+            .filter_map(|session| {
+                let state = &session.state;
+                let owner = jam::owner(state)?;
+                let index = state.playback.index()?;
+                let device = state
                     .active_device
-                    .and_then(|id| shared.devices.get(&id))
+                    .and_then(|id| world.devices.get(&id))
                     .map(|presence| presence.device.name.clone());
                 Some(Listening {
-                    user_id,
+                    user_id: owner.user_id.get(),
+                    guests: state
+                        .members
+                        .iter()
+                        .skip(1)
+                        .map(|member| member.username.clone())
+                        .collect(),
                     device,
-                    track_id,
-                    playback: shared.state.playback,
+                    track_id: state.queue.get(index)?.get(),
+                    playback: state.playback,
                 })
             })
             .collect()
     }
 
-    #[tracing::instrument(skip(self, device), fields(device_id = %device.id))]
-    pub fn join(&self, user_id: i64, device: ConnectDevice) -> Joined {
-        let session = Arc::clone(
-            lock(&self.0.sessions)
+    #[must_use]
+    pub fn access(&self, user_id: i64, device_id: i64) -> Access {
+        self.world().access(Id::from(user_id), Id::from(device_id))
+    }
+
+    #[must_use]
+    pub fn seq(&self, device_id: Id) -> u64 {
+        self.world().seq_of(device_id)
+    }
+
+    #[tracing::instrument(skip(self, device), fields(device_id = %device.device_id, shared = device.shared))]
+    pub fn join(&self, device: Joining) -> Joined {
+        let mut world = self.world();
+        let user_id = device.user_id;
+        let shared = device.shared;
+        let home = world.join(device, now_ms());
+        let personal = (!shared).then(|| {
+            world
+                .users
                 .entry(user_id)
-                .or_insert_with(|| Arc::new(Session::new())),
-        );
-        let mut shared = lock(&session.shared);
-        let device_id = device.id;
-        if let Some(Presence {
-            link: Link::Connected { sockets },
-            device: current,
-        }) = shared.devices.get_mut(&device_id)
-        {
-            *sockets += 1;
-            let merged = ConnectDevice {
-                player: current.player || device.player,
-                ..device
-            };
-            if *current != merged {
-                *current = merged;
-                session.send(&ServerMessage::Devices {
-                    devices: shared.device_list(),
-                });
-            }
-        } else {
-            let changed = shared
-                .devices
-                .get(&device_id)
-                .is_none_or(|previous| previous.device != device);
-            let presence = Presence {
-                device,
-                link: Link::Connected { sockets: 1 },
-            };
-            shared.devices.insert(device_id, presence);
-            if changed {
-                session.send(&ServerMessage::Devices {
-                    devices: shared.device_list(),
-                });
-            }
-        }
+                .or_insert_with(|| broadcast::channel(UPDATE_BUFFER).0)
+                .subscribe()
+        });
+        Joined { home, personal }
+    }
+
+    #[must_use]
+    pub fn attach(&self, device_id: Id) -> Option<Attached> {
+        let mut world = self.world();
+        world.prune(now_ms());
+        let presence = world.devices.get(&device_id)?;
+        let session = world.sessions.get(&presence.session)?;
         let updates = session.updates.subscribe();
-        let welcome = frame(&ServerMessage::Welcome {
+        let mut frames = vec![frame(&ServerMessage::Welcome {
             device_id,
             server_time_ms: now_ms(),
-            session: shared.state.clone(),
-            devices: shared.device_list(),
-        });
-        drop(shared);
-        Joined {
-            session,
-            welcome,
-            updates,
+            session: session.state.clone(),
+            devices: world.device_list(presence.session),
+        })];
+        let invitations = world.invitations_of(presence.device.user_id);
+        if !presence.device.shared && invitations != Invitations::default() {
+            frames.push(frame(&ServerMessage::Invitations { invitations }));
         }
+        Some(Attached { frames, updates })
     }
 
     #[tracing::instrument(
         name = "connect.command",
-        skip(self, session, expected_seq, command),
-        fields(device_id = %device_id, command = machine::command_name(&command), result)
+        skip(self, user_id, device_id, expected_seq, command),
+        fields(%user_id, %device_id, command = machine::command_name(&command), result)
     )]
     pub async fn command(
         &self,
-        user_id: i64,
-        session: &Session,
+        user_id: Id,
         device_id: Id,
         id: u64,
         expected_seq: Option<u64>,
         command: SessionCommand,
     ) -> Utf8Bytes {
         let name = machine::command_name(&command);
-        let (result, seq) = match self.check_tracks(user_id, &command).await {
-            Ok(()) => session.apply(device_id, command, expected_seq),
-            Err(err) => (Err(err), session.seq()),
+        let checked = self.check_tracks(user_id.get(), &command).await;
+        let seed = getrandom::u64().unwrap_or_else(|_| now_ms().cast_unsigned());
+        let (result, seq) = {
+            let mut world = self.world();
+            match checked {
+                Ok(()) => world.command(user_id, device_id, command, expected_seq, now_ms(), seed),
+                Err(err) => (Err(err), world.seq_of(device_id)),
+            }
         };
         let outcome = match &result {
-            Ok(true) => "applied",
-            Ok(false) => "unchanged",
+            Ok(Applied {
+                claimed,
+                released,
+                changed,
+            }) => {
+                if *claimed {
+                    self.0.metrics.connect_shared("claimed");
+                }
+                if *released {
+                    self.0.metrics.connect_shared("released");
+                }
+                if *changed { "applied" } else { "unchanged" }
+            }
             Err(err) => err.code(),
         };
         tracing::Span::current().record("result", outcome);
@@ -255,33 +310,115 @@ impl ConnectService {
         })
     }
 
-    #[tracing::instrument(skip(self, session))]
-    pub fn leave(&self, session: &Arc<Session>, device_id: Id) {
-        let epoch = {
-            let mut shared = lock(&session.shared);
-            let epoch = shared.next_epoch;
-            let Some(presence) = shared.devices.get_mut(&device_id) else {
-                return;
-            };
-            match &mut presence.link {
-                Link::Connected { sockets } if *sockets > 1 => {
-                    *sockets -= 1;
-                    return;
-                }
-                link => *link = Link::Grace { epoch },
-            }
-            shared.next_epoch += 1;
-            epoch
+    #[tracing::instrument(skip(self, device_id), fields(%device_id))]
+    pub fn leave(&self, device_id: Id) {
+        let Some(epoch) = self.world().disconnect(device_id) else {
+            return;
         };
         let grace = self.0.settings.current().connect.presence_grace();
         let service = self.clone();
-        let session = Arc::clone(session);
         self.0.tasks.spawn(async move {
             tokio::select! {
-                () = tokio::time::sleep(grace) => session.expire(device_id, epoch),
+                () = tokio::time::sleep(grace) => service.world().expire(device_id, epoch, now_ms()),
                 () = service.0.cancel.cancelled() => {}
             }
         });
+    }
+
+    /// Moves a connected device to standby or back to its owner's session.
+    #[tracing::instrument(skip(self))]
+    pub fn set_shared(&self, device_id: i64, shared: bool) {
+        self.world()
+            .set_shared(Id::from(device_id), shared, now_ms());
+    }
+
+    #[tracing::instrument(name = "connect.jam.invite", skip_all, fields(user_id = %actor.user_id, ?role), err(level = "info"))]
+    pub async fn invite(
+        &self,
+        actor: &UserRef,
+        username: &str,
+        role: MemberRole,
+    ) -> Result<Invitation, JamError> {
+        let found = self
+            .0
+            .auth
+            .find_user(username)
+            .await
+            .map_err(|err| {
+                tracing::error!(error = %err, "cannot look up the invited user");
+                JamError::Internal
+            })?
+            .ok_or(JamError::UnknownUser)?;
+        let invitee = SessionMember {
+            user_id: Id::from(found.0),
+            username: found.1,
+            role,
+        };
+        let result = self.world().invite(actor, invitee, now_ms());
+        self.jam_metric("invite", &result);
+        result
+    }
+
+    #[must_use]
+    pub fn invitations(&self, user_id: Id) -> Invitations {
+        let mut world = self.world();
+        world.prune(now_ms());
+        world.invitations_of(user_id)
+    }
+
+    #[tracing::instrument(name = "connect.jam.join", skip_all, fields(user_id = %user.user_id), err(level = "info"))]
+    pub fn accept(&self, user: &UserRef, invitation_id: Id) -> Result<(), JamError> {
+        let result = self.world().accept(user, invitation_id, now_ms());
+        self.jam_metric("accept", &result);
+        result
+    }
+
+    #[tracing::instrument(skip_all, fields(%user_id), err(level = "info"))]
+    pub fn dismiss(&self, user_id: Id, invitation_id: Id) -> Result<(), JamError> {
+        let result = self.world().dismiss(user_id, invitation_id);
+        self.jam_metric("dismiss", &result);
+        result
+    }
+
+    #[tracing::instrument(skip_all, fields(user_id = %actor.user_id, %member), err(level = "info"))]
+    pub fn set_role(&self, actor: &UserRef, member: Id, role: MemberRole) -> Result<(), JamError> {
+        let result = self.world().set_role(actor, member, role);
+        self.jam_metric("set_role", &result);
+        result
+    }
+
+    /// The owner removes `member`, or `member` is the actor and leaves.
+    #[tracing::instrument(name = "connect.jam.leave", skip_all, fields(user_id = %actor.user_id, %member), err(level = "info"))]
+    pub fn remove(&self, actor: &UserRef, member: Id) -> Result<(), JamError> {
+        let result = self.world().remove(actor, member, now_ms());
+        self.jam_metric(
+            if actor.user_id == member {
+                "leave"
+            } else {
+                "remove"
+            },
+            &result,
+        );
+        result
+    }
+
+    pub fn leave_jam(&self, user: &UserRef) -> Result<(), JamError> {
+        self.remove(user, user.user_id)
+    }
+
+    #[tracing::instrument(name = "connect.jam.end", skip(self, owner), fields(user_id = %owner.user_id), err(level = "info"))]
+    pub fn end(&self, owner: &UserRef) -> Result<(), JamError> {
+        let result = self.world().end(owner, now_ms());
+        self.jam_metric("end", &result);
+        result
+    }
+
+    fn jam_metric<T>(&self, action: &'static str, result: &Result<T, JamError>) {
+        let outcome = match result {
+            Ok(_) => "ok",
+            Err(err) => err.code(),
+        };
+        self.0.metrics.connect_jam(action, outcome);
     }
 
     async fn check_tracks(
@@ -307,105 +444,825 @@ impl ConnectService {
             }
         }
     }
+
+    fn world(&self) -> MutexGuard<'_, World> {
+        self.0.world.lock().unwrap_or_else(PoisonError::into_inner)
+    }
 }
 
-impl Session {
-    fn new() -> Self {
-        Self {
-            shared: Mutex::new(Shared {
-                state: SessionState::default(),
-                devices: BTreeMap::new(),
-                next_epoch: 0,
-            }),
-            updates: broadcast::channel(UPDATE_BUFFER).0,
+struct Applied {
+    changed: bool,
+    claimed: bool,
+    released: bool,
+}
+
+impl World {
+    fn join(&mut self, device: Joining, now: i64) -> watch::Receiver<Id> {
+        let id = device.device_id;
+        if let Some(presence) = self.devices.get_mut(&id) {
+            if let Link::Connected { sockets } = &mut presence.link {
+                *sockets += 1;
+                let player = presence.device.player || device.player;
+                let changed =
+                    presence.device.name != device.name || presence.device.player != player;
+                presence.device.name = device.name;
+                presence.device.player = player;
+                let home = presence.home.subscribe();
+                if changed {
+                    self.announce_devices(id);
+                }
+                return home;
+            }
+            presence.link = Link::Connected { sockets: 1 };
+            let changed = presence.device != device;
+            let from = presence.session;
+            presence.device.clone_from(&device);
+            let home = presence.home.subscribe();
+            let target = self.target(&device);
+            self.move_device(id, target, now);
+            if changed || from != target {
+                self.announce_devices(id);
+            }
+            return home;
+        }
+        let target = self.target(&device);
+        let (home, receiver) = watch::channel(target);
+        self.devices.insert(
+            id,
+            Presence {
+                device,
+                session: target,
+                link: Link::Connected { sockets: 1 },
+                home,
+            },
+        );
+        self.announce_devices(id);
+        receiver
+    }
+
+    /// Where a device belongs right now, creating that session if needed.
+    fn target(&mut self, device: &Joining) -> Id {
+        if !device.shared {
+            return self.current(device.user_id, &device.username);
+        }
+        if let Some(presence) = self.devices.get(&device.device_id)
+            && presence.device.shared
+            && self.sessions.contains_key(&presence.session)
+        {
+            return presence.session;
+        }
+        self.standby_for(device.device_id)
+    }
+
+    fn current(&mut self, user_id: Id, username: &str) -> Id {
+        if let Some(session) = self.guest_in.get(&user_id) {
+            return *session;
+        }
+        self.personal(user_id, username)
+    }
+
+    fn current_of(&self, user_id: Id) -> Option<Id> {
+        self.guest_in
+            .get(&user_id)
+            .or_else(|| self.personal.get(&user_id))
+            .copied()
+    }
+
+    fn personal(&mut self, user_id: Id, username: &str) -> Id {
+        if let Some(session) = self.personal.get(&user_id) {
+            return *session;
+        }
+        let owner = SessionMember {
+            user_id,
+            username: username.to_owned(),
+            role: MemberRole::Owner,
+        };
+        let session = self.create_session(vec![owner]);
+        self.personal.insert(user_id, session);
+        session
+    }
+
+    fn standby_for(&mut self, device_id: Id) -> Id {
+        if let Some(session) = self.standby.get(&device_id) {
+            return *session;
+        }
+        let session = self.create_session(Vec::new());
+        self.standby.insert(device_id, session);
+        session
+    }
+
+    fn create_session(&mut self, members: Vec<SessionMember>) -> Id {
+        let id = new_id();
+        let state = SessionState {
+            id,
+            members,
+            ..SessionState::default()
+        };
+        self.sessions.insert(
+            id,
+            Session {
+                state,
+                updates: broadcast::channel(UPDATE_BUFFER).0,
+            },
+        );
+        id
+    }
+
+    /// The old session sees the device leave; the device's sockets reattach to `to`.
+    fn move_device(&mut self, device_id: Id, to: Id, now: i64) {
+        let Some(presence) = self.devices.get_mut(&device_id) else {
+            return;
+        };
+        let from = presence.session;
+        if from == to {
+            return;
+        }
+        presence.session = to;
+        presence.home.send_replace(to);
+        let shared = presence.device.shared;
+        self.device_left(from, device_id, now);
+        if self.standby.get(&device_id) == Some(&from) {
+            self.standby.remove(&device_id);
+            self.sessions.remove(&from);
+        }
+        if !shared {
+            self.send_devices(from);
         }
     }
 
-    pub(super) fn seq(&self) -> u64 {
-        lock(&self.shared).state.seq
+    fn device_left(&mut self, session_id: Id, device_id: Id, now: i64) {
+        let Some(session) = self.sessions.get_mut(&session_id) else {
+            return;
+        };
+        let (state, changes) = machine::device_left(&session.state, device_id, now);
+        if !changes.is_empty() {
+            session.state = state;
+            session.send(&ServerMessage::Update {
+                seq: session.state.seq,
+                changes,
+            });
+        }
     }
 
-    fn apply(
-        &self,
-        sender: Id,
+    fn command(
+        &mut self,
+        user_id: Id,
+        device_id: Id,
         command: SessionCommand,
         expected_seq: Option<u64>,
-    ) -> (Result<bool, CommandError>, u64) {
-        let seed = getrandom::u64().unwrap_or_else(|_| now_ms().cast_unsigned());
-        let mut shared = lock(&self.shared);
-        let players = shared.players();
+        now: i64,
+        seed: u64,
+    ) -> (Result<Applied, CommandError>, u64) {
+        let Some(presence) = self.devices.get(&device_id) else {
+            return (Err(CommandError::UnknownDevice), 0);
+        };
+        let session_id = presence.session;
+        let role = if presence.device.shared {
+            Some(MemberRole::Controller)
+        } else {
+            self.sessions
+                .get(&session_id)
+                .and_then(|session| jam::role_of(&session.state, user_id))
+        };
+        let seq = self.seq_of(device_id);
+        let Some(role) = role else {
+            return (Err(CommandError::Forbidden), seq);
+        };
+        let mut claimed = false;
+        if let SessionCommand::TransferTo { device_id: target } = &command
+            && self.claimable(*target, session_id)
+        {
+            if let Err(err) = machine::authorize(role, &command) {
+                return (Err(err), seq);
+            }
+            if expected_seq.is_some_and(|expected| expected != seq) {
+                return (Err(CommandError::StaleSeq { current: seq }), seq);
+            }
+            self.move_device(*target, session_id, now);
+            self.announce_devices(*target);
+            claimed = true;
+        }
+        let players = self.players(session_id);
+        let Some(session) = self.sessions.get_mut(&session_id) else {
+            return (Err(CommandError::UnknownDevice), seq);
+        };
         let ctx = Context {
-            now_ms: now_ms(),
+            now_ms: now,
             players: &players,
-            sender,
+            sender: device_id,
+            role,
             seed,
         };
-        let result = machine::apply(&shared.state, command, expected_seq, ctx);
-        let applied = match result {
-            Ok((state, changes)) if !changes.is_empty() => {
-                shared.state = state;
-                self.send(&ServerMessage::Update {
-                    seq: shared.state.seq,
-                    changes,
-                });
-                Ok(true)
-            }
-            Ok(_) => Ok(false),
-            Err(err) => Err(err),
+        let previous = session.state.active_device;
+        let (state, changes) = match machine::apply(&session.state, command, expected_seq, ctx) {
+            Ok(applied) => applied,
+            Err(err) => return (Err(err), session.state.seq),
         };
-        (applied, shared.state.seq)
+        let applied = !changes.is_empty();
+        if applied {
+            session.state = state;
+            session.send(&ServerMessage::Update {
+                seq: session.state.seq,
+                changes,
+            });
+        }
+        let seq = session.state.seq;
+        let active = session.state.active_device;
+        let released = match previous {
+            Some(old) if active != Some(old) && self.is_shared(old) => {
+                let standby = self.standby_for(old);
+                self.move_device(old, standby, now);
+                self.announce_devices(old);
+                true
+            }
+            _ => false,
+        };
+        (
+            Ok(Applied {
+                changed: applied,
+                claimed,
+                released,
+            }),
+            seq,
+        )
     }
 
-    fn expire(&self, device_id: Id, epoch: u64) {
-        let mut shared = lock(&self.shared);
+    fn claimable(&self, device_id: Id, session_id: Id) -> bool {
+        self.devices.get(&device_id).is_some_and(|presence| {
+            presence.device.shared
+                && presence.device.player
+                && presence.session != session_id
+                && matches!(presence.link, Link::Connected { .. })
+        })
+    }
+
+    fn is_shared(&self, device_id: Id) -> bool {
+        self.devices
+            .get(&device_id)
+            .is_some_and(|presence| presence.device.shared)
+    }
+
+    fn seq_of(&self, device_id: Id) -> u64 {
+        self.devices
+            .get(&device_id)
+            .and_then(|presence| self.sessions.get(&presence.session))
+            .map_or(0, |session| session.state.seq)
+    }
+
+    fn disconnect(&mut self, device_id: Id) -> Option<u64> {
+        let epoch = self.next_epoch;
+        let presence = self.devices.get_mut(&device_id)?;
+        match &mut presence.link {
+            Link::Connected { sockets } if *sockets > 1 => {
+                *sockets -= 1;
+                return None;
+            }
+            link => *link = Link::Grace { epoch },
+        }
+        self.next_epoch += 1;
+        Some(epoch)
+    }
+
+    fn expire(&mut self, device_id: Id, epoch: u64, now: i64) {
         let still_away = matches!(
-            shared.devices.get(&device_id),
+            self.devices.get(&device_id),
             Some(Presence { link: Link::Grace { epoch: current }, .. }) if *current == epoch
         );
         if !still_away {
             return;
         }
-        shared.devices.remove(&device_id);
+        let Some(presence) = self.devices.remove(&device_id) else {
+            return;
+        };
         tracing::info!(%device_id, "device left its session");
-        let (state, changes) = machine::device_left(&shared.state, device_id, now_ms());
+        self.device_left(presence.session, device_id, now);
+        if self.standby.get(&device_id) == Some(&presence.session) {
+            self.standby.remove(&device_id);
+            self.sessions.remove(&presence.session);
+        }
+        if presence.device.shared {
+            self.send_all_devices();
+        } else {
+            self.send_devices(presence.session);
+        }
+    }
+
+    fn set_shared(&mut self, device_id: Id, shared: bool, now: i64) {
+        let Some(presence) = self.devices.get_mut(&device_id) else {
+            return;
+        };
+        if presence.device.shared == shared {
+            return;
+        }
+        presence.device.shared = shared;
+        let device = presence.device.clone();
+        let target = if shared {
+            self.standby_for(device_id)
+        } else {
+            self.current(device.user_id, &device.username)
+        };
+        self.move_device(device_id, target, now);
+        self.send_all_devices();
+    }
+
+    fn players(&self, session_id: Id) -> Vec<Id> {
+        self.devices
+            .values()
+            .filter(|p| {
+                p.session == session_id
+                    && p.device.player
+                    && matches!(p.link, Link::Connected { .. })
+            })
+            .map(|p| p.device.device_id)
+            .collect()
+    }
+
+    fn device_list(&self, session_id: Id) -> Vec<ConnectDevice> {
+        let (mut here, elsewhere): (Vec<_>, Vec<_>) = self
+            .devices
+            .values()
+            .filter(|p| p.session == session_id || p.device.shared)
+            .map(|p| {
+                let status = if p.session == session_id {
+                    DeviceStatus::InSession
+                } else {
+                    match self
+                        .sessions
+                        .get(&p.session)
+                        .and_then(|s| jam::owner(&s.state))
+                    {
+                        Some(owner) => DeviceStatus::InUse {
+                            by: owner.username.clone(),
+                        },
+                        None => DeviceStatus::Available,
+                    }
+                };
+                ConnectDevice {
+                    id: p.device.device_id,
+                    name: p.device.name.clone(),
+                    player: p.device.player,
+                    user_id: p.device.user_id,
+                    shared: p.device.shared,
+                    status,
+                }
+            })
+            .partition(|device| device.status == DeviceStatus::InSession);
+        here.extend(elsewhere);
+        here
+    }
+
+    /// Shared devices show up in every session, so their changes reach all of them.
+    fn announce_devices(&self, device_id: Id) {
+        match self.devices.get(&device_id) {
+            Some(presence) if !presence.device.shared => self.send_devices(presence.session),
+            _ => self.send_all_devices(),
+        }
+    }
+
+    fn send_devices(&self, session_id: Id) {
+        if let Some(session) = self.sessions.get(&session_id) {
+            session.send(&ServerMessage::Devices {
+                devices: self.device_list(session_id),
+            });
+        }
+    }
+
+    fn send_all_devices(&self) {
+        for id in self.sessions.keys() {
+            self.send_devices(*id);
+        }
+    }
+
+    fn access(&self, user_id: Id, device_id: Id) -> Access {
+        let presence = self.devices.get(&device_id);
+        let session_id = presence
+            .map(|p| p.session)
+            .or_else(|| self.current_of(user_id));
+        let Some(state) = session_id
+            .and_then(|id| self.sessions.get(&id))
+            .map(|session| &session.state)
+        else {
+            return Access {
+                listener: user_id.get(),
+                queued: Vec::new(),
+            };
+        };
+        let queued = || state.queue.iter().map(|id| id.get()).collect();
+        if presence.is_some_and(|p| p.device.shared) {
+            return match jam::owner(state) {
+                Some(owner) => Access {
+                    listener: owner.user_id.get(),
+                    queued: queued(),
+                },
+                None => Access {
+                    listener: user_id.get(),
+                    queued: Vec::new(),
+                },
+            };
+        }
+        Access {
+            listener: user_id.get(),
+            queued: if jam::has_guests(state) {
+                queued()
+            } else {
+                Vec::new()
+            },
+        }
+    }
+
+    fn invite(
+        &mut self,
+        actor: &UserRef,
+        invitee: SessionMember,
+        now: i64,
+    ) -> Result<Invitation, JamError> {
+        let session_id = self.current(actor.user_id, &actor.username);
+        let state = &self.sessions[&session_id].state;
+        jam::check_invite(state, actor.user_id, &invitee)?;
+        self.prune(now);
+        self.invitations
+            .retain(|i| !(i.invitation.session_id == session_id && i.to == invitee.user_id));
+        let invitation = Invitation {
+            id: new_id(),
+            session_id,
+            from: actor.username.clone(),
+            to: invitee.username,
+            role: invitee.role,
+            expires_at_ms: now + i64::try_from(INVITATION_TTL.as_millis()).unwrap_or(i64::MAX),
+        };
+        self.invitations.push(Invite {
+            invitation: invitation.clone(),
+            from: actor.user_id,
+            to: invitee.user_id,
+        });
+        self.notify(actor.user_id);
+        self.notify(invitee.user_id);
+        Ok(invitation)
+    }
+
+    fn accept(&mut self, user: &UserRef, invitation_id: Id, now: i64) -> Result<(), JamError> {
+        let user_id = user.user_id;
+        let at = self
+            .invitations
+            .iter()
+            .position(|i| i.invitation.id == invitation_id && i.to == user_id)
+            .ok_or(JamError::InvitationNotFound)?;
+        let session_id = self.invitations[at].invitation.session_id;
+        let inviter = self.invitations[at].from;
+        let gone = self.invitations[at].invitation.expires_at_ms <= now
+            || self.current_of(inviter) != Some(session_id)
+            || !self.sessions.contains_key(&session_id);
+        if gone {
+            self.invitations.remove(at);
+            self.notify(inviter);
+            self.notify(user_id);
+            return Err(JamError::InvitationGone);
+        }
+        if !self.guest_in.contains_key(&user_id)
+            && self
+                .personal
+                .get(&user_id)
+                .and_then(|id| self.sessions.get(id))
+                .is_some_and(|session| jam::has_guests(&session.state))
+        {
+            return Err(JamError::HostingJam);
+        }
+        let role = self.invitations[at].invitation.role;
+        self.invitations.remove(at);
+        if self.guest_in.contains_key(&user_id) {
+            self.leave_as_guest(user_id)?;
+        }
+        self.personal(user_id, &user.username);
+        let member = SessionMember {
+            user_id,
+            username: user.username.clone(),
+            role,
+        };
+        self.update_session(session_id, |state| jam::join(state, member))?;
+        self.guest_in.insert(user_id, session_id);
+        self.move_user_devices(user_id, session_id, now);
+        self.notify(inviter);
+        self.notify(user_id);
+        Ok(())
+    }
+
+    fn dismiss(&mut self, user_id: Id, invitation_id: Id) -> Result<(), JamError> {
+        let at = self
+            .invitations
+            .iter()
+            .position(|i| {
+                i.invitation.id == invitation_id && (i.to == user_id || i.from == user_id)
+            })
+            .ok_or(JamError::InvitationNotFound)?;
+        let invite = self.invitations.remove(at);
+        self.notify(invite.from);
+        self.notify(invite.to);
+        Ok(())
+    }
+
+    fn set_role(&mut self, actor: &UserRef, member: Id, role: MemberRole) -> Result<(), JamError> {
+        let session_id = self.current(actor.user_id, &actor.username);
+        self.update_session(session_id, |state| {
+            jam::set_role(state, actor.user_id, member, role)
+        })
+    }
+
+    fn remove(&mut self, actor: &UserRef, member: Id, now: i64) -> Result<(), JamError> {
+        let session_id = self.current(actor.user_id, &actor.username);
+        let username = self.sessions[&session_id]
+            .state
+            .members
+            .iter()
+            .find(|m| m.user_id == member)
+            .map(|m| m.username.clone());
+        self.update_session(session_id, |state| {
+            jam::remove(state, actor.user_id, member)
+        })?;
+        self.guest_in.remove(&member);
+        let home = self.personal(member, username.as_deref().unwrap_or_default());
+        self.move_user_devices(member, home, now);
+        Ok(())
+    }
+
+    /// Leaves the Jam without moving devices; the caller moves them on.
+    fn leave_as_guest(&mut self, user_id: Id) -> Result<(), JamError> {
+        let session_id = *self.guest_in.get(&user_id).ok_or(JamError::NotGuest)?;
+        self.update_session(session_id, |state| jam::remove(state, user_id, user_id))?;
+        self.guest_in.remove(&user_id);
+        Ok(())
+    }
+
+    fn end(&mut self, owner: &UserRef, now: i64) -> Result<(), JamError> {
+        let session_id = self.current(owner.user_id, &owner.username);
+        let state = &self.sessions[&session_id].state;
+        if jam::owner(state).is_none_or(|o| o.user_id != owner.user_id) {
+            return Err(JamError::NotOwner);
+        }
+        let guests: Vec<Id> = state.members.iter().skip(1).map(|m| m.user_id).collect();
+        for guest in guests {
+            self.remove(owner, guest, now)?;
+        }
+        let cancelled: Vec<Id> = self
+            .invitations
+            .iter()
+            .filter(|i| i.invitation.session_id == session_id)
+            .map(|i| i.to)
+            .collect();
+        self.invitations
+            .retain(|i| i.invitation.session_id != session_id);
+        self.notify(owner.user_id);
+        for invitee in cancelled {
+            self.notify(invitee);
+        }
+        Ok(())
+    }
+
+    fn update_session(
+        &mut self,
+        session_id: Id,
+        change: impl FnOnce(
+            &SessionState,
+        )
+            -> Result<(SessionState, Vec<claveso_protocol::SessionChange>), JamError>,
+    ) -> Result<(), JamError> {
+        let session = self
+            .sessions
+            .get_mut(&session_id)
+            .ok_or(JamError::InvitationGone)?;
+        let (state, changes) = change(&session.state)?;
         if !changes.is_empty() {
-            shared.state = state;
-            self.send(&ServerMessage::Update {
-                seq: shared.state.seq,
+            session.state = state;
+            session.send(&ServerMessage::Update {
+                seq: session.state.seq,
                 changes,
             });
         }
-        self.send(&ServerMessage::Devices {
-            devices: shared.device_list(),
-        });
+        Ok(())
     }
 
+    fn move_user_devices(&mut self, user_id: Id, to: Id, now: i64) {
+        let devices: Vec<Id> = self
+            .devices
+            .values()
+            .filter(|p| p.device.user_id == user_id && !p.device.shared)
+            .map(|p| p.device.device_id)
+            .collect();
+        for device in devices {
+            self.move_device(device, to, now);
+        }
+        self.send_devices(to);
+    }
+
+    fn prune(&mut self, now: i64) {
+        let expired: Vec<(Id, Id)> = self
+            .invitations
+            .iter()
+            .filter(|i| i.invitation.expires_at_ms <= now)
+            .map(|i| (i.from, i.to))
+            .collect();
+        self.invitations
+            .retain(|i| i.invitation.expires_at_ms > now);
+        for (from, to) in expired {
+            self.notify(from);
+            self.notify(to);
+        }
+    }
+
+    fn invitations_of(&self, user_id: Id) -> Invitations {
+        let of = |pick: fn(&Invite) -> Id| {
+            self.invitations
+                .iter()
+                .filter(|i| pick(i) == user_id)
+                .map(|i| i.invitation.clone())
+                .collect()
+        };
+        Invitations {
+            received: of(|i| i.to),
+            sent: of(|i| i.from),
+        }
+    }
+
+    fn notify(&self, user_id: Id) {
+        if let Some(channel) = self.users.get(&user_id) {
+            let _ = channel.send(frame(&ServerMessage::Invitations {
+                invitations: self.invitations_of(user_id),
+            }));
+        }
+    }
+}
+
+impl Session {
     fn send(&self, message: &ServerMessage) {
         let _ = self.updates.send(frame(message));
     }
 }
 
-impl Shared {
-    fn device_list(&self) -> Vec<ConnectDevice> {
-        self.devices
-            .values()
-            .map(|presence| presence.device.clone())
-            .collect()
-    }
-
-    fn players(&self) -> Vec<Id> {
-        self.devices
-            .values()
-            .filter(|p| p.device.player && matches!(p.link, Link::Connected { .. }))
-            .map(|p| p.device.id)
-            .collect()
-    }
-}
-
-fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+fn new_id() -> Id {
+    let random = getrandom::u64().unwrap_or_else(|_| now_ms().cast_unsigned());
+    Id::from(i64::try_from(random >> 1).unwrap_or_default())
 }
 
 pub(super) fn frame(message: &ServerMessage) -> Utf8Bytes {
     Utf8Bytes::from(serde_json::to_string(message).unwrap_or_default())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn user(id: i64, name: &str) -> UserRef {
+        UserRef {
+            user_id: Id::from(id),
+            username: name.to_owned(),
+        }
+    }
+
+    fn guest(who: &UserRef) -> SessionMember {
+        SessionMember {
+            user_id: who.user_id,
+            username: who.username.clone(),
+            role: MemberRole::Controller,
+        }
+    }
+
+    fn members(world: &World, of: &UserRef) -> Vec<String> {
+        let session = world.current_of(of.user_id).unwrap();
+        world.sessions[&session]
+            .state
+            .members
+            .iter()
+            .map(|m| m.username.clone())
+            .collect()
+    }
+
+    #[test]
+    fn invitations_expire_lapse_with_their_host_and_never_nest_jams() {
+        let mut world = World::default();
+        let [alice, bob, carol, dan] =
+            [(1, "alice"), (2, "bob"), (3, "carol"), (4, "dan")].map(|(id, name)| user(id, name));
+        let ttl = i64::try_from(INVITATION_TTL.as_millis()).unwrap();
+
+        let late = world.invite(&alice, guest(&bob), 0).unwrap();
+        assert_eq!(
+            world.accept(&bob, late.id, ttl),
+            Err(JamError::InvitationGone)
+        );
+        assert_eq!(world.invitations_of(bob.user_id), Invitations::default());
+
+        let to_carol = world.invite(&bob, guest(&carol), 0).unwrap();
+        world.accept(&carol, to_carol.id, 1).unwrap();
+        let to_bob = world.invite(&alice, guest(&bob), 1).unwrap();
+        assert_eq!(world.accept(&bob, to_bob.id, 2), Err(JamError::HostingJam));
+
+        let hop = world.invite(&alice, guest(&carol), 2).unwrap();
+        world.accept(&carol, hop.id, 3).unwrap();
+        assert_eq!(
+            members(&world, &bob),
+            ["bob"],
+            "carol left bob's Jam to join alice's"
+        );
+        assert_eq!(members(&world, &alice), ["alice", "carol"]);
+
+        let to_dan = world.invite(&alice, guest(&dan), 3).unwrap();
+        let away = world.invite(&bob, guest(&alice), 3).unwrap();
+        assert_eq!(
+            world.accept(&alice, away.id, 4),
+            Err(JamError::HostingJam),
+            "alice hosts carol"
+        );
+        let mut dans_devices = world
+            .users
+            .entry(dan.user_id)
+            .or_insert_with(|| broadcast::channel(UPDATE_BUFFER).0)
+            .subscribe();
+        world.end(&alice, 4).unwrap();
+        assert!(
+            world.invitations_of(dan.user_id).received.is_empty(),
+            "ending a Jam cancels its invitations"
+        );
+        let told = dans_devices.try_recv().unwrap();
+        assert!(
+            told.as_str().contains(r#""received":[]"#),
+            "and tells whoever was invited: {told}"
+        );
+        world.accept(&alice, away.id, 5).unwrap();
+        assert_eq!(
+            world.accept(&dan, to_dan.id, 6),
+            Err(JamError::InvitationNotFound)
+        );
+
+        let from_carol = world.invite(&carol, guest(&dan), 6).unwrap();
+        let to_carol = world.invite(&bob, guest(&carol), 6).unwrap();
+        world.accept(&carol, to_carol.id, 7).unwrap();
+        assert_eq!(
+            world.accept(&dan, from_carol.id, 8),
+            Err(JamError::InvitationGone),
+            "carol is a guest elsewhere now"
+        );
+    }
+
+    fn device(user: &UserRef, id: i64, shared: bool) -> Joining {
+        Joining {
+            user_id: user.user_id,
+            username: user.username.clone(),
+            device_id: Id::from(id),
+            name: format!("device {id}"),
+            player: true,
+            shared,
+        }
+    }
+
+    #[test]
+    fn unsharing_a_claimed_device_brings_it_home_and_pauses_the_borrower() {
+        let mut world = World::default();
+        let [alice, bob] = [(1, "alice"), (2, "bob")].map(|(id, name)| user(id, name));
+        let speaker = Id::from(10);
+        let laptop = Id::from(20);
+        let _speaker = world.join(device(&alice, 10, true), 0);
+        let _laptop = world.join(device(&bob, 20, false), 0);
+        let transfer = SessionCommand::TransferTo { device_id: speaker };
+        let (claimed, _) = world.command(bob.user_id, laptop, transfer, None, 1, 7);
+        assert!(claimed.unwrap().claimed);
+        let bobs = world.current_of(bob.user_id).unwrap();
+        assert_eq!(world.devices[&speaker].session, bobs);
+        assert_eq!(world.sessions[&bobs].state.active_device, Some(speaker));
+
+        world.set_shared(speaker, false, 2);
+        assert_eq!(
+            world.devices[&speaker].session,
+            world.current_of(alice.user_id).unwrap(),
+            "back in its owner's session"
+        );
+        assert_eq!(
+            world.sessions[&bobs].state.active_device, None,
+            "bob's session lost it"
+        );
+        assert!(world.standby.is_empty());
+
+        world.set_shared(speaker, true, 3);
+        let standby = world.standby[&speaker];
+        assert_eq!(world.devices[&speaker].session, standby);
+    }
+
+    #[test]
+    fn a_shared_device_gone_for_good_takes_its_standby_session_along() {
+        let mut world = World::default();
+        let speaker = Joining {
+            user_id: Id::from(1),
+            username: "alice".to_owned(),
+            device_id: Id::from(10),
+            name: "living room".to_owned(),
+            player: true,
+            shared: true,
+        };
+        let home = world.join(speaker, 0);
+        let standby = *home.borrow();
+        assert_eq!(world.standby.get(&Id::from(10)), Some(&standby));
+        assert_eq!(world.sessions[&standby].state.members, Vec::new());
+
+        let epoch = world.disconnect(Id::from(10)).unwrap();
+        world.expire(Id::from(10), epoch, 1);
+        assert!(world.devices.is_empty() && world.standby.is_empty());
+        assert!(!world.sessions.contains_key(&standby));
+    }
 }

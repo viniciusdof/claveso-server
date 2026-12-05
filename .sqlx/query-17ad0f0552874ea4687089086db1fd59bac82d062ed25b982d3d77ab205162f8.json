@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT a.waveform AS \"waveform!\" FROM track_analysis a\n               JOIN tracks t ON t.id = a.track_id\n               WHERE a.track_id = ?2 AND t.missing_at IS NULL AND a.waveform IS NOT NULL\n                 AND a.file_modified_at = t.file_modified_at\n                 AND a.file_size_bytes = t.file_size_bytes\n                 AND (?1 IS NULL OR EXISTS (SELECT 1 FROM library_permissions p\n                                            WHERE p.library_id = t.library_id AND p.user_id = ?1))",
+  "describe": {
+    "columns": [
+      {
+        "name": "waveform!",
+        "ordinal": 0,
+        "type_info": "Blob",
+        "origin": {
+          "Table": {
+            "table": "track_analysis",
+            "name": "waveform"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": [
+      true
+    ]
+  },
+  "hash": "17ad0f0552874ea4687089086db1fd59bac82d062ed25b982d3d77ab205162f8"
+}

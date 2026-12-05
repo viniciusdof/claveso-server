@@ -67,20 +67,22 @@ impl StreamingService {
         }
     }
 
+    /// `viewer` limits to that user's libraries; `None` is a track the caller's session grants.
     #[tracing::instrument(skip(self), err(level = "info"))]
     pub async fn track_file(
         &self,
-        user_id: i64,
+        viewer: Option<i64>,
         track_id: i64,
     ) -> Result<Option<TrackFile>, StreamingError> {
         let row = sqlx::query!(
             r#"SELECT t.relative_path, l.root_path
                FROM tracks t
                JOIN libraries l ON l.id = t.library_id
-               JOIN library_permissions p ON p.library_id = t.library_id AND p.user_id = ?2
-               WHERE t.id = ?1 AND t.missing_at IS NULL"#,
+               WHERE t.id = ?1 AND t.missing_at IS NULL
+                 AND (?2 IS NULL OR EXISTS (SELECT 1 FROM library_permissions p
+                                            WHERE p.library_id = t.library_id AND p.user_id = ?2))"#,
             track_id,
-            user_id,
+            viewer,
         )
         .with_operation("SELECT", "tracks")
         .fetch_optional(self.db.pool())
@@ -99,12 +101,12 @@ impl StreamingService {
     #[tracing::instrument(skip(self), fields(profile = profile.id()), err(level = "info"))]
     pub async fn transcode(
         &self,
-        user_id: i64,
+        viewer: Option<i64>,
         track_id: i64,
         profile: Profile,
         start_ms: u64,
     ) -> Result<Option<Transcode>, StreamingError> {
-        let Some(file) = self.track_file(user_id, track_id).await? else {
+        let Some(file) = self.track_file(viewer, track_id).await? else {
             return Ok(None);
         };
         Ok(Some(
@@ -151,7 +153,7 @@ mod tests {
         let alice = user(&db, "alice").await;
         let bob = user(&db, "bob").await;
         let libraries = LibraryService::new(db.clone());
-        let id = libraries.create("Music", &root).await.unwrap();
+        let id = libraries.create("Music", &root, None).await.unwrap();
         libraries.set_access(id, &[alice]).await.unwrap();
         scan(&db, &libraries.get(id).await.unwrap()).await;
         let track_id: i64 = sqlx::query_scalar("SELECT id FROM tracks")
@@ -171,13 +173,16 @@ mod tests {
         );
 
         let file = streaming
-            .track_file(alice, track_id)
+            .track_file(Some(alice), track_id)
             .await
             .unwrap()
             .unwrap();
         assert_eq!(file.content_type, "audio/flac");
         assert!(file.path.ends_with("a/1.flac"));
-        assert_eq!(streaming.track_file(bob, track_id).await.unwrap(), None);
+        assert_eq!(
+            streaming.track_file(Some(bob), track_id).await.unwrap(),
+            None
+        );
 
         sqlx::query("UPDATE tracks SET relative_path = '../escape.flac'")
             .execute(db.pool())
@@ -185,7 +190,7 @@ mod tests {
             .unwrap();
         std::fs::copy(file.path, dir.join("escape.flac")).unwrap();
         assert_eq!(
-            streaming.track_file(alice, track_id).await.unwrap(),
+            streaming.track_file(Some(alice), track_id).await.unwrap(),
             None,
             "paths outside the library root never resolve"
         );

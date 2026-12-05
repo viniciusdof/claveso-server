@@ -5,7 +5,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use claveso_protocol::connect::{HELLO_TIMEOUT, IDLE_TIMEOUT, PING_INTERVAL};
 use claveso_protocol::{
-    ClientMessage, ConnectDevice, Id, ServerMessage, SessionCommand, SessionState,
+    ClientMessage, ConnectDevice, Id, Invitations, ServerMessage, SessionCommand, SessionState,
 };
 use futures_util::{SinkExt as _, StreamExt as _};
 use tokio::net::TcpStream;
@@ -44,8 +44,10 @@ pub struct ConnectState {
     pub device_id: Id,
     /// The session as of the last frame received.
     pub session: SessionState,
-    /// Devices in the session.
+    /// Devices in the session, then shared devices elsewhere.
     pub devices: Vec<ConnectDevice>,
+    /// The user's pending Jam invitations.
+    pub invitations: Invitations,
     /// Server clock minus this device's clock, estimated when joining.
     pub clock_offset_ms: i64,
 }
@@ -197,6 +199,7 @@ impl Dial {
             device_id,
             session,
             devices,
+            invitations: Invitations::default(),
             clock_offset_ms: server_time_ms - sent.midpoint(received),
         };
         Ok((ws, state))
@@ -339,6 +342,21 @@ fn receive(
             }
         }
         ServerMessage::Devices { devices } => state.send_modify(|state| state.devices = devices),
+        ServerMessage::Invitations { invitations } => {
+            state.send_modify(|state| state.invitations = invitations);
+        }
+        ServerMessage::Welcome {
+            session, devices, ..
+        } => {
+            state.send_modify(|state| {
+                state.session = session;
+                state.devices = devices;
+            });
+            // Accepted in the session this device just left, whose revisions no longer apply.
+            for (_, reply) in waiting.drain(..) {
+                let _ = reply.send(Ok(()));
+            }
+        }
         ServerMessage::Accepted { id, seq } => {
             if let Some(reply) = pending.remove(&id) {
                 if state.borrow().session.seq >= seq {
@@ -358,7 +376,7 @@ fn receive(
                 let _ = reply.send(Err(SdkError::Rejected { code, message }));
             }
         }
-        ServerMessage::Rejected { id: None, .. } | ServerMessage::Welcome { .. } => {}
+        ServerMessage::Rejected { id: None, .. } => {}
     }
 }
 

@@ -5,19 +5,19 @@ use crate::db::now_ms;
 use sqlx_otel::QueryAnnotateExt as _;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct AdminSessionLimits {
+pub struct AdminSignInLimits {
     pub idle: Duration,
     pub max: Duration,
 }
 
-impl AdminSessionLimits {
+impl AdminSignInLimits {
     fn ms(duration: Duration) -> i64 {
         i64::try_from(duration.as_millis()).unwrap_or(i64::MAX)
     }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct AdminSessionSummary {
+pub struct AdminSignInSummary {
     pub id: i64,
     pub created_at: i64,
     pub expires_at: i64,
@@ -42,7 +42,7 @@ impl AuthService {
         )
     }
 
-    /// Proves the person setting up can read the server log.
+    /// Proves the admin setting up can read the server log.
     #[must_use]
     pub fn setup_code(&self) -> &str {
         &self.setup_code
@@ -95,17 +95,17 @@ impl AuthService {
 
     /// Non-admins get the same error as a wrong password.
     #[tracing::instrument(skip(self, password), err(level = "info"))]
-    pub async fn admin_login(
+    pub async fn admin_sign_in(
         &self,
         username: &str,
         password: &str,
     ) -> Result<(String, AdminUser), AuthError> {
         let user = self.verify_credentials(username, password).await?;
         if !user.is_admin {
-            return Err(AuthError::InvalidCredentials);
+            return Err(AuthError::WrongCredentials);
         }
         let token = self
-            .open_admin_session(user.id, Some(&user.password_hash))
+            .open_admin_sign_in(user.id, Some(&user.password_hash))
             .await?;
         let user = AdminUser {
             user_id: user.id,
@@ -116,13 +116,13 @@ impl AuthService {
         Ok((token, user))
     }
 
-    pub async fn start_admin_session(&self, user: &AdminUser) -> Result<String, AuthError> {
-        self.open_admin_session(user.user_id, None).await
+    pub async fn start_admin_sign_in(&self, user: &AdminUser) -> Result<String, AuthError> {
+        self.open_admin_sign_in(user.user_id, None).await
     }
 
     /// With `verified_hash`, fails if the password changed since it was checked.
     #[tracing::instrument(skip(self, verified_hash))]
-    async fn open_admin_session(
+    async fn open_admin_sign_in(
         &self,
         user_id: i64,
         verified_hash: Option<&str>,
@@ -132,10 +132,10 @@ impl AuthService {
         let token_hash = token::digest(&token);
         let token_hash = token_hash.as_slice();
         let id = self.db.new_id()?;
-        let limits = self.admin_session_limits();
-        let expires_at = now.saturating_add(AdminSessionLimits::ms(limits.idle.min(limits.max)));
+        let limits = self.admin_sign_in_limits();
+        let expires_at = now.saturating_add(AdminSignInLimits::ms(limits.idle.min(limits.max)));
         let inserted = sqlx::query!(
-            "INSERT INTO admin_sessions (id, user_id, token_hash, created_at, expires_at)
+            "INSERT INTO admin_sign_ins (id, user_id, token_hash, created_at, expires_at)
              SELECT ?1, id, ?2, ?3, ?4 FROM users
              WHERE id = ?5 AND (?6 IS NULL OR password_hash = ?6)",
             id,
@@ -145,33 +145,33 @@ impl AuthService {
             user_id,
             verified_hash,
         )
-        .with_operation("INSERT", "admin_sessions")
+        .with_operation("INSERT", "admin_sign_ins")
         .execute(self.db.pool())
         .await?
         .rows_affected();
         if inserted == 0 {
-            return Err(AuthError::InvalidCredentials);
+            return Err(AuthError::WrongCredentials);
         }
         Ok(token)
     }
 
     /// Extends the idle deadline, capped at the absolute one.
     #[tracing::instrument(skip_all, fields(user_id), err(level = "info"))]
-    pub async fn authenticate_admin_session(&self, token: &str) -> Result<AdminUser, AuthError> {
+    pub async fn authenticate_admin_sign_in(&self, token: &str) -> Result<AdminUser, AuthError> {
         if !token::is_well_formed(token) {
             return Err(AuthError::InvalidToken);
         }
         let token_hash = token::digest(token);
         let token_hash = token_hash.as_slice();
         let now = now_ms();
-        let limits = self.admin_session_limits();
-        let idle_ms = AdminSessionLimits::ms(limits.idle);
-        let max_ms = AdminSessionLimits::ms(limits.max);
+        let limits = self.admin_sign_in_limits();
+        let idle_ms = AdminSignInLimits::ms(limits.idle);
+        let max_ms = AdminSignInLimits::ms(limits.max);
 
         let row = sqlx::query!(
             r#"SELECT s.id AS "session_id!", u.id AS "user_id!", u.username AS "username!",
                       u.admin_theme, u.admin_shortcuts AS "admin_shortcuts!: bool"
-               FROM admin_sessions s
+               FROM admin_sign_ins s
                JOIN users u ON u.id = s.user_id
                WHERE s.token_hash = ?1 AND s.expires_at > ?2 AND s.created_at + ?3 > ?2
                  AND u.is_admin = 1"#,
@@ -179,7 +179,7 @@ impl AuthService {
             now,
             max_ms,
         )
-        .with_operation("SELECT", "admin_sessions")
+        .with_operation("SELECT", "admin_sign_ins")
         .fetch_optional(self.db.pool())
         .await?
         .ok_or(AuthError::InvalidToken)?;
@@ -187,12 +187,12 @@ impl AuthService {
 
         let renewed_until = now.saturating_add(idle_ms);
         sqlx::query!(
-            "UPDATE admin_sessions SET expires_at = MIN(?1, created_at + ?2) WHERE id = ?3",
+            "UPDATE admin_sign_ins SET expires_at = MIN(?1, created_at + ?2) WHERE id = ?3",
             renewed_until,
             max_ms,
             row.session_id,
         )
-        .with_operation("UPDATE", "admin_sessions")
+        .with_operation("UPDATE", "admin_sign_ins")
         .execute(self.db.pool())
         .await?;
 
@@ -229,53 +229,50 @@ impl AuthService {
 
     /// Returns how many were removed.
     #[tracing::instrument(skip(self), err(level = "info"))]
-    pub async fn purge_expired_admin_sessions(&self) -> Result<u64, AuthError> {
+    pub async fn purge_expired_admin_sign_ins(&self) -> Result<u64, AuthError> {
         let now = now_ms();
-        let max_ms = AdminSessionLimits::ms(self.admin_session_limits().max);
+        let max_ms = AdminSignInLimits::ms(self.admin_sign_in_limits().max);
         Ok(sqlx::query!(
-            "DELETE FROM admin_sessions WHERE expires_at <= ?1 OR created_at + ?2 <= ?1",
+            "DELETE FROM admin_sign_ins WHERE expires_at <= ?1 OR created_at + ?2 <= ?1",
             now,
             max_ms,
         )
-        .with_operation("DELETE", "admin_sessions")
+        .with_operation("DELETE", "admin_sign_ins")
         .execute(self.db.pool())
         .await?
         .rows_affected())
     }
 
     #[tracing::instrument(skip(self), err(level = "info"))]
-    pub async fn admin_sessions(
-        &self,
-        user_id: i64,
-    ) -> Result<Vec<AdminSessionSummary>, AuthError> {
+    pub async fn admin_sign_ins(&self, user_id: i64) -> Result<Vec<AdminSignInSummary>, AuthError> {
         let now = now_ms();
-        let max_ms = AdminSessionLimits::ms(self.admin_session_limits().max);
+        let max_ms = AdminSignInLimits::ms(self.admin_sign_in_limits().max);
         Ok(sqlx::query_as!(
-            AdminSessionSummary,
-            r#"SELECT id AS "id!", created_at, expires_at FROM admin_sessions
+            AdminSignInSummary,
+            r#"SELECT id AS "id!", created_at, expires_at FROM admin_sign_ins
                WHERE user_id = ?1 AND expires_at > ?2 AND created_at + ?3 > ?2
                ORDER BY created_at DESC"#,
             user_id,
             now,
             max_ms,
         )
-        .with_operation("SELECT", "admin_sessions")
+        .with_operation("SELECT", "admin_sign_ins")
         .fetch_all(self.db.pool())
         .await?)
     }
 
     #[tracing::instrument(skip(self), err(level = "info"))]
-    pub async fn end_admin_session_by_id(
+    pub async fn end_admin_sign_in_by_id(
         &self,
         user_id: i64,
         session_id: i64,
     ) -> Result<bool, AuthError> {
         let deleted = sqlx::query!(
-            "DELETE FROM admin_sessions WHERE id = ? AND user_id = ?",
+            "DELETE FROM admin_sign_ins WHERE id = ? AND user_id = ?",
             session_id,
             user_id,
         )
-        .with_operation("DELETE", "admin_sessions")
+        .with_operation("DELETE", "admin_sign_ins")
         .execute(self.db.pool())
         .await?
         .rows_affected();
@@ -283,14 +280,14 @@ impl AuthService {
     }
 
     #[tracing::instrument(skip_all)]
-    pub async fn end_admin_session(&self, token: &str) -> Result<(), AuthError> {
+    pub async fn end_admin_sign_in(&self, token: &str) -> Result<(), AuthError> {
         let token_hash = token::digest(token);
         let token_hash = token_hash.as_slice();
         sqlx::query!(
-            "DELETE FROM admin_sessions WHERE token_hash = ?",
+            "DELETE FROM admin_sign_ins WHERE token_hash = ?",
             token_hash
         )
-        .with_operation("DELETE", "admin_sessions")
+        .with_operation("DELETE", "admin_sign_ins")
         .execute(self.db.pool())
         .await?;
         Ok(())
@@ -305,7 +302,7 @@ mod tests {
     use crate::auth::tests::service;
 
     async fn expires_at(auth: &AuthService) -> i64 {
-        sqlx::query_scalar("SELECT expires_at FROM admin_sessions")
+        sqlx::query_scalar("SELECT expires_at FROM admin_sign_ins")
             .fetch_one(auth.db.pool())
             .await
             .unwrap()
@@ -318,36 +315,36 @@ mod tests {
             .create_first_admin(auth.setup_code(), "root", "password")
             .await
             .unwrap();
-        let token = auth.start_admin_session(&admin).await.unwrap();
-        let limits = AuthSettings::default().admin_session_limits();
-        let idle_ms = AdminSessionLimits::ms(limits.idle);
-        let max_ms = AdminSessionLimits::ms(limits.max);
+        let token = auth.start_admin_sign_in(&admin).await.unwrap();
+        let limits = AuthSettings::default().admin_sign_in_limits();
+        let idle_ms = AdminSignInLimits::ms(limits.idle);
+        let max_ms = AdminSignInLimits::ms(limits.max);
 
         let soon = now_ms() + 1_000;
-        sqlx::query("UPDATE admin_sessions SET expires_at = ?")
+        sqlx::query("UPDATE admin_sign_ins SET expires_at = ?")
             .bind(soon)
             .execute(auth.db.pool())
             .await
             .unwrap();
-        auth.authenticate_admin_session(&token).await.unwrap();
+        auth.authenticate_admin_sign_in(&token).await.unwrap();
         assert!(expires_at(&auth).await >= soon - 1_000 + idle_ms);
 
         let created_at = now_ms() - max_ms + 60_000;
-        sqlx::query("UPDATE admin_sessions SET created_at = ?")
+        sqlx::query("UPDATE admin_sign_ins SET created_at = ?")
             .bind(created_at)
             .execute(auth.db.pool())
             .await
             .unwrap();
-        auth.authenticate_admin_session(&token).await.unwrap();
+        auth.authenticate_admin_sign_in(&token).await.unwrap();
         assert_eq!(expires_at(&auth).await, created_at + max_ms);
 
-        sqlx::query("UPDATE admin_sessions SET created_at = ?, expires_at = ?")
+        sqlx::query("UPDATE admin_sign_ins SET created_at = ?, expires_at = ?")
             .bind(now_ms() - max_ms)
             .bind(now_ms() + idle_ms)
             .execute(auth.db.pool())
             .await
             .unwrap();
-        assert!(auth.authenticate_admin_session(&token).await.is_err());
+        assert!(auth.authenticate_admin_sign_in(&token).await.is_err());
     }
 
     #[tokio::test]
@@ -403,12 +400,12 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn admin_login_rejects_non_admins_like_wrong_passwords() {
+    async fn admin_sign_in_rejects_non_admins_like_wrong_passwords() {
         let auth = service().await;
         auth.create_user("alice", "password", false).await.unwrap();
 
-        let err = auth.admin_login("alice", "password").await.unwrap_err();
-        assert!(matches!(err, AuthError::InvalidCredentials), "{err}");
+        let err = auth.admin_sign_in("alice", "password").await.unwrap_err();
+        assert!(matches!(err, AuthError::WrongCredentials), "{err}");
     }
 
     #[tokio::test]
@@ -419,28 +416,28 @@ mod tests {
             .await
             .unwrap();
 
-        let (token, user) = auth.admin_login("root", "password").await.unwrap();
+        let (token, user) = auth.admin_sign_in("root", "password").await.unwrap();
         assert_eq!(user, admin);
         assert_eq!(
-            auth.authenticate_admin_session(&token).await.unwrap(),
+            auth.authenticate_admin_sign_in(&token).await.unwrap(),
             admin
         );
-        auth.end_admin_session(&token).await.unwrap();
-        assert!(auth.authenticate_admin_session(&token).await.is_err());
+        auth.end_admin_sign_in(&token).await.unwrap();
+        assert!(auth.authenticate_admin_sign_in(&token).await.is_err());
 
-        let expired = auth.start_admin_session(&admin).await.unwrap();
-        sqlx::query("UPDATE admin_sessions SET expires_at = 0")
+        let expired = auth.start_admin_sign_in(&admin).await.unwrap();
+        sqlx::query("UPDATE admin_sign_ins SET expires_at = 0")
             .execute(auth.db.pool())
             .await
             .unwrap();
-        assert!(auth.authenticate_admin_session(&expired).await.is_err());
+        assert!(auth.authenticate_admin_sign_in(&expired).await.is_err());
 
-        let demoted = auth.start_admin_session(&admin).await.unwrap();
+        let demoted = auth.start_admin_sign_in(&admin).await.unwrap();
         sqlx::query("UPDATE users SET is_admin = 0")
             .execute(auth.db.pool())
             .await
             .unwrap();
-        assert!(auth.authenticate_admin_session(&demoted).await.is_err());
+        assert!(auth.authenticate_admin_sign_in(&demoted).await.is_err());
     }
 
     #[tokio::test]
@@ -450,23 +447,23 @@ mod tests {
             .create_first_admin(auth.setup_code(), "root", "password")
             .await
             .unwrap();
-        let idle = auth.start_admin_session(&admin).await.unwrap();
-        let too_old = auth.start_admin_session(&admin).await.unwrap();
-        let alive = auth.start_admin_session(&admin).await.unwrap();
+        let idle = auth.start_admin_sign_in(&admin).await.unwrap();
+        let too_old = auth.start_admin_sign_in(&admin).await.unwrap();
+        let alive = auth.start_admin_sign_in(&admin).await.unwrap();
         let hash = |token: &str| token::digest(token).to_vec();
-        sqlx::query("UPDATE admin_sessions SET expires_at = 0 WHERE token_hash = ?")
+        sqlx::query("UPDATE admin_sign_ins SET expires_at = 0 WHERE token_hash = ?")
             .bind(hash(&idle))
             .execute(auth.db.pool())
             .await
             .unwrap();
-        sqlx::query("UPDATE admin_sessions SET created_at = 0 WHERE token_hash = ?")
+        sqlx::query("UPDATE admin_sign_ins SET created_at = 0 WHERE token_hash = ?")
             .bind(hash(&too_old))
             .execute(auth.db.pool())
             .await
             .unwrap();
 
-        assert_eq!(auth.purge_expired_admin_sessions().await.unwrap(), 2);
-        assert!(auth.authenticate_admin_session(&alive).await.is_ok());
-        assert_eq!(auth.purge_expired_admin_sessions().await.unwrap(), 0);
+        assert_eq!(auth.purge_expired_admin_sign_ins().await.unwrap(), 2);
+        assert!(auth.authenticate_admin_sign_in(&alive).await.is_ok());
+        assert_eq!(auth.purge_expired_admin_sign_ins().await.unwrap(), 0);
     }
 }

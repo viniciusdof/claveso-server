@@ -12,12 +12,12 @@
 <h2 class="mt-9 mb-3">Listening <span class="text-faint">{% if !listening.is_empty() %}{{ listening.len() }} {% if listening.len() == 1 %}session{% else %}sessions{% endif %}{% endif %}</span></h2>
 {% include "admin/now/listening.html" %}
 
-<h2 class="mt-9 mb-3">Collection <span class="text-faint">recently added</span></h2>
+<h2 class="mt-9 mb-3">On this server <span class="text-faint">recently added</span></h2>
 <div class="flex flex-wrap gap-10 border-b border-line pb-5">
   <div><b class="mono block text-[1.75rem] leading-tight font-medium">{{ tracks }}</b><span class="text-xs text-soft">tracks</span></div>
   <div><b class="mono block text-[1.75rem] leading-tight font-medium">{{ albums }}</b><span class="text-xs text-soft">albums</span></div>
   <div><b class="mono block text-[1.75rem] leading-tight font-medium">{{ libraries }}</b><span class="text-xs text-soft">libraries</span></div>
-  <div><b class="mono block text-[1.75rem] leading-tight font-medium">{{ people }}</b><span class="text-xs text-soft">people</span></div>
+  <div><b class="mono block text-[1.75rem] leading-tight font-medium">{{ users }}</b><span class="text-xs text-soft">users</span></div>
 </div>
 {% if recent.is_empty() %}
 <p class="mt-4 text-soft">Nothing here yet. The next scan will pick albums up.</p>

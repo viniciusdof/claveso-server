@@ -51,6 +51,10 @@ pub struct ServerFeatures {
     pub openapi: bool,
     /// Background loudness and waveform analysis.
     pub analysis: bool,
+    /// Shared devices any user can claim with `transfer_to`.
+    pub shared_devices: bool,
+    /// Sessions with invited members.
+    pub jam: bool,
 }
 
 /// Server metadata and capabilities.
@@ -96,6 +100,8 @@ mod tests {
                 transcoding: false,
                 openapi: true,
                 analysis: false,
+                shared_devices: true,
+                jam: true,
             },
         };
 

@@ -8,6 +8,7 @@
     "include": [
       "crates/claveso-server/static/admin.js",
       "crates/claveso-server/static/split.js",
+      "crates/claveso-server/static/components.js",
       "crates/claveso-server/tests/admin/"
     ],
     "lineWidth": 100
@@ -16,6 +17,7 @@
     "include": [
       "crates/claveso-server/static/admin.js",
       "crates/claveso-server/static/split.js",
+      "crates/claveso-server/static/components.js",
       "crates/claveso-server/tests/admin/"
     ]
   }

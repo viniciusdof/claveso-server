@@ -6,7 +6,7 @@ use axum::response::{IntoResponse, Redirect, Response};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use super::{AdminSession, Fields, Shell, format_utc, render};
+use super::{AdminSignIn, Fields, Shell, format_utc, render};
 use crate::http::error::HttpError;
 use crate::settings::{AuditEntry, SettingChange, SettingKey, Settings, SettingsError};
 use crate::state::AppState;
@@ -28,9 +28,9 @@ fn keys(section: &str) -> &'static [SettingKey] {
     match section {
         "security" => &[
             SettingKey::MinPasswordChars,
-            SettingKey::LoginAttemptsPerMinute,
-            SettingKey::AdminSessionIdleMinutes,
-            SettingKey::AdminSessionMaxHours,
+            SettingKey::SignInAttemptsPerMinute,
+            SettingKey::AdminSignInIdleMinutes,
+            SettingKey::AdminSignInMaxHours,
             SettingKey::DeviceTokenIdleDays,
         ],
         "scanning" => &[SettingKey::ScanIntervalMinutes],
@@ -69,16 +69,16 @@ const fn describe(key: SettingKey) -> (&'static str, &'static str) {
             "Minimum password length",
             "Applies to passwords set from now on.",
         ),
-        SettingKey::LoginAttemptsPerMinute => (
+        SettingKey::SignInAttemptsPerMinute => (
             "Sign-in attempts per minute",
-            "Per client address, counted separately for API login, admin login, setup and password changes.",
+            "Per client address, counted separately for app sign-ins, admin sign-ins, setup and password changes.",
         ),
-        SettingKey::AdminSessionIdleMinutes => (
+        SettingKey::AdminSignInIdleMinutes => (
             "Admin idle timeout (minutes)",
             "Signs an admin out after this long without activity.",
         ),
-        SettingKey::AdminSessionMaxHours => (
-            "Admin session lifetime (hours)",
+        SettingKey::AdminSignInMaxHours => (
+            "Admin sign-in lifetime (hours)",
             "Signs an admin out this long after signing in, even when active.",
         ),
         SettingKey::DeviceTokenIdleDays => (
@@ -104,7 +104,7 @@ const fn describe(key: SettingKey) -> (&'static str, &'static str) {
         ),
         SettingKey::CoverCacheMaxMb => (
             "Cover cache limit (MiB)",
-            "The oldest thumbnails are removed above this size; 0 means no limit.",
+            "The oldest cover thumbnails are removed above this size; 0 means no limit.",
         ),
         SettingKey::TranscodeCacheMaxMb => (
             "Transcode cache limit (MiB)",
@@ -112,7 +112,7 @@ const fn describe(key: SettingKey) -> (&'static str, &'static str) {
         ),
         SettingKey::HistoryRetentionDays => (
             "Listening history retention (days)",
-            "Playbacks older than this are deleted; 0 keeps them forever.",
+            "Listening history older than this is deleted; 0 keeps it forever.",
         ),
         SettingKey::PresenceGraceSecs => (
             "Reconnect grace period (seconds)",
@@ -132,9 +132,9 @@ const fn describe(key: SettingKey) -> (&'static str, &'static str) {
 const fn minimum(key: SettingKey) -> u32 {
     match key {
         SettingKey::MinPasswordChars
-        | SettingKey::LoginAttemptsPerMinute
-        | SettingKey::AdminSessionIdleMinutes
-        | SettingKey::AdminSessionMaxHours
+        | SettingKey::SignInAttemptsPerMinute
+        | SettingKey::AdminSignInIdleMinutes
+        | SettingKey::AdminSignInMaxHours
         | SettingKey::MaxConcurrentTranscodes => 1,
         _ => 0,
     }
@@ -204,7 +204,7 @@ struct ListField {
 
 fn lede(section: &str) -> &'static str {
     match section {
-        "security" => "How long passwords, admin sessions and devices stay valid.",
+        "security" => "How long passwords, admin sign-ins and devices stay valid.",
         "scanning" => "How often Claveso walks your folders for new or changed files.",
         "tags" => {
             "When one tag holds several names, Claveso splits it so each artist gets their own page."
@@ -349,13 +349,13 @@ pub(super) async fn index() -> Response {
 
 pub(super) async fn page(
     State(state): State<AppState>,
-    session: AdminSession,
+    admin: AdminSignIn,
     Path(section): Path<String>,
     Query(query): Query<PageQuery>,
 ) -> Response {
     match section.as_str() {
-        "history" => return history_page(&state, &session, &query).await,
-        "server" => return server_page(State(state), session).await,
+        "history" => return history_page(&state, &admin, &query).await,
+        "server" => return server_page(State(state), admin).await,
         _ if known(&section) => {}
         _ => return HttpError::not_found("No such setting").into_response(),
     }
@@ -379,7 +379,7 @@ pub(super) async fn page(
         Err(err) => return HttpError::internal(&err).into_response(),
     };
     let mut page = settings_page(
-        Shell::of(&session, "settings"),
+        Shell::of(&admin, "settings"),
         active,
         &state.settings().current(),
         None,
@@ -414,7 +414,7 @@ fn changes(active: &str, form: &Fields) -> Result<Vec<SettingChange>, (SettingKe
 
 pub(super) async fn save(
     State(state): State<AppState>,
-    session: AdminSession,
+    admin: AdminSignIn,
     Path(section): Path<String>,
     Form(fields): Form<Vec<(String, String)>>,
 ) -> Response {
@@ -428,11 +428,7 @@ pub(super) async fn save(
     let form = Fields(fields);
     let current = state.settings().current();
     let rejected = match changes(active, &form) {
-        Ok(changes) => match state
-            .settings()
-            .update(session.user.user_id, &changes)
-            .await
-        {
+        Ok(changes) => match state.settings().update(admin.user.user_id, &changes).await {
             Ok(_) => {
                 return Redirect::to(&format!("/admin/settings/{active}?saved=true"))
                     .into_response();
@@ -449,7 +445,7 @@ pub(super) async fn save(
                 Err(err) => return err.into_response(),
             };
             let mut page = settings_page(
-                Shell::of(&session, "settings"),
+                Shell::of(&admin, "settings"),
                 active,
                 &current,
                 Some(&form),
@@ -463,7 +459,7 @@ pub(super) async fn save(
     }
 }
 
-async fn history_page(state: &AppState, session: &AdminSession, query: &PageQuery) -> Response {
+async fn history_page(state: &AppState, admin: &AdminSignIn, query: &PageQuery) -> Response {
     let section = query
         .section
         .as_deref()
@@ -483,7 +479,7 @@ async fn history_page(state: &AppState, session: &AdminSession, query: &PageQuer
         Ok((entries, total)) => render(
             StatusCode::OK,
             &HistoryPage {
-                shell: Shell::of(session, "settings"),
+                shell: Shell::of(admin, "settings"),
                 section,
                 entries: entries
                     .into_iter()
@@ -497,12 +493,12 @@ async fn history_page(state: &AppState, session: &AdminSession, query: &PageQuer
     }
 }
 
-async fn server_page(State(state): State<AppState>, session: AdminSession) -> Response {
+async fn server_page(State(state): State<AppState>, admin: AdminSignIn) -> Response {
     match super::server::view(&state).await {
         Ok(view) => render(
             StatusCode::OK,
             &ServerPage {
-                shell: Shell::of(&session, "settings"),
+                shell: Shell::of(&admin, "settings"),
                 sections: links("server"),
                 start_notes: view.start_notes,
                 warnings: view.warnings,

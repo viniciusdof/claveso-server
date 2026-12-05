@@ -87,7 +87,7 @@ pub(super) fn query(rules: &SmartRules, user_id: i64, now: i64) -> QueryBuilder<
         "WITH stats AS (
             SELECT track_id, SUM(kind = 'play') AS plays, SUM(kind = 'skip') AS skips,
                    MAX(CASE WHEN kind = 'play' THEN started_at END) AS last_played
-            FROM playback_events WHERE track_id IS NOT NULL AND user_id = ",
+            FROM history_entries WHERE track_id IS NOT NULL AND user_id = ",
     );
     q.push_bind(user_id);
     // Materialized so random() is drawn once per track for both window functions.
@@ -416,9 +416,9 @@ mod tests {
             &tagged("Hidden", "Ann", Some("Secret"), "Jazz", Some("1958")),
         );
 
-        let music = libraries.create("Music", &music).await.unwrap();
+        let music = libraries.create("Music", &music, None).await.unwrap();
         libraries.set_access(music, &[alice, bob]).await.unwrap();
-        let hidden_library = libraries.create("Other", &other).await.unwrap();
+        let hidden_library = libraries.create("Other", &other, None).await.unwrap();
         libraries.set_access(hidden_library, &[bob]).await.unwrap();
         for id in [music, hidden_library] {
             scan(&db, &libraries.get(id).await.unwrap()).await;
@@ -448,7 +448,7 @@ mod tests {
             (bob, "50%_off", "play", days_ago(1)),
         ] {
             sqlx::query(
-                "INSERT INTO playback_events
+                "INSERT INTO history_entries
                (id, client_id, user_id, track_id, kind, started_at, listened_ms, created_at)
              SELECT ?, randomblob(16), ?, id, ?, ?, 1000, ? FROM tracks WHERE title = ?",
             )

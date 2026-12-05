@@ -9,7 +9,7 @@ mod tags;
 pub use artwork::{ArtworkError, ArtworkService, CoverSource, Image};
 pub use browse::PageRequest;
 pub use claveso_protocol::{ScanReport, ScanStatus};
-pub use overview::{AlbumCard, CollectionTotals, ProblemCounts, TrackCard};
+pub use overview::{AlbumCard, LibraryTotals, ProblemCounts, TrackCard};
 pub use scan::ScanError;
 pub use scanner::{ScanTrigger, Scanner};
 pub use tags::{audio_content_type, embedded_lyrics, is_audio};
@@ -192,6 +192,28 @@ impl CatalogService {
         .await?;
         Ok(usize::try_from(found).is_ok_and(|found| found == distinct.len()))
     }
+
+    #[tracing::instrument(skip(self, track_ids), fields(tracks = track_ids.len()), err(level = "info"))]
+    pub async fn album_has_any(
+        &self,
+        album_id: i64,
+        track_ids: &[i64],
+    ) -> Result<bool, sqlx::Error> {
+        if track_ids.is_empty() {
+            return Ok(false);
+        }
+        let ids = serde_json::Value::from(track_ids.to_vec()).to_string();
+        sqlx::query_scalar!(
+            r#"SELECT EXISTS (SELECT 1 FROM tracks
+                              WHERE album_id = ?1 AND id IN (SELECT value FROM json_each(?2)))
+                 AS "found!: bool""#,
+            album_id,
+            ids,
+        )
+        .with_operation("SELECT", "tracks")
+        .fetch_one(self.db.pool())
+        .await
+    }
 }
 
 #[cfg(test)]
@@ -219,7 +241,7 @@ mod tests {
         let db = Database::open_in_memory().await.unwrap();
         let libraries = LibraryService::new(db.clone());
         let id = libraries
-            .create("Music", root.to_str().unwrap())
+            .create("Music", root.to_str().unwrap(), None)
             .await
             .unwrap();
         let library = libraries.get(id).await.unwrap();

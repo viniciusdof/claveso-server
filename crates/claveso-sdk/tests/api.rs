@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use claveso_sdk::protocol::Id;
 use claveso_sdk::protocol::{
-    ArtistListQuery, Condition, ListQuery, NumberMatch, PageQuery, PlaybackEvent, PlaybackKind,
+    ArtistListQuery, Condition, HistoryKind, ListQuery, NewHistoryEntry, NumberMatch, PageQuery,
     Rule, ScanStatus, SearchQuery, SmartRules,
 };
 use claveso_sdk::{Client, SdkError};
@@ -18,11 +18,11 @@ async fn logs_in_browses_and_streams() {
     assert_eq!(client.info().await.unwrap().api_version, "v1");
     assert!(matches!(client.me().await, Err(SdkError::Unauthorized(_))));
     assert!(matches!(
-        client.login("alice", "wrong", "phone").await,
+        client.sign_in("alice", "wrong", "phone").await,
         Err(SdkError::Unauthorized(_))
     ));
-    let login = client.login("alice", "password", "phone").await.unwrap();
-    assert_eq!(client.token(), Some(login.token.as_str()));
+    let sign_in = client.sign_in("alice", "password", "phone").await.unwrap();
+    assert_eq!(client.token(), Some(sign_in.token.as_str()));
     assert_eq!(client.me().await.unwrap().username, "alice");
     assert_eq!(client.libraries().await.unwrap().len(), 1);
 
@@ -88,7 +88,7 @@ async fn logs_in_browses_and_streams() {
 async fn edits_playlists() {
     let server = server("playlists").await.unwrap();
     let mut client = Client::builder(&server.url).build().unwrap();
-    client.login("alice", "password", "phone").await.unwrap();
+    client.sign_in("alice", "password", "phone").await.unwrap();
     let album = client.albums(&ListQuery::default()).await.unwrap().items[0].id;
     let track = client.album(album).await.unwrap().tracks[0].id;
 
@@ -129,7 +129,7 @@ async fn edits_playlists() {
 async fn keeps_smart_playlists_in_sync_with_their_rules() {
     let server = server("smart").await.unwrap();
     let mut client = Client::builder(&server.url).build().unwrap();
-    client.login("alice", "password", "phone").await.unwrap();
+    client.sign_in("alice", "password", "phone").await.unwrap();
     let rules = |op| SmartRules {
         matches: Rule::Where(Condition::DurationMs(op)),
         sort: vec![],
@@ -163,12 +163,12 @@ async fn manages_the_account_and_devices() {
     let server = server("account").await.unwrap();
     let mut phone = Client::builder(&server.url).build().unwrap();
     let mut laptop = Client::builder(&server.url).build().unwrap();
-    phone.login("alice", "password", "phone").await.unwrap();
-    let laptop_login = laptop.login("alice", "password", "laptop").await.unwrap();
+    phone.sign_in("alice", "password", "phone").await.unwrap();
+    let laptop_sign_in = laptop.sign_in("alice", "password", "laptop").await.unwrap();
 
     let devices = phone.devices().await.unwrap();
     assert_eq!(devices.len(), 2);
-    phone.revoke_device(laptop_login.device_id).await.unwrap();
+    phone.revoke_device(laptop_sign_in.device_id).await.unwrap();
     assert!(matches!(laptop.me().await, Err(SdkError::Unauthorized(_))));
 
     assert_eq!(
@@ -181,20 +181,20 @@ async fn manages_the_account_and_devices() {
         .unwrap();
     assert_eq!(phone.me().await.unwrap().username, "alicia");
 
-    phone.logout().await.unwrap();
+    phone.sign_out().await.unwrap();
     assert_eq!(phone.token(), None);
     assert!(matches!(phone.me().await, Err(SdkError::Unauthorized(_))));
     assert!(
-        matches!(laptop.logout().await, Err(SdkError::Unauthorized(_))),
+        matches!(laptop.sign_out().await, Err(SdkError::Unauthorized(_))),
         "the laptop was revoked"
     );
     assert_eq!(
         laptop.token(),
         None,
-        "a failed logout still forgets the token"
+        "a failed sign_out still forgets the token"
     );
     laptop
-        .login("alicia", "a-new-password", "laptop")
+        .sign_in("alicia", "a-new-password", "laptop")
         .await
         .unwrap();
 }
@@ -203,28 +203,28 @@ async fn manages_the_account_and_devices() {
 async fn records_history_and_lets_admins_scan() {
     let server = server("history").await.unwrap();
     let mut alice = Client::builder(&server.url).build().unwrap();
-    alice.login("alice", "password", "phone").await.unwrap();
+    alice.sign_in("alice", "password", "phone").await.unwrap();
     let library = alice.libraries().await.unwrap()[0].id;
     let albums = alice.albums(&ListQuery::default()).await.unwrap();
     let track = alice.album(albums.items[0].id).await.unwrap().tracks[0].id;
 
-    let event = PlaybackEvent {
+    let entry = NewHistoryEntry {
         client_id: "0b7f6e9c-1d2a-4c3b-8e4f-5a6b7c8d9e0f".to_owned(),
         track_id: track,
-        kind: PlaybackKind::Skip,
+        kind: HistoryKind::Skip,
         started_at: 1_000,
         listened_ms: 12_000,
     };
     let receipt = alice
-        .record_history(std::slice::from_ref(&event))
+        .record_history(std::slice::from_ref(&entry))
         .await
         .unwrap();
     assert_eq!((receipt.recorded, receipt.skipped), (1, 0));
-    let again = alice.record_history(&[event]).await.unwrap();
+    let again = alice.record_history(&[entry]).await.unwrap();
     assert_eq!((again.recorded, again.skipped), (0, 1));
     let history = alice.history(&PageQuery::default()).await.unwrap();
     assert_eq!(history.total, 1);
-    assert_eq!(history.items[0].kind, PlaybackKind::Skip);
+    assert_eq!(history.items[0].kind, HistoryKind::Skip);
     assert_eq!(history.items[0].track_id, Some(track));
 
     assert!(matches!(
@@ -232,7 +232,7 @@ async fn records_history_and_lets_admins_scan() {
         Err(SdkError::Api { status: 403, .. })
     ));
     let mut root = Client::builder(&server.url).build().unwrap();
-    root.login("root", "password", "laptop").await.unwrap();
+    root.sign_in("root", "password", "laptop").await.unwrap();
     assert!(matches!(
         root.library_scan(library).await.unwrap(),
         Some(ScanStatus::Finished { .. })

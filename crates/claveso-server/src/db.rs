@@ -418,7 +418,7 @@ mod tests {
         assert!(insert_track(83, 17).await.is_err());
 
         sqlx::query(
-            "INSERT INTO playback_events
+            "INSERT INTO history_entries
                  (id, client_id, user_id, track_id, kind, started_at, listened_ms, created_at)
              VALUES (97, zeroblob(16), 1, 81, 'play', ?, 1000, ?)",
         )
@@ -435,7 +435,7 @@ mod tests {
 
         assert_eq!(count(&db, "tracks").await, 1);
         let track_id: Option<i64> =
-            sqlx::query_scalar("SELECT track_id FROM playback_events WHERE id = 97")
+            sqlx::query_scalar("SELECT track_id FROM history_entries WHERE id = 97")
                 .fetch_one(db.pool())
                 .await
                 .unwrap();

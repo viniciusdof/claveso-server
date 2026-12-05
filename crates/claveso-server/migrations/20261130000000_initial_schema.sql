@@ -13,6 +13,7 @@ CREATE TABLE devices (
     id           INTEGER PRIMARY KEY,
     user_id      INTEGER NOT NULL REFERENCES users (id) ON DELETE CASCADE,
     name         TEXT    NOT NULL,
+    shared       INTEGER NOT NULL DEFAULT 0 CHECK (shared IN (0, 1)),
     token_hash   BLOB    NOT NULL UNIQUE CHECK (length(token_hash) = 32),
     created_at   INTEGER NOT NULL,
     last_seen_at INTEGER,
@@ -21,7 +22,7 @@ CREATE TABLE devices (
 
 CREATE INDEX devices_user_id_idx ON devices (user_id);
 
-CREATE TABLE admin_sessions (
+CREATE TABLE admin_sign_ins (
     id         INTEGER PRIMARY KEY,
     user_id    INTEGER NOT NULL REFERENCES users (id) ON DELETE CASCADE,
     token_hash BLOB    NOT NULL UNIQUE CHECK (length(token_hash) = 32),
@@ -29,8 +30,8 @@ CREATE TABLE admin_sessions (
     expires_at INTEGER NOT NULL
 ) STRICT;
 
-CREATE INDEX admin_sessions_user_id_idx ON admin_sessions (user_id);
-CREATE INDEX admin_sessions_expires_at_idx ON admin_sessions (expires_at);
+CREATE INDEX admin_sign_ins_user_id_idx ON admin_sign_ins (user_id);
+CREATE INDEX admin_sign_ins_expires_at_idx ON admin_sign_ins (expires_at);
 
 CREATE TABLE libraries (
     id         INTEGER PRIMARY KEY,
@@ -237,7 +238,7 @@ CREATE TABLE playlist_tracks (
 
 CREATE INDEX playlist_tracks_track_id_idx ON playlist_tracks (track_id);
 
-CREATE TABLE playback_events (
+CREATE TABLE history_entries (
     id          INTEGER PRIMARY KEY,
     client_id   BLOB    NOT NULL CHECK (length(client_id) = 16),
     user_id     INTEGER NOT NULL REFERENCES users (id) ON DELETE CASCADE,
@@ -250,9 +251,9 @@ CREATE TABLE playback_events (
     UNIQUE (user_id, client_id)
 ) STRICT;
 
-CREATE INDEX playback_events_user_id_started_at_idx ON playback_events (user_id, started_at);
-CREATE INDEX playback_events_track_id_idx ON playback_events (track_id);
-CREATE INDEX playback_events_device_id_idx ON playback_events (device_id);
+CREATE INDEX history_entries_user_id_started_at_idx ON history_entries (user_id, started_at);
+CREATE INDEX history_entries_track_id_idx ON history_entries (track_id);
+CREATE INDEX history_entries_device_id_idx ON history_entries (device_id);
 
 CREATE TABLE settings (
     key        TEXT    PRIMARY KEY,

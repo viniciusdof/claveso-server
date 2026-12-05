@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE devices SET shared = ? WHERE id = ? AND user_id = ? AND revoked_at IS NULL",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": []
+  },
+  "hash": "40e546a9ec19ceb5036a91dc14bad0054f366973ebfb1a5d04114a4d179685b4"
+}

@@ -18,7 +18,7 @@ pub const MAX_SEARCH_QUERY_CHARS: usize = 200;
 /// Cover sizes, in pixels of the longest side, the server renders.
 pub const COVER_SIZES: [u32; 2] = [256, 512];
 
-/// Most playbacks one history request may carry.
+/// Most entries one history request may carry.
 pub const MAX_HISTORY_BATCH: usize = 500;
 
 /// Longest device name, in characters.

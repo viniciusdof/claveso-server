@@ -9,7 +9,7 @@ use claveso_protocol::{
 use uuid::Uuid;
 
 use crate::auth::AuthUser;
-use crate::history::{HistoryError, NewPlayback};
+use crate::history::{HistoryError, NewEntry};
 use crate::http::catalog::page_request;
 use crate::http::error::{HttpError, field_error};
 use crate::state::AppState;
@@ -24,8 +24,8 @@ impl From<HistoryError> for HttpError {
     post,
     path = "/api/v1/history",
     operation_id = "recordHistory",
-    summary = "Record playbacks",
-    description = "Stores playbacks reported by this device. Safe to resend: a `client_id` is stored once.",
+    summary = "Record listening history",
+    description = "Stores history entries reported by this device. Safe to resend: a `client_id` is stored once.",
     tag = "history",
     security(("bearer_auth" = [])),
     request_body = RecordHistoryRequest,
@@ -42,32 +42,32 @@ pub async fn record(
     body: Result<Json<RecordHistoryRequest>, JsonRejection>,
 ) -> Result<Json<ApiResponse<HistoryReceipt>>, HttpError> {
     let Json(request) = body?;
-    if !(1..=MAX_HISTORY_BATCH).contains(&request.events.len()) {
+    if !(1..=MAX_HISTORY_BATCH).contains(&request.entries.len()) {
         return Err(HttpError::validation(vec![field_error(
-            "events",
+            "entries",
             "out_of_range",
-            &format!("Must hold 1 to {MAX_HISTORY_BATCH} playbacks"),
+            &format!("Must hold 1 to {MAX_HISTORY_BATCH} entries"),
         )]));
     }
     let mut details = Vec::new();
-    let mut playbacks = Vec::with_capacity(request.events.len());
-    for (index, event) in request.events.into_iter().enumerate() {
-        let client_id = Uuid::parse_str(&event.client_id);
-        let listened_ms = i64::try_from(event.listened_ms);
+    let mut entries = Vec::with_capacity(request.entries.len());
+    for (index, entry) in request.entries.into_iter().enumerate() {
+        let client_id = Uuid::parse_str(&entry.client_id);
+        let listened_ms = i64::try_from(entry.listened_ms);
         if client_id.is_err() {
-            let field = format!("events[{index}].client_id");
+            let field = format!("entries[{index}].client_id");
             details.push(field_error(&field, "invalid", "Must be a UUID"));
         }
         if listened_ms.is_err() {
-            let field = format!("events[{index}].listened_ms");
+            let field = format!("entries[{index}].listened_ms");
             details.push(field_error(&field, "out_of_range", "Too large"));
         }
         if let (Ok(client_id), Ok(listened_ms)) = (client_id, listened_ms) {
-            playbacks.push(NewPlayback {
+            entries.push(NewEntry {
                 client_id,
-                track_id: event.track_id.get(),
-                kind: event.kind,
-                started_at: event.started_at,
+                track_id: entry.track_id.get(),
+                kind: entry.kind,
+                started_at: entry.started_at,
                 listened_ms,
             });
         }
@@ -75,11 +75,12 @@ pub async fn record(
     if !details.is_empty() {
         return Err(HttpError::validation(details));
     }
+    let access = state.connect().access(user.user_id, user.device_id);
     let recorded = state
         .history()
-        .record(user.user_id, user.device_id, &playbacks)
+        .record(access.listener, user.device_id, &access.queued, &entries)
         .await?;
-    let skipped = playbacks.len() - recorded;
+    let skipped = entries.len() - recorded;
     state.metrics().history(recorded as u64, skipped as u64);
     Ok(Json(ApiResponse::new(HistoryReceipt {
         recorded: u32::try_from(recorded).unwrap_or(u32::MAX),
@@ -91,13 +92,13 @@ pub async fn record(
     get,
     path = "/api/v1/history",
     operation_id = "listHistory",
-    summary = "List the user's playbacks",
+    summary = "List the user's listening history",
     description = "Newest first.",
     tag = "history",
     security(("bearer_auth" = [])),
     params(PageQuery),
     responses(
-        (status = 200, description = "One page of playbacks", body = ApiResponse<Page<HistoryEntry>>),
+        (status = 200, description = "One page of history entries", body = ApiResponse<Page<HistoryEntry>>),
         (status = 400, description = "Malformed query string", body = ApiErrorResponse),
         (status = 401, description = "Missing, invalid or revoked token", body = ApiErrorResponse),
         (status = 422, description = "Invalid paging", body = ApiErrorResponse)
@@ -156,7 +157,7 @@ mod tests {
         (status, serde_json::from_slice(&bytes).unwrap())
     }
 
-    fn event(client_id: &str, track_id: &str, started_at: i64) -> Value {
+    fn entry(client_id: &str, track_id: &str, started_at: i64) -> Value {
         json!({
             "client_id": client_id,
             "track_id": track_id,
@@ -167,7 +168,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn playbacks_are_recorded_once_and_listed_newest_first() {
+    async fn entries_are_recorded_once_and_listed_newest_first() {
         let state = AppState::new(
             Config::default(),
             Settings::default(),
@@ -191,7 +192,11 @@ mod tests {
             "silence.flac",
             &[(ItemKey::TrackTitle, "One")],
         );
-        let library = state.libraries().create("Music", &root).await.unwrap();
+        let library = state
+            .libraries()
+            .create("Music", &root, None)
+            .await
+            .unwrap();
         state
             .libraries()
             .set_access(library, &[alice])
@@ -205,22 +210,22 @@ mod tests {
         let track = track.to_string();
         let (alice_token, alice_device) = state
             .auth()
-            .login("alice", "password", "phone")
+            .sign_in("alice", "password", "phone")
             .await
             .unwrap();
         let (bob_token, _) = state
             .auth()
-            .login("bob", "password", "phone")
+            .sign_in("bob", "password", "phone")
             .await
             .unwrap();
         let app = build_router(state).unwrap();
 
         let first = "6f1c1f0e-0000-4000-8000-000000000001";
         let second = "6f1c1f0e-0000-4000-8000-000000000002";
-        let batch = json!({ "events": [
-            event(first, &track, 1_000),
-            event(second, &track, 2_000),
-            event("6f1c1f0e-0000-4000-8000-000000000003", "42", 3_000),
+        let batch = json!({ "entries": [
+            entry(first, &track, 1_000),
+            entry(second, &track, 2_000),
+            entry("6f1c1f0e-0000-4000-8000-000000000003", "42", 3_000),
         ]});
         let (status, body) = call(&app, Method::POST, &alice_token, Some(batch.clone())).await;
         assert_eq!(status, StatusCode::OK);
@@ -232,7 +237,7 @@ mod tests {
             "resending stores nothing twice"
         );
         let foreign =
-            json!({ "events": [event("6f1c1f0e-0000-4000-8000-000000000004", &track, 4_000)] });
+            json!({ "entries": [entry("6f1c1f0e-0000-4000-8000-000000000004", &track, 4_000)] });
         let (_, body) = call(&app, Method::POST, &bob_token, Some(foreign)).await;
         assert_eq!(
             body["data"]["recorded"], 0,
@@ -248,11 +253,11 @@ mod tests {
         let (_, body) = call(&app, Method::GET, &bob_token, None).await;
         assert_eq!(body["data"]["total"], 0);
 
-        let invalid = json!({ "events": [event("not-a-uuid", &track, 1)] });
+        let invalid = json!({ "entries": [entry("not-a-uuid", &track, 1)] });
         let (status, body) = call(&app, Method::POST, &alice_token, Some(invalid)).await;
         assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
-        assert_eq!(body["error"]["details"][0]["field"], "events[0].client_id");
-        let empty = json!({ "events": [] });
+        assert_eq!(body["error"]["details"][0]["field"], "entries[0].client_id");
+        let empty = json!({ "entries": [] });
         assert_eq!(
             call(&app, Method::POST, &alice_token, Some(empty)).await.0,
             StatusCode::UNPROCESSABLE_ENTITY

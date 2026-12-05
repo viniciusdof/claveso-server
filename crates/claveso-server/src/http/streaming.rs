@@ -56,6 +56,7 @@ pub async fn stream_track(
 ) -> Result<Response, HttpError> {
     let Query(params) = params?;
     let track_id = id?.0.get();
+    let viewer = crate::http::catalog::track_viewer(&state, &user, track_id);
     // ServeFile ignores If-Range; a full response is always a valid answer to it.
     if request.headers().contains_key(header::IF_RANGE) {
         request.headers_mut().remove(header::RANGE);
@@ -70,7 +71,7 @@ pub async fn stream_track(
         })?;
         return transcode(
             &state,
-            user.user_id,
+            viewer,
             track_id,
             profile,
             params.start_ms.unwrap_or(0),
@@ -80,7 +81,7 @@ pub async fn stream_track(
     }
     let file = state
         .streaming()
-        .track_file(user.user_id, track_id)
+        .track_file(viewer, track_id)
         .await
         .map_err(|err| HttpError::internal(&err))?
         .ok_or_else(|| HttpError::not_found("Track not found"))?;
@@ -105,7 +106,7 @@ pub async fn stream_track(
 
 async fn transcode(
     state: &AppState,
-    user_id: i64,
+    viewer: Option<i64>,
     track_id: i64,
     profile: Profile,
     start_ms: u64,
@@ -114,7 +115,7 @@ async fn transcode(
     if request.method() == Method::HEAD {
         state
             .streaming()
-            .track_file(user_id, track_id)
+            .track_file(viewer, track_id)
             .await
             .map_err(|err| HttpError::internal(&err))?
             .ok_or_else(|| HttpError::not_found("Track not found"))?;
@@ -124,7 +125,7 @@ async fn transcode(
     }
     match state
         .streaming()
-        .transcode(user_id, track_id, profile, start_ms)
+        .transcode(viewer, track_id, profile, start_ms)
         .await
         .map_err(transcode_error)?
     {
@@ -148,7 +149,7 @@ async fn transcode(
             // Trimmed between the cache hit and opening it; encode now.
             match state
                 .streaming()
-                .transcode(user_id, track_id, profile, start_ms)
+                .transcode(viewer, track_id, profile, start_ms)
                 .await
                 .map_err(transcode_error)?
             {
@@ -257,16 +258,20 @@ mod tests {
             &[(ItemKey::TrackTitle, "One")],
         );
         let original = std::fs::read(dir.join("music/a/1.flac")).unwrap();
-        let id = state.libraries().create("Music", &root).await.unwrap();
+        let id = state
+            .libraries()
+            .create("Music", &root, None)
+            .await
+            .unwrap();
         state.libraries().set_access(id, &[alice]).await.unwrap();
         scan(state.db(), &state.libraries().get(id).await.unwrap()).await;
         let track_id: i64 = sqlx::query_scalar("SELECT id FROM tracks")
             .fetch_one(state.db().pool())
             .await
             .unwrap();
-        let login = |name| state.auth().login(name, "password", "phone");
-        let (alice, _) = login("alice").await.unwrap();
-        let (bob, _) = login("bob").await.unwrap();
+        let sign_in = |name| state.auth().sign_in(name, "password", "phone");
+        let (alice, _) = sign_in("alice").await.unwrap();
+        let (bob, _) = sign_in("bob").await.unwrap();
         Fixture {
             dir,
             app: build_router(state.clone()).unwrap(),

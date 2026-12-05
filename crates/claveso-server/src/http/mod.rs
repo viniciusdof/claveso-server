@@ -9,6 +9,7 @@ pub mod info;
 pub mod libraries;
 pub mod observe;
 pub mod playlists;
+pub mod session;
 pub mod streaming;
 
 use axum::http::HeaderValue;
@@ -57,11 +58,11 @@ impl Modify for SecurityAddon {
     components(schemas(ApiErrorResponse, ApiError, FieldError)),
     tags(
         (name = "system", description = "Health probes and server capability discovery"),
-        (name = "auth", description = "Device login and token management"),
+        (name = "auth", description = "Device sign-in and tokens"),
         (name = "library", description = "Music libraries"),
         (name = "catalog", description = "Artists, albums, tracks and search"),
         (name = "streaming", description = "Audio delivery"),
-        (name = "connect", description = "Real-time playback sessions"),
+        (name = "connect", description = "Real-time playback sessions, shared devices and Jams"),
         (name = "history", description = "Listening history"),
         (name = "playlists", description = "The user's playlists")
     )
@@ -79,8 +80,8 @@ pub fn build_router(state: AppState) -> Result<Router, ServerError> {
         .routes(routes!(health::healthz))
         .routes(routes!(health::readyz))
         .routes(routes!(info::server_info))
-        .routes(routes!(auth::login))
-        .routes(routes!(auth::logout))
+        .routes(routes!(auth::sign_in))
+        .routes(routes!(auth::sign_out))
         .routes(routes!(auth::current_user, auth::update_profile))
         .routes(routes!(auth::change_password))
         .routes(routes!(auth::list_devices))
@@ -97,6 +98,13 @@ pub fn build_router(state: AppState) -> Result<Router, ServerError> {
         .routes(routes!(catalog::get_track_lyrics))
         .routes(routes!(streaming::stream_track))
         .routes(routes!(connect::connect))
+        .routes(routes!(session::invite, session::invitations))
+        .routes(routes!(session::accept))
+        .routes(routes!(session::dismiss))
+        .routes(routes!(session::set_role))
+        .routes(routes!(session::remove_member))
+        .routes(routes!(session::end))
+        .routes(routes!(session::leave))
         .routes(routes!(history::record, history::list))
         .routes(routes!(catalog::search))
         .routes(routes!(playlists::list, playlists::create))
@@ -369,11 +377,11 @@ mod tests {
                 vec![sizes.join(" or ")],
             ),
             (
-                property("RecordHistoryRequest", "events"),
+                property("RecordHistoryRequest", "entries"),
                 vec![format!("1 to {MAX_HISTORY_BATCH}")],
             ),
             (
-                property("LoginRequest", "device_name"),
+                property("SignInRequest", "device_name"),
                 vec![format!("at most {MAX_DEVICE_NAME_CHARS} characters")],
             ),
             (

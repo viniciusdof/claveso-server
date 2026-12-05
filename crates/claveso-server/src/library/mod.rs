@@ -118,9 +118,14 @@ impl LibraryService {
         .ok_or(LibraryError::NotFound)
     }
 
-    /// Stores the canonical path, so symlinks and `..` cannot dodge the overlap check.
+    /// Stores the canonical path, so symlinks and `..` cannot dodge the overlap check; `listener` gets access in the same transaction.
     #[tracing::instrument(skip(self), err(level = "info"))]
-    pub async fn create(&self, name: &str, path: &str) -> Result<i64, LibraryError> {
+    pub async fn create(
+        &self,
+        name: &str,
+        path: &str,
+        listener: Option<i64>,
+    ) -> Result<i64, LibraryError> {
         let name = name.trim();
         if name.is_empty() {
             return Err(LibraryError::EmptyName);
@@ -147,6 +152,7 @@ impl LibraryService {
 
         let id = self.db.new_id()?;
         let now = now_ms();
+        let mut tx = self.db.begin_write().await?;
         let result = sqlx::query!(
             "INSERT INTO libraries (id, name, root_path, created_at, updated_at)
              VALUES (?, ?, ?, ?, ?)",
@@ -157,18 +163,28 @@ impl LibraryService {
             now,
         )
         .with_operation("INSERT", "libraries")
-        .execute(self.db.pool())
+        .execute(&mut tx)
         .await;
         match result {
-            Ok(_) => {
-                tracing::info!(library_id = %id, root, "library created");
-                Ok(id)
-            }
             Err(sqlx::Error::Database(err)) if err.is_unique_violation() => {
-                Err(LibraryError::NameTaken(name.to_owned()))
+                return Err(LibraryError::NameTaken(name.to_owned()));
             }
-            Err(err) => Err(err.into()),
+            result => result?,
+        };
+        if let Some(user_id) = listener {
+            sqlx::query!(
+                "INSERT INTO library_permissions (user_id, library_id, created_at) VALUES (?, ?, ?)",
+                user_id,
+                id,
+                now,
+            )
+            .with_operation("INSERT", "library_permissions")
+            .execute(&mut tx)
+            .await?;
         }
+        tx.commit().await?;
+        tracing::info!(library_id = %id, root, "library created");
+        Ok(id)
     }
 
     #[tracing::instrument(skip(self), err(level = "info"))]
@@ -522,7 +538,7 @@ mod tests {
         let music = dir.child("music");
 
         let dotted = format!("{}/music/../music/", dir.path());
-        let id = libraries.create(" Music ", &dotted).await.unwrap();
+        let id = libraries.create(" Music ", &dotted, None).await.unwrap();
 
         let library = libraries.get(id).await.unwrap();
         assert_eq!(library.name, "Music");
@@ -536,7 +552,7 @@ mod tests {
         let music = dir.child("music");
         let file = format!("{}/file.txt", dir.path());
         std::fs::write(&file, b"").unwrap();
-        libraries.create("Music", &music).await.unwrap();
+        libraries.create("Music", &music, None).await.unwrap();
 
         let cases = [
             ("  ", music.clone()),
@@ -566,7 +582,7 @@ mod tests {
     async fn create_errors(libraries: &LibraryService, cases: &[(&str, String)]) -> Vec<String> {
         let mut errors = Vec::new();
         for (name, path) in cases {
-            let err = libraries.create(name, path).await.unwrap_err();
+            let err = libraries.create(name, path, None).await.unwrap_err();
             let debug = format!("{err:?}");
             errors.push(debug.split(['(', ' ', '{']).next().unwrap().to_owned());
         }
@@ -608,11 +624,11 @@ mod tests {
         let libraries = service().await;
         let dir = TempDir::new();
         let music = libraries
-            .create("Music", &dir.child("music"))
+            .create("Music", &dir.child("music"), None)
             .await
             .unwrap();
         let books = libraries
-            .create("Books", &dir.child("books"))
+            .create("Books", &dir.child("books"), None)
             .await
             .unwrap();
         let alice = user(&libraries.db, "alice").await;
@@ -647,7 +663,7 @@ mod tests {
         let libraries = service().await;
         let dir = TempDir::new();
         let music = libraries
-            .create("Music", &dir.child("music"))
+            .create("Music", &dir.child("music"), None)
             .await
             .unwrap();
         let alice = user(&libraries.db, "alice").await;

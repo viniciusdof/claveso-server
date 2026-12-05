@@ -71,7 +71,7 @@ _sqlx-prepare flags:
 test:
     cargo nextest run --all-targets --all-features
     cargo test --doc --all-features
-    deno test crates/claveso-server/tests/admin/split_test.js
+    deno test crates/claveso-server/tests/admin/split_test.js crates/claveso-server/tests/admin/components_test.js
 
 # Run Astral browser tests for the admin UI against the compiled server.
 test-browser:

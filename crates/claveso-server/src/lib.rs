@@ -91,7 +91,7 @@ async fn serve(addr: std::net::SocketAddr, state: AppState) -> Result<(), Server
         Err(err) => tracing::error!(error = %err, "failed to check for users"),
     }
 
-    // For the login rate limiter.
+    // For the sign_in rate limiter.
     let app = router.into_make_service_with_connect_info::<std::net::SocketAddr>();
     let signalled = CancellationToken::new();
     let server = axum::serve(listener, app)

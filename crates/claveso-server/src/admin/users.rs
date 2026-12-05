@@ -7,9 +7,9 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Redirect, Response};
 use serde::Deserialize;
 
-use super::{AdminSession, Fields, Shell, capitalize, format_utc, render};
+use super::{AdminSignIn, Fields, Shell, capitalize, format_utc, render};
 use crate::auth::{AuthError, UserSummary};
-use crate::catalog::{CollectionTotals, PageRequest};
+use crate::catalog::{LibraryTotals, PageRequest};
 use crate::http::error::HttpError;
 use crate::library::LibrarySummary;
 use crate::state::AppState;
@@ -53,7 +53,7 @@ struct UserPage {
     libraries: Vec<LibraryChoice>,
     devices: Vec<DeviceRow>,
     /// Admin sign-ins; only listed for admins.
-    sessions: Vec<(i64, String, String)>,
+    sign_ins: Vec<(i64, String, String)>,
     recent: Vec<Played>,
     min_password_chars: usize,
     access_failed: bool,
@@ -62,6 +62,7 @@ struct UserPage {
 struct DeviceRow {
     id: i64,
     name: String,
+    shared: bool,
     created: String,
     last_seen: String,
 }
@@ -93,19 +94,24 @@ pub(super) struct RoleForm {
 }
 
 #[derive(Deserialize)]
+pub(super) struct SharedForm {
+    shared: bool,
+}
+
+#[derive(Deserialize)]
 pub(super) struct AccessForm {
     user: i64,
     library: i64,
     granted: bool,
 }
 
-pub(super) async fn list(State(state): State<AppState>, session: AdminSession) -> Response {
-    page(&state, &session, StatusCode::OK, None, String::new(), None).await
+pub(super) async fn list(State(state): State<AppState>, admin: AdminSignIn) -> Response {
+    page(&state, &admin, StatusCode::OK, None, String::new(), None).await
 }
 
 pub(super) async fn create(
     State(state): State<AppState>,
-    session: AdminSession,
+    admin: AdminSignIn,
     Form(pairs): Form<Vec<(String, String)>>,
 ) -> Response {
     let form = Fields(pairs);
@@ -118,7 +124,7 @@ pub(super) async fn create(
         .await;
     match created {
         Ok(user) => grant_then(&state, user, &libraries, "/admin/users").await,
-        Err(err) => failed(&state, &session, err, username, Some(&libraries)).await,
+        Err(err) => failed(&state, &admin, err, username, Some(&libraries)).await,
     }
 }
 
@@ -140,7 +146,7 @@ pub(super) async fn grant_then(
 
 pub(super) async fn set_access(
     State(state): State<AppState>,
-    _: AdminSession,
+    _: AdminSignIn,
     Form(form): Form<AccessForm>,
 ) -> Response {
     if let Err(err) = state
@@ -167,38 +173,34 @@ pub(super) async fn set_access(
 
 pub(super) async fn delete(
     State(state): State<AppState>,
-    session: AdminSession,
+    admin: AdminSignIn,
     Path(user_id): Path<i64>,
 ) -> Response {
-    match state
-        .auth()
-        .delete_user(session.user.user_id, user_id)
-        .await
-    {
+    match state.auth().delete_user(admin.user.user_id, user_id).await {
         Ok(()) => Redirect::to("/admin/users").into_response(),
-        Err(err) => failed(&state, &session, err, String::new(), None).await,
+        Err(err) => failed(&state, &admin, err, String::new(), None).await,
     }
 }
 
 pub(super) async fn set_role(
     State(state): State<AppState>,
-    session: AdminSession,
+    admin: AdminSignIn,
     Path(user_id): Path<i64>,
     Form(form): Form<RoleForm>,
 ) -> Response {
     match state
         .auth()
-        .set_admin(session.user.user_id, user_id, form.is_admin)
+        .set_admin(admin.user.user_id, user_id, form.is_admin)
         .await
     {
         Ok(()) => Redirect::to("/admin/users").into_response(),
-        Err(err) => failed(&state, &session, err, String::new(), None).await,
+        Err(err) => failed(&state, &admin, err, String::new(), None).await,
     }
 }
 
 pub(super) async fn set_password(
     State(state): State<AppState>,
-    session: AdminSession,
+    admin: AdminSignIn,
     Path(user_id): Path<i64>,
     Form(form): Form<PasswordForm>,
 ) -> Response {
@@ -207,9 +209,9 @@ pub(super) async fn set_password(
         .set_password(user_id, &form.password, None)
         .await
     {
-        Ok(()) if user_id == session.user.user_id => Redirect::to("/admin/login").into_response(),
+        Ok(()) if user_id == admin.user.user_id => Redirect::to("/admin/sign-in").into_response(),
         Ok(()) => Redirect::to("/admin/users").into_response(),
-        Err(err) => failed(&state, &session, err, String::new(), None).await,
+        Err(err) => failed(&state, &admin, err, String::new(), None).await,
     }
 }
 
@@ -221,7 +223,7 @@ fn initial(name: &str) -> String {
 
 async fn failed(
     state: &AppState,
-    session: &AdminSession,
+    admin: &AdminSignIn,
     err: AuthError,
     new_username: String,
     selected: Option<&[i64]>,
@@ -237,20 +239,12 @@ async fn failed(
         err => return HttpError::from(err).into_response(),
     };
     let message = capitalize(&err.to_string());
-    page(
-        state,
-        session,
-        status,
-        Some(message),
-        new_username,
-        selected,
-    )
-    .await
+    page(state, admin, status, Some(message), new_username, selected).await
 }
 
 async fn page(
     state: &AppState,
-    session: &AdminSession,
+    admin: &AdminSignIn,
     status: StatusCode,
     error: Option<String>,
     new_username: String,
@@ -336,8 +330,8 @@ async fn page(
     render(
         status,
         &UsersPage {
-            shell: Shell::of(session, "users"),
-            me: session.user.user_id,
+            shell: Shell::of(admin, "users"),
+            me: admin.user.user_id,
             users: rows,
             libraries,
             open_add: selected.is_some(),
@@ -356,7 +350,7 @@ pub(super) struct ShowQuery {
 
 pub(super) async fn show(
     State(state): State<AppState>,
-    session: AdminSession,
+    admin: AdminSignIn,
     Path(user_id): Path<i64>,
     Query(query): Query<ShowQuery>,
 ) -> Response {
@@ -364,12 +358,12 @@ pub(super) async fn show(
     let found = tokio::try_join!(
         async { auth.list_users().await.map_err(HttpError::from) },
         async { auth.devices(user_id).await.map_err(HttpError::from) },
-        async { auth.admin_sessions(user_id).await.map_err(HttpError::from) },
+        async { auth.admin_sign_ins(user_id).await.map_err(HttpError::from) },
         async { state.libraries().list().await.map_err(HttpError::from) },
         async { choices(&state, user_id).await },
         async { recent_plays(&state, user_id).await },
     );
-    let (users, devices, sessions, libraries, choices, recent) = match found {
+    let (users, devices, sign_ins, libraries, choices, recent) = match found {
         Ok(found) => found,
         Err(err) => return err.into_response(),
     };
@@ -393,21 +387,22 @@ pub(super) async fn show(
     render(
         StatusCode::OK,
         &UserPage {
-            shell: Shell::of(&session, "users"),
+            shell: Shell::of(&admin, "users"),
             initial: initial(&user.username),
-            me: user.id == session.user.user_id,
+            me: user.id == admin.user.user_id,
             devices: devices
                 .into_iter()
                 .map(|device| DeviceRow {
                     id: device.id,
                     name: device.name,
+                    shared: device.shared,
                     created: format_utc(device.created_at),
                     last_seen: device
                         .last_seen_at
                         .map_or_else(|| "never".to_owned(), format_utc),
                 })
                 .collect(),
-            sessions: sessions
+            sign_ins: sign_ins
                 .into_iter()
                 .map(|admin| {
                     (
@@ -427,7 +422,7 @@ pub(super) async fn show(
 }
 
 struct Choices {
-    totals: HashMap<i64, CollectionTotals>,
+    totals: HashMap<i64, LibraryTotals>,
     covers: HashMap<i64, Vec<i64>>,
     granted: HashSet<i64>,
 }
@@ -497,7 +492,7 @@ async fn recent_plays(state: &AppState, user_id: i64) -> Result<Vec<Played>, Htt
 
 pub(super) async fn revoke_device(
     State(state): State<AppState>,
-    _: AdminSession,
+    _: AdminSignIn,
     Path((user_id, device_id)): Path<(i64, i64)>,
 ) -> Response {
     match state.auth().revoke_device(user_id, device_id).await {
@@ -507,18 +502,38 @@ pub(super) async fn revoke_device(
     }
 }
 
-pub(super) async fn end_session(
+pub(super) async fn share_device(
     State(state): State<AppState>,
-    _: AdminSession,
+    _: AdminSignIn,
+    Path((user_id, device_id)): Path<(i64, i64)>,
+    Form(form): Form<SharedForm>,
+) -> Response {
+    match state
+        .auth()
+        .set_shared(user_id, device_id, form.shared)
+        .await
+    {
+        Ok(true) => {
+            state.connect().set_shared(device_id, form.shared);
+            Redirect::to(&format!("/admin/users/{user_id}")).into_response()
+        }
+        Ok(false) => HttpError::not_found("Device not found").into_response(),
+        Err(err) => HttpError::from(err).into_response(),
+    }
+}
+
+pub(super) async fn end_sign_in(
+    State(state): State<AppState>,
+    _: AdminSignIn,
     Path((user_id, session_id)): Path<(i64, i64)>,
 ) -> Response {
     match state
         .auth()
-        .end_admin_session_by_id(user_id, session_id)
+        .end_admin_sign_in_by_id(user_id, session_id)
         .await
     {
         Ok(true) => Redirect::to(&format!("/admin/users/{user_id}")).into_response(),
-        Ok(false) => HttpError::not_found("Session not found").into_response(),
+        Ok(false) => HttpError::not_found("Sign-in not found").into_response(),
         Err(err) => HttpError::from(err).into_response(),
     }
 }

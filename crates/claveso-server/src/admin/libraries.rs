@@ -1,4 +1,4 @@
-use super::{AdminSession, Shell, capitalize, render};
+use super::{AdminSignIn, Shell, capitalize, render};
 use crate::catalog::{CoverlessAlbum, LibraryStats, ScanReport, ScanStatus, ScanTrigger};
 use crate::http::error::HttpError;
 use crate::library::{self, DirListing, Library, LibraryError, LibrarySummary};
@@ -223,22 +223,22 @@ impl Browser {
 }
 
 #[derive(Deserialize)]
-pub(super) struct CreateLibraryForm {
+pub(super) struct LibraryForm {
     #[serde(default)]
-    name: String,
+    pub(super) name: String,
     #[serde(default)]
     path: String,
 }
 
-pub(super) async fn list(State(state): State<AppState>, session: AdminSession) -> Response {
-    list_page(&state, &session, StatusCode::OK, None).await
+pub(super) async fn list(State(state): State<AppState>, admin: AdminSignIn) -> Response {
+    list_page(&state, &admin, StatusCode::OK, None).await
 }
 
-pub(super) async fn new(_: State<AppState>, session: AdminSession) -> Response {
-    new_page(&session, StatusCode::OK, None, String::new())
+pub(super) async fn new(_: State<AppState>, admin: AdminSignIn) -> Response {
+    new_page(&admin, StatusCode::OK, None, String::new())
 }
 
-pub(super) async fn browse(_: AdminSession, Query(query): Query<BrowseQuery>) -> Response {
+pub(super) async fn browse(_: AdminSignIn, Query(query): Query<BrowseQuery>) -> Response {
     render(
         StatusCode::OK,
         &BrowseFragment {
@@ -248,15 +248,22 @@ pub(super) async fn browse(_: AdminSession, Query(query): Query<BrowseQuery>) ->
     )
 }
 
-pub(super) async fn create(
-    State(state): State<AppState>,
-    session: AdminSession,
-    Form(form): Form<CreateLibraryForm>,
+/// Adds the library for the admin to listen to and starts its first scan; `form_page` shows a rejected form again.
+pub(super) async fn add(
+    state: &AppState,
+    admin: &AdminSignIn,
+    form: &LibraryForm,
+    created: impl FnOnce(i64) -> Response,
+    form_page: impl FnOnce(StatusCode, String) -> Response,
 ) -> Response {
-    match state.libraries().create(&form.name, &form.path).await {
+    let result = state
+        .libraries()
+        .create(&form.name, &form.path, Some(admin.user.user_id))
+        .await;
+    match result {
         Ok(id) => {
             let _started = state.scanner().start(id);
-            Redirect::to(&format!("/admin/libraries/{id}")).into_response()
+            created(id)
         }
         Err(err @ LibraryError::Database(_)) => HttpError::from(err).into_response(),
         Err(err) => {
@@ -264,15 +271,24 @@ pub(super) async fn create(
                 LibraryError::NameTaken(_) | LibraryError::Overlaps { .. } => StatusCode::CONFLICT,
                 _ => StatusCode::UNPROCESSABLE_ENTITY,
             };
-            let message = capitalize(&err.to_string());
-            new_page(&session, status, Some(message), form.name)
+            form_page(status, capitalize(&err.to_string()))
         }
     }
 }
 
+pub(super) async fn create(
+    State(state): State<AppState>,
+    admin: AdminSignIn,
+    Form(form): Form<LibraryForm>,
+) -> Response {
+    let created = |id| Redirect::to(&format!("/admin/libraries/{id}")).into_response();
+    let rejected = |status, message| new_page(&admin, status, Some(message), form.name.clone());
+    add(&state, &admin, &form, created, rejected).await
+}
+
 pub(super) async fn show(
     State(state): State<AppState>,
-    session: AdminSession,
+    admin: AdminSignIn,
     Path(id): Path<i64>,
 ) -> Response {
     let library = match state.libraries().get(id).await {
@@ -320,7 +336,7 @@ pub(super) async fn show(
     render(
         StatusCode::OK,
         &LibraryPage {
-            shell: Shell::of(&session, "libraries"),
+            shell: Shell::of(&admin, "libraries"),
             library,
             scan,
             coverless: problem_counts.coverless.items.clone(),
@@ -336,7 +352,7 @@ pub(super) async fn show(
 
 pub(super) async fn scan_status(
     State(state): State<AppState>,
-    _: AdminSession,
+    _: AdminSignIn,
     Path(id): Path<i64>,
 ) -> Response {
     match scan_view(&state, id).await {
@@ -353,7 +369,7 @@ pub(super) async fn scan_status(
 
 pub(super) async fn start_scan(
     State(state): State<AppState>,
-    _: AdminSession,
+    _: AdminSignIn,
     Path(id): Path<i64>,
 ) -> Response {
     if let Err(err) = state.libraries().get(id).await {
@@ -372,14 +388,14 @@ pub(super) async fn start_scan(
     }
 }
 
-pub(super) async fn scan_all(State(state): State<AppState>, _: AdminSession) -> Response {
+pub(super) async fn scan_all(State(state): State<AppState>, _: AdminSignIn) -> Response {
     state.scanner().scan_all(ScanTrigger::Manual).await;
     StatusCode::NO_CONTENT.into_response()
 }
 
 pub(super) async fn delete(
     State(state): State<AppState>,
-    _: AdminSession,
+    _: AdminSignIn,
     Path(id): Path<i64>,
 ) -> Response {
     match state.libraries().delete(id).await {
@@ -395,7 +411,7 @@ pub(super) async fn delete(
 
 async fn list_page(
     state: &AppState,
-    session: &AdminSession,
+    admin: &AdminSignIn,
     status: StatusCode,
     error: Option<String>,
 ) -> Response {
@@ -453,7 +469,7 @@ async fn list_page(
     render(
         status,
         &LibrariesPage {
-            shell: Shell::of(session, "libraries"),
+            shell: Shell::of(admin, "libraries"),
             libraries: rows,
             totals: sum,
             error,
@@ -462,7 +478,7 @@ async fn list_page(
 }
 
 fn new_page(
-    session: &AdminSession,
+    admin: &AdminSignIn,
     status: StatusCode,
     error: Option<String>,
     name: String,
@@ -470,7 +486,7 @@ fn new_page(
     render(
         status,
         &NewLibraryPage {
-            shell: Shell::of(session, "libraries"),
+            shell: Shell::of(admin, "libraries"),
             error,
             name,
             path_json: serde_json::Value::from("").to_string(),

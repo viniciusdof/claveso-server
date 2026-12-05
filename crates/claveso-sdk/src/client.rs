@@ -6,9 +6,10 @@ use bytes::Bytes;
 use claveso_protocol::{
     API_VERSION, Album, AlbumDetail, ApiResponse, Artist, ArtistDetail, ArtistListQuery,
     ChangePasswordRequest, CoverQuery, CreatePlaylistRequest, CurrentUser, Device, HistoryEntry,
-    HistoryReceipt, Id, Library, ListQuery, LoginRequest, LoginResponse, Lyrics, Page, PageQuery,
-    PlaybackEvent, Playlist, PlaylistDetail, RecordHistoryRequest, ScanStatus, SearchQuery,
-    SearchResults, ServerInfo, SmartRules, Track, UpdateProfileRequest, Waveform,
+    HistoryReceipt, Id, Invitation, Invitations, InviteRequest, Library, ListQuery, Lyrics,
+    MemberRole, NewHistoryEntry, Page, PageQuery, Playlist, PlaylistDetail, RecordHistoryRequest,
+    ScanStatus, SearchQuery, SearchResults, ServerInfo, SetRoleRequest, SignInRequest,
+    SignInResponse, SmartRules, Track, UpdateProfileRequest, Waveform,
 };
 use json_patch::jsonptr::PointerBuf;
 use json_patch::{
@@ -230,27 +231,27 @@ impl Client {
         self.data(self.request(Method::GET, "/info")).await
     }
 
-    /// Logs in as a new device and keeps its token for later calls.
+    /// Signs in as a new device and keeps its token for later calls.
     ///
     /// # Errors
     ///
     /// [`SdkError::Unauthorized`] for wrong credentials, [`SdkError::RateLimited`] after too many tries.
-    pub async fn login(
+    pub async fn sign_in(
         &mut self,
         username: &str,
         password: &str,
         device_name: &str,
-    ) -> Result<LoginResponse, SdkError> {
-        let body = LoginRequest {
+    ) -> Result<SignInResponse, SdkError> {
+        let body = SignInRequest {
             username: username.to_owned(),
             password: password.to_owned(),
             device_name: device_name.to_owned(),
         };
-        let login: LoginResponse = self
-            .data(self.request(Method::POST, "/auth/login").json(&body))
+        let sign_in: SignInResponse = self
+            .data(self.request(Method::POST, "/auth/sign-in").json(&body))
             .await?;
-        self.token = Some(login.token.clone());
-        Ok(login)
+        self.token = Some(sign_in.token.clone());
+        Ok(sign_in)
     }
 
     /// Revokes this device's token; the token is forgotten even if that fails.
@@ -258,13 +259,15 @@ impl Client {
     /// # Errors
     ///
     /// See [`SdkError`].
-    pub async fn logout(&mut self) -> Result<(), SdkError> {
-        let result = self.send(self.request(Method::POST, "/auth/logout")).await;
+    pub async fn sign_out(&mut self) -> Result<(), SdkError> {
+        let result = self
+            .send(self.request(Method::POST, "/auth/sign-out"))
+            .await;
         self.token = None;
         result.map(drop)
     }
 
-    /// The logged-in user.
+    /// The signed-in user.
     ///
     /// # Errors
     ///
@@ -273,7 +276,7 @@ impl Client {
         self.data(self.request(Method::GET, "/me")).await
     }
 
-    /// Renames the logged-in user.
+    /// Renames the signed-in user.
     ///
     /// # Errors
     ///
@@ -354,23 +357,23 @@ impl Client {
         self.data(self.request(Method::GET, &path)).await
     }
 
-    /// Reports playbacks from this device; resending the same `client_id` is ignored.
+    /// Reports listening history from this device; resending the same `client_id` is ignored.
     ///
     /// # Errors
     ///
     /// [`SdkError::Validation`] for an empty or oversized batch, or a bad `client_id`.
     pub async fn record_history(
         &self,
-        events: &[PlaybackEvent],
+        entries: &[NewHistoryEntry],
     ) -> Result<HistoryReceipt, SdkError> {
         let body = RecordHistoryRequest {
-            events: events.to_vec(),
+            entries: entries.to_vec(),
         };
         self.data(self.request(Method::POST, "/history").json(&body))
             .await
     }
 
-    /// One page of the user's playbacks, newest first.
+    /// One page of the user's listening history, newest first.
     ///
     /// # Errors
     ///
@@ -434,7 +437,7 @@ impl Client {
     ///
     /// # Errors
     ///
-    /// [`SdkError::NotFound`] until the server has analysed the track.
+    /// [`SdkError::NotFound`] until the server has analyzed the track.
     pub async fn waveform(&self, id: Id) -> Result<Waveform, SdkError> {
         self.data(self.request(Method::GET, &format!("/tracks/{id}/waveform")))
             .await
@@ -458,6 +461,101 @@ impl Client {
     pub async fn search(&self, query: &SearchQuery) -> Result<SearchResults, SdkError> {
         self.data(self.request(Method::GET, "/search").query(query))
             .await
+    }
+
+    /// Invites another user to the user's session, starting a Jam.
+    ///
+    /// # Errors
+    ///
+    /// [`SdkError::NotFound`] for an unknown username, [`SdkError::Api`] with 403 when the user is a guest elsewhere.
+    pub async fn invite(&self, username: &str, role: MemberRole) -> Result<Invitation, SdkError> {
+        let body = InviteRequest {
+            username: username.to_owned(),
+            role,
+        };
+        self.data(
+            self.request(Method::POST, "/session/invitations")
+                .json(&body),
+        )
+        .await
+    }
+
+    /// Pending invitations to and from the user.
+    ///
+    /// # Errors
+    ///
+    /// See [`SdkError`].
+    pub async fn invitations(&self) -> Result<Invitations, SdkError> {
+        self.data(self.request(Method::GET, "/session/invitations"))
+            .await
+    }
+
+    /// Joins the session of an invitation; the user's devices move there.
+    ///
+    /// # Errors
+    ///
+    /// [`SdkError::Api`] with 410 when it expired, 409 while hosting a Jam with guests.
+    pub async fn accept_invitation(&self, id: Id) -> Result<(), SdkError> {
+        self.send(self.request(Method::POST, &format!("/session/invitations/{id}/accept")))
+            .await?;
+        Ok(())
+    }
+
+    /// Declines an invitation to the user, or cancels one the user sent.
+    ///
+    /// # Errors
+    ///
+    /// See [`SdkError`].
+    pub async fn dismiss_invitation(&self, id: Id) -> Result<(), SdkError> {
+        self.send(self.request(Method::DELETE, &format!("/session/invitations/{id}")))
+            .await?;
+        Ok(())
+    }
+
+    /// Changes what a guest of the user's session may do.
+    ///
+    /// # Errors
+    ///
+    /// See [`SdkError`].
+    pub async fn set_member_role(&self, user_id: Id, role: MemberRole) -> Result<(), SdkError> {
+        let request = self
+            .request(Method::PUT, &format!("/session/members/{user_id}/role"))
+            .json(&SetRoleRequest { role });
+        self.send(request).await?;
+        Ok(())
+    }
+
+    /// Sends a guest of the user's session home.
+    ///
+    /// # Errors
+    ///
+    /// See [`SdkError`].
+    pub async fn remove_member(&self, user_id: Id) -> Result<(), SdkError> {
+        self.send(self.request(Method::DELETE, &format!("/session/members/{user_id}")))
+            .await?;
+        Ok(())
+    }
+
+    /// Sends every guest of the user's session home.
+    ///
+    /// # Errors
+    ///
+    /// See [`SdkError`].
+    pub async fn end_jam(&self) -> Result<(), SdkError> {
+        self.send(self.request(Method::DELETE, "/session/members"))
+            .await?;
+        Ok(())
+    }
+
+    /// Leaves the Jam the user joined; their devices go back to their own session.
+    ///
+    /// # Errors
+    ///
+    /// See [`SdkError`].
+    pub async fn leave_jam(&self) -> Result<(), SdkError> {
+        self.send(self.request(Method::POST, "/session/leave"))
+            .await?;
+        Ok(())
     }
 
     /// One page of the user's playlists, most recently changed first.

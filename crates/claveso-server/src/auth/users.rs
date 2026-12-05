@@ -151,8 +151,8 @@ impl AuthService {
         .with_operation("UPDATE", "devices")
         .execute(&mut tx)
         .await?;
-        sqlx::query!("DELETE FROM admin_sessions WHERE user_id = ?", user_id)
-            .with_operation("DELETE", "admin_sessions")
+        sqlx::query!("DELETE FROM admin_sign_ins WHERE user_id = ?", user_id)
+            .with_operation("DELETE", "admin_sign_ins")
             .execute(&mut tx)
             .await?;
         tx.commit().await?;
@@ -222,8 +222,8 @@ mod tests {
         let auth = service().await;
         auth.create_user("bob", "password", false).await.unwrap();
         auth.create_user("alice", "password", true).await.unwrap();
-        auth.login("bob", "password", "phone").await.unwrap();
-        let (_, laptop) = auth.login("bob", "password", "laptop").await.unwrap();
+        auth.sign_in("bob", "password", "phone").await.unwrap();
+        let (_, laptop) = auth.sign_in("bob", "password", "laptop").await.unwrap();
         auth.revoke_device(laptop.user_id, laptop.device_id)
             .await
             .unwrap();
@@ -279,7 +279,7 @@ mod tests {
 
         auth.set_admin(root, bob, true).await.unwrap();
         auth.set_admin(root, bob, false).await.unwrap();
-        auth.login("bob", "password", "phone").await.unwrap();
+        auth.sign_in("bob", "password", "phone").await.unwrap();
         auth.delete_user(root, bob).await.unwrap();
 
         let users = auth.list_users().await.unwrap();
@@ -298,13 +298,13 @@ mod tests {
     async fn changing_a_password_signs_out_everything_but_the_current_device() {
         let auth = service().await;
         let root = auth.create_user("root", "password", true).await.unwrap();
-        let (_, phone) = auth.login("root", "password", "phone").await.unwrap();
-        let (laptop_token, _) = auth.login("root", "password", "laptop").await.unwrap();
-        let admin = auth.admin_login("root", "password").await.unwrap();
+        let (_, phone) = auth.sign_in("root", "password", "phone").await.unwrap();
+        let (laptop_token, _) = auth.sign_in("root", "password", "laptop").await.unwrap();
+        let admin = auth.admin_sign_in("root", "password").await.unwrap();
 
         assert!(matches!(
             auth.change_password(&phone, "wrong", "new-password").await,
-            Err(AuthError::InvalidCredentials)
+            Err(AuthError::WrongCredentials)
         ));
         assert!(matches!(
             auth.change_password(&phone, "password", "short").await,
@@ -320,9 +320,9 @@ mod tests {
             ["phone"]
         );
         assert!(auth.authenticate(&laptop_token).await.is_err());
-        assert!(auth.authenticate_admin_session(&admin.0).await.is_err());
-        assert!(auth.login("root", "password", "x").await.is_err());
-        auth.login("root", "new-password", "x").await.unwrap();
+        assert!(auth.authenticate_admin_sign_in(&admin.0).await.is_err());
+        assert!(auth.sign_in("root", "password", "x").await.is_err());
+        auth.sign_in("root", "new-password", "x").await.unwrap();
 
         auth.set_password(root, "reset-by-admin", None)
             .await
@@ -353,6 +353,6 @@ mod tests {
             auth.rename_user(alice, &"x".repeat(101)).await,
             Err(AuthError::InvalidUsername)
         ));
-        auth.login("ally", "password", "phone").await.unwrap();
+        auth.sign_in("ally", "password", "phone").await.unwrap();
     }
 }

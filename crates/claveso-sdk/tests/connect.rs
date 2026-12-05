@@ -3,7 +3,7 @@ mod common;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use claveso_sdk::protocol::{Id, ListQuery, Playback, SessionCommand};
+use claveso_sdk::protocol::{Id, ListQuery, MemberRole, Playback, SessionCommand};
 use claveso_sdk::{Client, Connect, ConnectState, ConnectStatus, SdkError};
 use common::server;
 use tokio::net::{TcpListener, TcpStream};
@@ -50,7 +50,7 @@ impl Proxy {
 
 async fn logged_in(url: &str, device: &str) -> TestResult<Client> {
     let mut client = Client::builder(url).build()?;
-    client.login("alice", "password", device).await?;
+    client.sign_in("alice", "password", device).await?;
     Ok(client)
 }
 
@@ -170,6 +170,55 @@ async fn a_revoked_device_stops_for_good() {
         Err(SdkError::Disconnected)
     ));
     wait_for(&phone, |state| state.status == ConnectStatus::Closed)
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn a_guest_follows_invitations_into_a_jam_and_back() {
+    let server = server("connect-jam").await.unwrap();
+    let host_client = logged_in(&server.url, "phone").await.unwrap();
+    let mut guest_client = Client::builder(&server.url).build().unwrap();
+    guest_client
+        .sign_in("root", "password", "laptop")
+        .await
+        .unwrap();
+    let host = host_client.connect(true).await.unwrap();
+    let guest = guest_client.connect(false).await.unwrap();
+    let own_session = guest.state().session.id;
+
+    let invitation = host_client
+        .invite("root", MemberRole::Controller)
+        .await
+        .unwrap();
+    let invited = wait_for(&guest, |state| !state.invitations.received.is_empty())
+        .await
+        .unwrap();
+    assert_eq!(invited.invitations.received[0].id, invitation.id);
+    assert_eq!(guest_client.invitations().await.unwrap().received.len(), 1);
+
+    guest_client.accept_invitation(invitation.id).await.unwrap();
+    let joined = wait_for(&guest, |state| state.session.id == invitation.session_id)
+        .await
+        .unwrap();
+    assert_eq!(joined.session.members.len(), 2);
+    assert_eq!(
+        joined.invitations,
+        claveso_sdk::protocol::Invitations::default()
+    );
+    guest
+        .send(SessionCommand::SetVolume { volume: 40 })
+        .await
+        .unwrap();
+    wait_for(&host, |state| state.session.volume == 40)
+        .await
+        .unwrap();
+
+    guest_client.leave_jam().await.unwrap();
+    wait_for(&guest, |state| state.session.id == own_session)
+        .await
+        .unwrap();
+    wait_for(&host, |state| state.session.members.len() == 1)
         .await
         .unwrap();
 }

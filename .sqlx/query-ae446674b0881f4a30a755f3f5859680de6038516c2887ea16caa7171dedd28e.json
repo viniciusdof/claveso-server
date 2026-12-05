@@ -1,6 +1,6 @@
 {
   "db_name": "SQLite",
-  "query": "SELECT track_id, device_id, kind, started_at, listened_ms\n               FROM playback_events WHERE user_id = ?\n               ORDER BY started_at DESC, id DESC LIMIT ? OFFSET ?",
+  "query": "SELECT track_id, device_id, kind, started_at, listened_ms\n               FROM history_entries WHERE user_id = ?\n               ORDER BY started_at DESC, id DESC LIMIT ? OFFSET ?",
   "describe": {
     "columns": [
       {
@@ -9,7 +9,7 @@
         "type_info": "Integer",
         "origin": {
           "Table": {
-            "table": "playback_events",
+            "table": "history_entries",
             "name": "track_id"
           }
         }
@@ -20,7 +20,7 @@
         "type_info": "Integer",
         "origin": {
           "Table": {
-            "table": "playback_events",
+            "table": "history_entries",
             "name": "device_id"
           }
         }
@@ -31,7 +31,7 @@
         "type_info": "Text",
         "origin": {
           "Table": {
-            "table": "playback_events",
+            "table": "history_entries",
             "name": "kind"
           }
         }
@@ -42,7 +42,7 @@
         "type_info": "Integer",
         "origin": {
           "Table": {
-            "table": "playback_events",
+            "table": "history_entries",
             "name": "started_at"
           }
         }
@@ -53,7 +53,7 @@
         "type_info": "Integer",
         "origin": {
           "Table": {
-            "table": "playback_events",
+            "table": "history_entries",
             "name": "listened_ms"
           }
         }
@@ -70,5 +70,5 @@
       false
     ]
   },
-  "hash": "f67c13b8fd1a9dd4a253dad17a49d4dc30ef3e453f4a1eac371eba5bc54fc6c4"
+  "hash": "ae446674b0881f4a30a755f3f5859680de6038516c2887ea16caa7171dedd28e"
 }

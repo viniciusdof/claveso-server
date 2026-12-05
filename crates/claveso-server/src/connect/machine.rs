@@ -1,5 +1,7 @@
 use claveso_protocol::limits::{MAX_QUEUE_LEN, MAX_VOLUME};
-use claveso_protocol::{Id, Playback, Repeat, SessionChange, SessionCommand, SessionState};
+use claveso_protocol::{
+    Id, MemberRole, Playback, Repeat, SessionChange, SessionCommand, SessionState,
+};
 use thiserror::Error;
 
 const RESTART_THRESHOLD_MS: u64 = 3_000;
@@ -40,6 +42,9 @@ pub enum CommandError {
     #[error("a track does not exist or is not in your libraries")]
     UnknownTrack,
 
+    #[error("your role in this session does not allow this")]
+    Forbidden,
+
     #[error("the server could not apply the command")]
     Internal,
 }
@@ -59,6 +64,7 @@ impl CommandError {
             Self::QueueTooLong => "queue_too_long",
             Self::InvalidVolume => "invalid_volume",
             Self::UnknownTrack => "unknown_track",
+            Self::Forbidden => "forbidden",
             Self::Internal => "internal",
         }
     }
@@ -90,6 +96,7 @@ pub struct Context<'a> {
     pub now_ms: i64,
     pub players: &'a [Id],
     pub sender: Id,
+    pub role: MemberRole,
     pub seed: u64,
 }
 
@@ -99,6 +106,7 @@ pub fn apply(
     expected_seq: Option<u64>,
     ctx: Context<'_>,
 ) -> Result<(SessionState, Vec<SessionChange>), CommandError> {
+    authorize(ctx.role, &command)?;
     match expected_seq {
         Some(seq) if seq != state.seq => return Err(CommandError::StaleSeq { current: state.seq }),
         None if command.needs_seq() => return Err(CommandError::SeqRequired),
@@ -121,7 +129,28 @@ pub fn device_left(
     revise(state, next)
 }
 
-fn revise(old: &SessionState, mut next: SessionState) -> (SessionState, Vec<SessionChange>) {
+/// Contributors only add to the queue; reports come from whichever device plays.
+pub fn authorize(role: MemberRole, command: &SessionCommand) -> Result<(), CommandError> {
+    let allowed = match role {
+        MemberRole::Owner | MemberRole::Controller => true,
+        MemberRole::Contributor => matches!(
+            command,
+            SessionCommand::Enqueue { .. }
+                | SessionCommand::TrackEnded { .. }
+                | SessionCommand::PlayerReport { .. }
+        ),
+    };
+    if allowed {
+        Ok(())
+    } else {
+        Err(CommandError::Forbidden)
+    }
+}
+
+pub(super) fn revise(
+    old: &SessionState,
+    mut next: SessionState,
+) -> (SessionState, Vec<SessionChange>) {
     let changes = changes(old, &next);
     if !changes.is_empty() {
         next.seq += 1;
@@ -509,6 +538,11 @@ fn changes(old: &SessionState, new: &SessionState) -> Vec<SessionChange> {
     if old.repeat != new.repeat {
         changes.push(SessionChange::Repeat { repeat: new.repeat });
     }
+    if old.members != new.members {
+        changes.push(SessionChange::Members {
+            members: new.members.clone(),
+        });
+    }
     changes
 }
 
@@ -545,6 +579,7 @@ mod tests {
             now_ms,
             players: &players,
             sender,
+            role: MemberRole::Owner,
             seed: 7,
         };
         apply(state, command, expected_seq, ctx)
@@ -1111,5 +1146,46 @@ mod tests {
             ),
             CommandError::UnknownDevice
         );
+    }
+
+    #[test]
+    fn contributors_only_add_to_the_queue_but_still_report_as_players() {
+        let state = playing_at(0, 0);
+        let as_contributor = |command: SessionCommand, sender: Id| {
+            let players = [phone(), speaker()];
+            let ctx = Context {
+                now_ms: 9,
+                players: &players,
+                sender,
+                role: MemberRole::Contributor,
+                seed: 7,
+            };
+            apply(&state, command, Some(state.seq), ctx)
+        };
+        for command in [
+            SessionCommand::Pause,
+            SessionCommand::Next,
+            SessionCommand::SetVolume { volume: 10 },
+            SessionCommand::Remove { index: 0 },
+            SessionCommand::TransferTo {
+                device_id: speaker(),
+            },
+        ] {
+            assert_eq!(
+                as_contributor(command.clone(), speaker()),
+                Err(CommandError::Forbidden),
+                "{command:?}"
+            );
+        }
+        let (queued, _) =
+            as_contributor(SessionCommand::Enqueue { tracks: tracks(1) }, speaker()).unwrap();
+        assert_eq!(queued.queue.len(), 4);
+        assert!(
+            as_contributor(ended(0), phone()).is_ok(),
+            "the active player reports whatever its owner's role"
+        );
+        for role in [MemberRole::Owner, MemberRole::Controller] {
+            assert_eq!(authorize(role, &SessionCommand::Pause), Ok(()));
+        }
     }
 }

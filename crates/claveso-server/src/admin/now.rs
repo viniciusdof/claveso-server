@@ -5,7 +5,7 @@ use axum::extract::State;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 
-use super::{AdminSession, Shell, render};
+use super::{AdminSignIn, Shell, render};
 use crate::catalog::{AlbumCard, TrackCard};
 use crate::http::error::HttpError;
 use crate::state::AppState;
@@ -24,7 +24,7 @@ struct NowPage {
     tracks: i64,
     albums: i64,
     libraries: usize,
-    people: usize,
+    users: usize,
     recent: Vec<AlbumCard>,
     listening: Vec<ListeningView>,
     needs: Vec<Need>,
@@ -52,6 +52,7 @@ pub(super) struct ScanProgress {
 
 pub(super) struct ListeningView {
     user: String,
+    guests: String,
     device: String,
     title: String,
     artists: String,
@@ -141,15 +142,6 @@ pub(super) async fn needs(state: &AppState) -> Result<Vec<Need>, HttpError> {
             library.id,
         );
     }
-    let users = state.auth().list_users().await.map_err(HttpError::from)?;
-    if users.len() < 2 {
-        needs.push(Need {
-            count: None,
-            text: "Only you can sign in. Invite whoever else lives here.".to_owned(),
-            action: "Add people",
-            href: "/admin/welcome/people".to_owned(),
-        });
-    }
     for warning in super::server::warnings(state) {
         needs.push(Need {
             count: None,
@@ -197,7 +189,7 @@ fn scan_progress(state: &AppState, names: &HashMap<i64, String>) -> Option<ScanP
     })
 }
 
-pub(super) async fn page(State(state): State<AppState>, session: AdminSession) -> Response {
+pub(super) async fn page(State(state): State<AppState>, admin: AdminSignIn) -> Response {
     let libraries = match state.libraries().list().await {
         Ok(libraries) => libraries,
         Err(err) => return HttpError::from(err).into_response(),
@@ -233,12 +225,12 @@ pub(super) async fn page(State(state): State<AppState>, session: AdminSession) -
     render(
         StatusCode::OK,
         &NowPage {
-            shell: Shell::of(&session, "dashboard"),
+            shell: Shell::of(&admin, "dashboard"),
             today: weekday(crate::db::now_ms()),
             tracks: totals.tracks,
             albums: totals.albums,
             libraries: libraries.len(),
-            people: users.len(),
+            users: users.len(),
             recent,
             listening,
             needs,
@@ -275,6 +267,7 @@ async fn listening(state: &AppState) -> Result<Vec<ListeningView>, HttpError> {
             let playing = matches!(session.playback, claveso_protocol::Playback::Playing { .. });
             Some(ListeningView {
                 user: names.get(&session.user_id).cloned().unwrap_or_default(),
+                guests: session.guests.join(", "),
                 device: session.device.unwrap_or_default(),
                 title: track.title.clone(),
                 artists: track.artists.clone(),
@@ -389,14 +382,14 @@ fn weekday(now: i64) -> String {
     names[usize::try_from(now.div_euclid(86_400_000).rem_euclid(7)).unwrap_or(0)].to_owned()
 }
 
-pub(super) async fn listening_fragment(State(state): State<AppState>, _: AdminSession) -> Response {
+pub(super) async fn listening_fragment(State(state): State<AppState>, _: AdminSignIn) -> Response {
     match listening(&state).await {
         Ok(listening) => render(StatusCode::OK, &ListeningFragment { listening }),
         Err(err) => err.into_response(),
     }
 }
 
-pub(super) async fn status(State(state): State<AppState>, _: AdminSession) -> Response {
+pub(super) async fn status(State(state): State<AppState>, _: AdminSignIn) -> Response {
     let names: HashMap<i64, String> = match state.libraries().list().await {
         Ok(libraries) => libraries
             .into_iter()

@@ -3,52 +3,52 @@
 use crate::Id;
 use serde::{Deserialize, Serialize};
 
-/// How a playback ended.
+/// Whether a track played through or was skipped.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[serde(rename_all = "snake_case")]
-pub enum PlaybackKind {
+pub enum HistoryKind {
     /// Listened through, or stopped by the queue ending.
     Play,
     /// Cut short by the listener.
     Skip,
 }
 
-/// One playback, reported by the device that played it.
+/// One history entry, reported by the device that played it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
-pub struct PlaybackEvent {
+pub struct NewHistoryEntry {
     /// UUID chosen by the device; sending the same one again is ignored.
     pub client_id: String,
     /// Track that played.
     pub track_id: Id,
     /// How it ended.
-    pub kind: PlaybackKind,
+    pub kind: HistoryKind,
     /// Unix milliseconds when it started.
     pub started_at: i64,
     /// Time actually listened.
     pub listened_ms: u64,
 }
 
-/// A batch of playbacks to record.
+/// A batch of history entries to record.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct RecordHistoryRequest {
-    /// 1 to 500 playbacks.
-    pub events: Vec<PlaybackEvent>,
+    /// 1 to 500 entries.
+    pub entries: Vec<NewHistoryEntry>,
 }
 
 /// What happened to a batch.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct HistoryReceipt {
-    /// New playbacks stored.
+    /// New entries stored.
     pub recorded: u32,
-    /// Already stored, or for a track the user cannot access.
+    /// Entries left out: already stored, or for a track the user cannot access.
     pub skipped: u32,
 }
 
-/// A stored playback.
+/// A stored history entry.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct HistoryEntry {
@@ -57,7 +57,7 @@ pub struct HistoryEntry {
     /// Device that played it; `None` once the device is gone.
     pub device_id: Option<Id>,
     /// How it ended.
-    pub kind: PlaybackKind,
+    pub kind: HistoryKind,
     /// Unix milliseconds when it started.
     pub started_at: i64,
     /// Time actually listened.

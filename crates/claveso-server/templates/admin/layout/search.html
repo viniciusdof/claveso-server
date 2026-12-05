@@ -1,4 +1,4 @@
-{% if people.is_empty() && libraries.is_empty() && sections.is_empty() && actions.is_empty() %}
+{% if users.is_empty() && libraries.is_empty() && sections.is_empty() && actions.is_empty() %}
 <p class="px-4 py-6 text-sm text-soft">Nothing matches. Try a name, a library or a setting.</p>
 {% else %}
 {% if !libraries.is_empty() %}
@@ -7,9 +7,9 @@
 <a href="{{ href }}" class="flex items-center gap-3 px-4 py-2 text-sm no-underline hover:bg-well focus:bg-well"><span class="mono text-faint">▸</span>{{ label }}</a>
 {% endfor %}
 {% endif %}
-{% if !people.is_empty() %}
-<p class="mono px-4 pt-3 pb-1 text-[0.6875rem] text-faint">people</p>
-{% for (label, href) in people %}
+{% if !users.is_empty() %}
+<p class="mono px-4 pt-3 pb-1 text-[0.6875rem] text-faint">users</p>
+{% for (label, href) in users %}
 <a href="{{ href }}" class="flex items-center gap-3 px-4 py-2 text-sm no-underline hover:bg-well focus:bg-well"><span class="mono text-faint">▸</span>{{ label }}</a>
 {% endfor %}
 {% endif %}

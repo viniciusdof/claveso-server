@@ -84,7 +84,7 @@ impl Maintenance {
             ..
         } = &*self.0;
         let settings = self.0.settings.current();
-        self.step("admin_sessions", auth.purge_expired_admin_sessions())
+        self.step("admin_sign_ins", auth.purge_expired_admin_sign_ins())
             .await;
         self.step("device_tokens", auth.revoke_idle_devices()).await;
         self.step("cover_orphans", artwork.remove_orphans()).await;
@@ -157,13 +157,13 @@ mod tests {
             .create_first_admin(auth.setup_code(), "root", "password")
             .await
             .unwrap();
-        auth.start_admin_session(&admin).await.unwrap();
-        sqlx::query("UPDATE admin_sessions SET expires_at = 0")
+        auth.start_admin_sign_in(&admin).await.unwrap();
+        sqlx::query("UPDATE admin_sign_ins SET expires_at = 0")
             .execute(db.pool())
             .await
             .unwrap();
-        let sessions = || async {
-            sqlx::query_scalar::<_, i64>("SELECT count(*) FROM admin_sessions")
+        let sign_ins = || async {
+            sqlx::query_scalar::<_, i64>("SELECT count(*) FROM admin_sign_ins")
                 .fetch_one(db.pool())
                 .await
                 .unwrap()
@@ -189,7 +189,7 @@ mod tests {
         );
         maintenance.start();
         tokio::time::timeout(Duration::from_secs(5), async {
-            while sessions().await > 0 {
+            while sign_ins().await > 0 {
                 tokio::time::sleep(Duration::from_millis(5)).await;
             }
         })

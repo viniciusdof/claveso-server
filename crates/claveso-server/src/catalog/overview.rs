@@ -5,7 +5,7 @@ use sqlx_otel::QueryAnnotateExt as _;
 use super::CatalogService;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct CollectionTotals {
+pub struct LibraryTotals {
     pub tracks: i64,
     pub albums: i64,
 }
@@ -39,7 +39,7 @@ pub struct ProblemCounts {
 
 impl CatalogService {
     #[tracing::instrument(skip(self))]
-    pub async fn totals(&self) -> Result<CollectionTotals, sqlx::Error> {
+    pub async fn totals(&self) -> Result<LibraryTotals, sqlx::Error> {
         let row = sqlx::query!(
             r#"SELECT
                  (SELECT COUNT(*) FROM tracks WHERE missing_at IS NULL) AS "tracks!: i64",
@@ -48,7 +48,7 @@ impl CatalogService {
         .with_operation("SELECT", "tracks")
         .fetch_one(self.db.pool())
         .await?;
-        Ok(CollectionTotals {
+        Ok(LibraryTotals {
             tracks: row.tracks,
             albums: row.albums,
         })
@@ -113,7 +113,7 @@ impl CatalogService {
     }
 
     #[tracing::instrument(skip(self))]
-    pub async fn library_totals(&self) -> Result<HashMap<i64, CollectionTotals>, sqlx::Error> {
+    pub async fn library_totals(&self) -> Result<HashMap<i64, LibraryTotals>, sqlx::Error> {
         let rows = sqlx::query!(
             r#"SELECT l.id AS "id!",
                  (SELECT COUNT(*) FROM tracks t WHERE t.library_id = l.id AND t.missing_at IS NULL)
@@ -130,7 +130,7 @@ impl CatalogService {
             .map(|row| {
                 (
                     row.id,
-                    CollectionTotals {
+                    LibraryTotals {
                         tracks: row.tracks,
                         albums: row.albums,
                     },

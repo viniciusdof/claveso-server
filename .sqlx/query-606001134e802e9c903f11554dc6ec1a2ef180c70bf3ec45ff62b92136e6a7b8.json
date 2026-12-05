@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "DELETE FROM admin_sign_ins WHERE expires_at <= ?1 OR created_at + ?2 <= ?1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": []
+  },
+  "hash": "606001134e802e9c903f11554dc6ec1a2ef180c70bf3ec45ff62b92136e6a7b8"
+}

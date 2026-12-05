@@ -8,6 +8,7 @@
     {% endif %}
     <div class="min-w-0 flex-1">
       <p class="mono text-xs text-soft">{{ session.user }}{% if !session.device.is_empty() %} · {{ session.device }}{% endif %}</p>
+      {% if !session.guests.is_empty() %}<p class="text-xs text-soft"><span class="badge badge-accent">Jam</span> with {{ session.guests }}</p>{% endif %}
       <p class="mt-0.5 truncate font-semibold">{{ session.title }}</p>
       <p class="truncate text-sm text-soft">{{ session.artists }}{% if let Some(album) = session.album %} · {{ album }}{% endif %}</p>
       <div class="mt-2 flex items-center gap-2 text-xs text-faint">

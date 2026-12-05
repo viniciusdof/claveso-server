@@ -356,7 +356,7 @@ mod tests {
 
         let db = Database::open_in_memory().await.unwrap();
         let libraries = LibraryService::new(db.clone());
-        let id = libraries.create("Music", dir.path()).await.unwrap();
+        let id = libraries.create("Music", dir.path(), None).await.unwrap();
         let settings = SettingsService::new(db.clone(), Metrics::new(), settings);
         (
             Scanner::new(db, libraries, settings, Metrics::new()),

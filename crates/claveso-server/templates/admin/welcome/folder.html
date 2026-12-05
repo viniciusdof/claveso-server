@@ -20,7 +20,7 @@
       <input id="path" class="field mono mt-0" name="path" x-model="path" placeholder="/srv/music…" autocomplete="off" spellcheck="false" autocapitalize="none" aria-describedby="path-hint" required>
       <button type="button" class="btn shrink-0" @click="browse()">Browse…</button>
     </div>
-    <small id="path-hint" class="hint">Folders with audio are marked. Your files are never moved.</small>
+    <small id="path-hint" class="hint">An absolute path the server can read.</small>
   </div>
   <button type="submit" class="btn btn-primary w-full py-2.5">Scan this folder</button>
   <dialog x-ref="picker" aria-labelledby="browse-title" @click.self="close()">

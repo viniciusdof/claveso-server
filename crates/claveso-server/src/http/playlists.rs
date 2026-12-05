@@ -258,7 +258,11 @@ mod tests {
             "silence.flac",
             &[(ItemKey::TrackTitle, "One")],
         );
-        let library = state.libraries().create("Music", &root).await.unwrap();
+        let library = state
+            .libraries()
+            .create("Music", &root, None)
+            .await
+            .unwrap();
         state
             .libraries()
             .set_access(library, &[alice])
@@ -271,12 +275,12 @@ mod tests {
             .unwrap();
         let (alice, _) = state
             .auth()
-            .login("alice", "password", "phone")
+            .sign_in("alice", "password", "phone")
             .await
             .unwrap();
         let (bob, _) = state
             .auth()
-            .login("bob", "password", "phone")
+            .sign_in("bob", "password", "phone")
             .await
             .unwrap();
         Fixture {

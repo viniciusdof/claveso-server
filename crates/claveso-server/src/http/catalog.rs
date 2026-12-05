@@ -24,6 +24,12 @@ fn cover_sizes_text() -> String {
     sizes.join(" or ")
 }
 
+/// `None` when the caller's session queue grants the track, else the caller's own libraries.
+pub(crate) fn track_viewer(state: &AppState, user: &AuthUser, track_id: i64) -> Option<i64> {
+    let access = state.connect().access(user.user_id, user.device_id);
+    (!access.queued.contains(&track_id)).then_some(user.user_id)
+}
+
 pub(super) fn page_request(
     offset: Option<i64>,
     limit: Option<i64>,
@@ -200,6 +206,12 @@ pub async fn get_album_cover(
 ) -> Result<Response, HttpError> {
     let id = id?.0.get();
     let Query(params) = params?;
+    let queued = state.connect().access(user.user_id, user.device_id).queued;
+    let granted = state
+        .catalog()
+        .album_has_any(id, &queued)
+        .await
+        .map_err(|err| HttpError::internal(&err))?;
     if params.size.is_some_and(|size| !COVER_SIZES.contains(&size)) {
         return Err(HttpError::validation(vec![field_error(
             "size",
@@ -207,7 +219,8 @@ pub async fn get_album_cover(
             &format!("Must be {}", cover_sizes_text()),
         )]));
     }
-    cover_response(&state, Some(user.user_id), id, params.size, &headers).await
+    let viewer = (!granted).then_some(user.user_id);
+    cover_response(&state, viewer, id, params.size, &headers).await
 }
 
 /// `viewer` as in `ArtworkService::album_cover`; `size` must already be one of `COVER_SIZES`.
@@ -279,10 +292,9 @@ pub async fn get_track(
     user: AuthUser,
     id: Result<Path<Id>, PathRejection>,
 ) -> Result<Json<ApiResponse<Track>>, HttpError> {
-    found(
-        state.catalog().track(user.user_id, id?.0.get()).await,
-        "Track",
-    )
+    let id = id?.0.get();
+    let viewer = track_viewer(&state, &user, id);
+    found(state.catalog().track(viewer, id).await, "Track")
 }
 
 #[utoipa::path(
@@ -298,7 +310,7 @@ pub async fn get_track(
         (status = 200, description = "The waveform", body = ApiResponse<Waveform>),
         (status = 400, description = "Malformed id", body = ApiErrorResponse),
         (status = 401, description = "Missing, invalid or revoked token", body = ApiErrorResponse),
-        (status = 404, description = "No such track in the user's libraries, or not analysed (yet)", body = ApiErrorResponse)
+        (status = 404, description = "No such track in the user's libraries, or not analyzed (yet)", body = ApiErrorResponse)
     )
 )]
 pub async fn get_track_waveform(
@@ -306,7 +318,11 @@ pub async fn get_track_waveform(
     user: AuthUser,
     id: Result<Path<Id>, PathRejection>,
 ) -> Result<Json<ApiResponse<Waveform>>, HttpError> {
-    let peaks = state.analysis().waveform(user.user_id, id?.0.get()).await;
+    let id = id?.0.get();
+    let peaks = state
+        .analysis()
+        .waveform(track_viewer(&state, &user, id), id)
+        .await;
     found(
         peaks.map(|peaks| peaks.map(|peaks| Waveform { peaks })),
         "Waveform",
@@ -334,7 +350,12 @@ pub async fn get_track_lyrics(
     user: AuthUser,
     id: Result<Path<Id>, PathRejection>,
 ) -> Result<Json<ApiResponse<Lyrics>>, HttpError> {
-    match state.lyrics().lyrics(user.user_id, id?.0.get()).await {
+    let id = id?.0.get();
+    match state
+        .lyrics()
+        .lyrics(track_viewer(&state, &user, id), id)
+        .await
+    {
         Ok(Some(lyrics)) => Ok(Json(ApiResponse::new(lyrics))),
         Ok(None) => Err(HttpError::not_found("Lyrics not found")),
         Err(err) => Err(HttpError::internal(&err)),
@@ -437,7 +458,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn waveforms_appear_once_a_track_is_analysed() {
+    async fn waveforms_appear_once_a_track_is_analyzed() {
         let state = AppState::new(
             Config::default(),
             Settings::default(),
@@ -451,7 +472,11 @@ mod tests {
         let dir = TempDir::new();
         let root = dir.child("music");
         put(std::path::Path::new(&root), "a.flac", "silence.flac", &[]);
-        let id = state.libraries().create("Music", &root).await.unwrap();
+        let id = state
+            .libraries()
+            .create("Music", &root, None)
+            .await
+            .unwrap();
         state.libraries().set_access(id, &[alice]).await.unwrap();
         scan(state.db(), &state.libraries().get(id).await.unwrap()).await;
         let track: i64 = sqlx::query_scalar("SELECT id FROM tracks")
@@ -460,7 +485,7 @@ mod tests {
             .unwrap();
         let (token, _) = state
             .auth()
-            .login("alice", "password", "phone")
+            .sign_in("alice", "password", "phone")
             .await
             .unwrap();
         let db = state.db().clone();
@@ -468,7 +493,7 @@ mod tests {
         let uri = format!("/api/v1/tracks/{track}/waveform");
 
         let (status, _) = get(&app, &uri, Some(&token)).await;
-        assert_eq!(status, StatusCode::NOT_FOUND, "not analysed yet");
+        assert_eq!(status, StatusCode::NOT_FOUND, "not analyzed yet");
         sqlx::query(
             "INSERT INTO track_analysis (track_id, file_modified_at, file_size_bytes, loudness_lufs,
                                          energy, true_peak, waveform, analyzed_at)
@@ -531,7 +556,11 @@ mod tests {
         let root = dir.child("music");
         let music = std::path::Path::new(&root);
         lyrics_library(music);
-        let id = state.libraries().create("Music", &root).await.unwrap();
+        let id = state
+            .libraries()
+            .create("Music", &root, None)
+            .await
+            .unwrap();
         state.libraries().set_access(id, &[alice]).await.unwrap();
         scan(state.db(), &state.libraries().get(id).await.unwrap()).await;
         let ids: std::collections::HashMap<String, i64> =
@@ -543,12 +572,12 @@ mod tests {
                 .collect();
         let (alice_token, _) = state
             .auth()
-            .login("alice", "password", "phone")
+            .sign_in("alice", "password", "phone")
             .await
             .unwrap();
         let (bob_token, _) = state
             .auth()
-            .login("bob", "password", "phone")
+            .sign_in("bob", "password", "phone")
             .await
             .unwrap();
         let app = build_router(state).unwrap();
@@ -621,13 +650,17 @@ mod tests {
                 (ItemKey::AlbumTitle, "Pablo Honey"),
             ],
         );
-        let id = state.libraries().create("Music", &root).await.unwrap();
+        let id = state
+            .libraries()
+            .create("Music", &root, None)
+            .await
+            .unwrap();
         state.libraries().set_access(id, &[alice]).await.unwrap();
         let library = state.libraries().get(id).await.unwrap();
         scan(state.db(), &library).await;
         let (token, _) = state
             .auth()
-            .login("alice", "password", "phone")
+            .sign_in("alice", "password", "phone")
             .await
             .unwrap();
         let app = build_router(state).unwrap();
@@ -744,18 +777,22 @@ mod tests {
         );
         let original = jpeg(800, 400);
         std::fs::write(dir.join("music/a/cover.jpg"), &original).unwrap();
-        let id = state.libraries().create("Music", &root).await.unwrap();
+        let id = state
+            .libraries()
+            .create("Music", &root, None)
+            .await
+            .unwrap();
         state.libraries().set_access(id, &[alice]).await.unwrap();
         let library = state.libraries().get(id).await.unwrap();
         scan(state.db(), &library).await;
         let (alice_token, _) = state
             .auth()
-            .login("alice", "password", "phone")
+            .sign_in("alice", "password", "phone")
             .await
             .unwrap();
         let (bob_token, _) = state
             .auth()
-            .login("bob", "password", "phone")
+            .sign_in("bob", "password", "phone")
             .await
             .unwrap();
         let artwork = state.artwork().clone();

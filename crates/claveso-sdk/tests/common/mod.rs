@@ -44,7 +44,7 @@ pub async fn server(name: &str) -> Result<Server, Box<dyn std::error::Error>> {
     state.auth().create_user("root", "password", true).await?;
     let root = std::fs::canonicalize(dir.join("music"))?;
     let root = root.to_str().ok_or("non-UTF-8 temp dir")?;
-    let library = state.libraries().create("Music", root).await?;
+    let library = state.libraries().create("Music", root, None).await?;
     state.libraries().set_access(library, &[alice]).await?;
     if !state.scanner().start(library) {
         return Err("scan did not start".into());

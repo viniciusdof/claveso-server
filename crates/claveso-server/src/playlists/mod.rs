@@ -134,7 +134,7 @@ impl PlaylistService {
         }
         let available: HashMap<Id, claveso_protocol::Track> = self
             .catalog
-            .tracks_by_id(user_id, &ids)
+            .tracks_by_id(Some(user_id), &ids)
             .await?
             .into_iter()
             .map(|track| (track.id, track))
@@ -587,7 +587,7 @@ mod tests {
                 "silence.flac",
                 &[(ItemKey::TrackTitle, name)],
             );
-            let id = libraries.create(name, &root).await.unwrap();
+            let id = libraries.create(name, &root, None).await.unwrap();
             libraries.set_access(id, &[alice]).await.unwrap();
             scan(&db, &libraries.get(id).await.unwrap()).await;
             let track: i64 = sqlx::query_scalar("SELECT id FROM tracks WHERE library_id = ?")

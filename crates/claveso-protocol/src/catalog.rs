@@ -194,7 +194,7 @@ pub struct Track {
     pub musicbrainz_recording_id: Option<String>,
     /// `MusicBrainz` track id.
     pub musicbrainz_track_id: Option<String>,
-    /// Loudness normalization; `null` until analysed, or for a silent track.
+    /// Loudness normalization; `null` until analyzed, or for a silent track.
     pub replay_gain: Option<ReplayGain>,
     /// Whether the last scan found lyrics for `GET /api/v1/tracks/{id}/lyrics`.
     pub has_lyrics: bool,
@@ -268,7 +268,7 @@ pub struct ReplayGain {
     pub track_gain_db: f64,
     /// True peak of this track, as a linear sample value where 1.0 is full scale.
     pub track_peak: f64,
-    /// Gain for album playback, from every track of the album; `null` until all are analysed.
+    /// Gain for album playback, from every track of the album; `null` until all are analyzed.
     pub album_gain_db: Option<f64>,
     /// Highest true peak across the album, as a linear sample value.
     pub album_peak: Option<f64>,

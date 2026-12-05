@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO history_entries\n                   (id, client_id, user_id, track_id, device_id, kind, started_at, listened_ms, created_at)\n                 SELECT ?1, ?2, ?3, t.id, ?4, ?5, ?6, ?7, ?8 FROM tracks t\n                 WHERE t.id = ?9\n                   AND (t.id IN (SELECT value FROM json_each(?10))\n                        OR EXISTS (SELECT 1 FROM library_permissions p\n                                   WHERE p.library_id = t.library_id AND p.user_id = ?3))\n                 ON CONFLICT (user_id, client_id) DO NOTHING",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 10
+    },
+    "nullable": []
+  },
+  "hash": "4eeb47d283235f9254e4378ebae6346982c24f53cfa538aef1d49cfdd6dc8c16"
+}

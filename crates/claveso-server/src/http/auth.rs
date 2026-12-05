@@ -11,8 +11,8 @@ use axum::http::request::Parts;
 use axum::http::{HeaderMap, StatusCode, header};
 use claveso_protocol::limits::{MAX_DEVICE_NAME_CHARS, MAX_USERNAME_CHARS};
 use claveso_protocol::{
-    ApiErrorResponse, ApiResponse, ChangePasswordRequest, CurrentUser, Device, Id, LoginRequest,
-    LoginResponse, UpdateProfileRequest,
+    ApiErrorResponse, ApiResponse, ChangePasswordRequest, CurrentUser, Device, Id, SignInRequest,
+    SignInResponse, UpdateProfileRequest,
 };
 use governor::clock::Clock as _;
 use governor::{DefaultKeyedRateLimiter, Quota, RateLimiter};
@@ -21,14 +21,14 @@ use crate::auth::{AuthError, AuthUser};
 use crate::db::now_ms;
 use crate::http::client_ip::client_ip;
 use crate::http::error::{HttpError, field_error};
-use crate::metrics::{LoginChannel, LoginOutcome};
+use crate::metrics::{SignInChannel, SignInOutcome};
 use crate::settings::SettingsService;
 use crate::state::AppState;
 
 /// `retain_recent` scans the whole map, so it runs on a timer, not per request.
 const CLEANUP_INTERVAL_MS: i64 = 60 * 1000;
 
-/// One bucket per channel, so a password change does not spend the login quota.
+/// One bucket per channel, so a password change does not spend the sign-in quota.
 #[derive(Clone)]
 pub struct AuthLimiters(Arc<LimitersInner>);
 
@@ -39,7 +39,7 @@ struct LimitersInner {
 
 struct Buckets {
     quota: NonZeroU32,
-    by_channel: [Bucket; LoginChannel::ALL.len()],
+    by_channel: [Bucket; SignInChannel::ALL.len()],
 }
 
 struct Bucket {
@@ -62,7 +62,7 @@ impl Buckets {
 impl AuthLimiters {
     #[must_use]
     pub fn new(settings: SettingsService) -> Self {
-        let quota = settings.current().auth.login_attempts_per_minute;
+        let quota = settings.current().auth.sign_in_attempts_per_minute;
         Self(Arc::new(LimitersInner {
             settings,
             buckets: RwLock::new(Arc::new(Buckets::new(quota))),
@@ -71,7 +71,7 @@ impl AuthLimiters {
 
     /// A new quota resets every bucket.
     fn buckets(&self) -> Arc<Buckets> {
-        let quota = self.0.settings.current().auth.login_attempts_per_minute;
+        let quota = self.0.settings.current().auth.sign_in_attempts_per_minute;
         let current = Arc::clone(
             &self
                 .0
@@ -94,7 +94,7 @@ impl AuthLimiters {
     }
 
     /// `Err` is the time to wait.
-    pub(crate) fn check(&self, channel: LoginChannel, ip: IpAddr) -> Result<(), Duration> {
+    pub(crate) fn check(&self, channel: SignInChannel, ip: IpAddr) -> Result<(), Duration> {
         let buckets = self.buckets();
         let Bucket {
             limiter,
@@ -134,8 +134,8 @@ fn client_key(ip: IpAddr) -> IpAddr {
 impl From<AuthError> for HttpError {
     fn from(err: AuthError) -> Self {
         match err {
-            AuthError::InvalidCredentials => {
-                Self::unauthorized("invalid_credentials", "Invalid username or password")
+            AuthError::WrongCredentials => {
+                Self::unauthorized("wrong_credentials", "Wrong username or password")
             }
             AuthError::InvalidToken => {
                 Self::unauthorized("unauthorized", "Missing, invalid or revoked Bearer token")
@@ -199,30 +199,30 @@ impl FromRequestParts<AppState> for AuthUser {
 
 #[utoipa::path(
     post,
-    path = "/api/v1/auth/login",
-    operation_id = "login",
-    summary = "Log in a device",
+    path = "/api/v1/auth/sign-in",
+    operation_id = "signIn",
+    summary = "Sign in a device",
     description = "Exchanges username and password for a Bearer token bound to a new device. The token is returned only once.",
     tag = "auth",
-    request_body = LoginRequest,
+    request_body = SignInRequest,
     responses(
-        (status = 200, description = "Credentials accepted", body = ApiResponse<LoginResponse>),
-        (status = 401, description = "Invalid username or password", body = ApiErrorResponse),
+        (status = 200, description = "Credentials accepted", body = ApiResponse<SignInResponse>),
+        (status = 401, description = "Wrong username or password", body = ApiErrorResponse),
         (status = 422, description = "Missing or invalid fields", body = ApiErrorResponse),
-        (status = 429, description = "Too many login attempts from this client; see `Retry-After`", body = ApiErrorResponse)
+        (status = 429, description = "Too many sign-in attempts from this client; see `Retry-After`", body = ApiErrorResponse)
     )
 )]
-pub async fn login(
+pub async fn sign_in(
     State(state): State<AppState>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
-    body: Result<Json<LoginRequest>, JsonRejection>,
-) -> Result<Json<ApiResponse<LoginResponse>>, HttpError> {
+    body: Result<Json<SignInRequest>, JsonRejection>,
+) -> Result<Json<ApiResponse<SignInResponse>>, HttpError> {
     let client = client_ip(peer.ip(), &headers, &state.config().server.trusted_proxies);
-    if let Err(wait) = state.login_limiter().check(LoginChannel::Api, client) {
+    if let Err(wait) = state.sign_in_limiter().check(SignInChannel::Api, client) {
         state
             .metrics()
-            .login(LoginChannel::Api, LoginOutcome::RateLimited);
+            .sign_in(SignInChannel::Api, SignInOutcome::RateLimited);
         return Err(HttpError::too_many_requests(wait));
     }
     let Json(request) = body?;
@@ -251,13 +251,13 @@ pub async fn login(
 
     let result = state
         .auth()
-        .login(username, &request.password, device_name)
+        .sign_in(username, &request.password, device_name)
         .await;
     state
         .metrics()
-        .login(LoginChannel::Api, LoginOutcome::of(&result));
+        .sign_in(SignInChannel::Api, SignInOutcome::of(&result));
     let (token, user) = result?;
-    Ok(Json(ApiResponse::new(LoginResponse {
+    Ok(Json(ApiResponse::new(SignInResponse {
         token,
         device_id: user.device_id.into(),
         user: user.into(),
@@ -301,7 +301,7 @@ pub async fn list_devices(
     path = "/api/v1/devices/{id}",
     operation_id = "revokeDevice",
     summary = "Revoke one of the user's devices",
-    description = "Its token stops working at once. Revoking the current device logs it out.",
+    description = "Its token stops working at once. Revoking the current device signs it out.",
     tag = "auth",
     security(("bearer_auth" = [])),
     params(("id" = Id, Path, description = "Device id")),
@@ -327,9 +327,9 @@ pub async fn revoke_device(
 
 #[utoipa::path(
     post,
-    path = "/api/v1/auth/logout",
-    operation_id = "logout",
-    summary = "Log out the current device",
+    path = "/api/v1/auth/sign-out",
+    operation_id = "signOut",
+    summary = "Sign out the current device",
     description = "Revokes the device the Bearer token belongs to.",
     tag = "auth",
     security(("bearer_auth" = [])),
@@ -338,7 +338,7 @@ pub async fn revoke_device(
         (status = 401, description = "Missing, invalid or revoked token", body = ApiErrorResponse)
     )
 )]
-pub async fn logout(
+pub async fn sign_out(
     State(state): State<AppState>,
     user: AuthUser,
 ) -> Result<StatusCode, HttpError> {
@@ -401,7 +401,7 @@ pub async fn update_profile(
     path = "/api/v1/me/password",
     operation_id = "changePassword",
     summary = "Change the authenticated user's password",
-    description = "Revokes every other device and admin session of the user; this device stays signed in.",
+    description = "Revokes every other device and admin sign-in of the user; this device stays signed in.",
     tag = "auth",
     security(("bearer_auth" = [])),
     request_body = ChangePasswordRequest,
@@ -421,12 +421,12 @@ pub async fn change_password(
 ) -> Result<StatusCode, HttpError> {
     let client = client_ip(peer.ip(), &headers, &state.config().server.trusted_proxies);
     if let Err(wait) = state
-        .login_limiter()
-        .check(LoginChannel::PasswordChange, client)
+        .sign_in_limiter()
+        .check(SignInChannel::PasswordChange, client)
     {
         state
             .metrics()
-            .login(LoginChannel::PasswordChange, LoginOutcome::RateLimited);
+            .sign_in(SignInChannel::PasswordChange, SignInOutcome::RateLimited);
         return Err(HttpError::too_many_requests(wait));
     }
     let Json(request) = body?;
@@ -436,7 +436,7 @@ pub async fn change_password(
         .await
     {
         Ok(()) => Ok(StatusCode::NO_CONTENT),
-        Err(AuthError::InvalidCredentials) => Err(HttpError::validation(vec![field_error(
+        Err(AuthError::WrongCredentials) => Err(HttpError::validation(vec![field_error(
             "current_password",
             "invalid",
             "Does not match",
@@ -491,13 +491,13 @@ mod tests {
         (status, body)
     }
 
-    fn login_request(body: &Value) -> Request<Body> {
-        login_request_from(body, "192.0.2.1:5000")
+    fn sign_in_request(body: &Value) -> Request<Body> {
+        sign_in_request_from(body, "192.0.2.1:5000")
     }
 
-    fn login_request_from(body: &Value, peer: &str) -> Request<Body> {
+    fn sign_in_request_from(body: &Value, peer: &str) -> Request<Body> {
         let peer: SocketAddr = peer.parse().unwrap();
-        Request::post("/api/v1/auth/login")
+        Request::post("/api/v1/auth/sign-in")
             .header(header::CONTENT_TYPE, "application/json")
             .extension(ConnectInfo(peer))
             .body(Body::from(body.to_string()))
@@ -505,18 +505,18 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn login_is_rate_limited_per_client() {
+    async fn sign_in_is_rate_limited_per_client() {
         let (app, _) = app().await;
         let bad = json!({ "username": "alice", "password": "nope", "device_name": "phone" });
 
-        for _ in 0..Settings::default().auth.login_attempts_per_minute.get() {
-            let (status, _) = send(&app, login_request_from(&bad, "192.0.2.7:1")).await;
+        for _ in 0..Settings::default().auth.sign_in_attempts_per_minute.get() {
+            let (status, _) = send(&app, sign_in_request_from(&bad, "192.0.2.7:1")).await;
             assert_eq!(status, StatusCode::UNAUTHORIZED);
         }
 
         let response = app
             .clone()
-            .oneshot(login_request_from(&bad, "192.0.2.7:2"))
+            .oneshot(sign_in_request_from(&bad, "192.0.2.7:2"))
             .await
             .unwrap();
         assert_eq!(response.status(), StatusCode::TOO_MANY_REQUESTS);
@@ -528,37 +528,37 @@ mod tests {
         assert!((1..=60).contains(&retry_after), "{retry_after}");
 
         // Other clients keep their own quota.
-        let (status, _) = send(&app, login_request_from(&bad, "192.0.2.8:1")).await;
+        let (status, _) = send(&app, sign_in_request_from(&bad, "192.0.2.8:1")).await;
         assert_eq!(status, StatusCode::UNAUTHORIZED);
     }
 
     #[tokio::test]
     async fn channels_have_separate_buckets_and_follow_the_quota_setting() {
         let (_, state) = app().await;
-        let limiters = state.login_limiter();
+        let limiters = state.sign_in_limiter();
         let ip: IpAddr = "192.0.2.9".parse().unwrap();
         let mut settings = Settings::default();
-        settings.auth.login_attempts_per_minute = NonZeroU32::new(2).unwrap();
+        settings.auth.sign_in_attempts_per_minute = NonZeroU32::new(2).unwrap();
         state.settings().replace(settings.clone());
 
         for _ in 0..2 {
-            limiters.check(LoginChannel::Api, ip).unwrap();
+            limiters.check(SignInChannel::Api, ip).unwrap();
         }
-        assert!(limiters.check(LoginChannel::Api, ip).is_err());
+        assert!(limiters.check(SignInChannel::Api, ip).is_err());
         for channel in [
-            LoginChannel::Admin,
-            LoginChannel::Setup,
-            LoginChannel::PasswordChange,
+            SignInChannel::Admin,
+            SignInChannel::Setup,
+            SignInChannel::PasswordChange,
         ] {
             assert!(limiters.check(channel, ip).is_ok(), "{channel:?}");
         }
 
-        settings.auth.login_attempts_per_minute = NonZeroU32::new(3).unwrap();
+        settings.auth.sign_in_attempts_per_minute = NonZeroU32::new(3).unwrap();
         state.settings().replace(settings);
         for _ in 0..3 {
-            limiters.check(LoginChannel::Api, ip).unwrap();
+            limiters.check(SignInChannel::Api, ip).unwrap();
         }
-        assert!(limiters.check(LoginChannel::Api, ip).is_err());
+        assert!(limiters.check(SignInChannel::Api, ip).is_err());
     }
 
     #[tokio::test]
@@ -573,14 +573,14 @@ mod tests {
         let app = build_router(state).unwrap();
         let bad = json!({ "username": "alice", "password": "nope", "device_name": "phone" });
         let via_proxy = |client: &str| {
-            let mut request = login_request_from(&bad, "10.0.0.1:443");
+            let mut request = sign_in_request_from(&bad, "10.0.0.1:443");
             request
                 .headers_mut()
                 .insert("x-forwarded-for", client.parse().unwrap());
             request
         };
 
-        for _ in 0..Settings::default().auth.login_attempts_per_minute.get() {
+        for _ in 0..Settings::default().auth.sign_in_attempts_per_minute.get() {
             send(&app, via_proxy("198.51.100.1")).await;
         }
         let (status, _) = send(&app, via_proxy("198.51.100.1")).await;
@@ -607,12 +607,12 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn login_me_logout_flow() {
+    async fn sign_in_me_sign_out_flow() {
         let (app, _) = app().await;
 
         let (status, body) = send(
             &app,
-            login_request(&json!({
+            sign_in_request(&json!({
                 "username": " Alice ",
                 "password": "s3cret!!",
                 "device_name": "phone"
@@ -620,21 +620,23 @@ mod tests {
         )
         .await;
         assert_eq!(status, StatusCode::OK);
-        let login: LoginResponse = serde_json::from_value(body["data"].clone()).unwrap();
-        assert_eq!(login.user.username, "alice");
+        let sign_in: SignInResponse = serde_json::from_value(body["data"].clone()).unwrap();
+        assert_eq!(sign_in.user.username, "alice");
 
-        let (status, body) = send(&app, with_token(Request::get("/api/v1/me"), &login.token)).await;
+        let (status, body) =
+            send(&app, with_token(Request::get("/api/v1/me"), &sign_in.token)).await;
         assert_eq!(status, StatusCode::OK);
-        assert_eq!(body["data"]["id"], login.user.id.to_string());
+        assert_eq!(body["data"]["id"], sign_in.user.id.to_string());
 
         let (status, _) = send(
             &app,
-            with_token(Request::post("/api/v1/auth/logout"), &login.token),
+            with_token(Request::post("/api/v1/auth/sign-out"), &sign_in.token),
         )
         .await;
         assert_eq!(status, StatusCode::NO_CONTENT);
 
-        let (status, body) = send(&app, with_token(Request::get("/api/v1/me"), &login.token)).await;
+        let (status, body) =
+            send(&app, with_token(Request::get("/api/v1/me"), &sign_in.token)).await;
         assert_eq!(status, StatusCode::UNAUTHORIZED);
         assert_eq!(body["error"]["code"], "unauthorized");
     }
@@ -647,13 +649,13 @@ mod tests {
             .create_user("bob", "password", false)
             .await
             .unwrap();
-        let login = |user: &'static str, password: &'static str, device: &'static str| {
+        let sign_in = |user: &'static str, password: &'static str, device: &'static str| {
             let auth = state.auth().clone();
-            async move { auth.login(user, password, device).await.unwrap() }
+            async move { auth.sign_in(user, password, device).await.unwrap() }
         };
-        let (phone, phone_user) = login("alice", "s3cret!!", "phone").await;
-        let (laptop, laptop_user) = login("alice", "s3cret!!", "laptop").await;
-        let (_, bob) = login("bob", "password", "tablet").await;
+        let (phone, phone_user) = sign_in("alice", "s3cret!!", "phone").await;
+        let (laptop, laptop_user) = sign_in("alice", "s3cret!!", "laptop").await;
+        let (_, bob) = sign_in("bob", "password", "tablet").await;
 
         let (status, body) = send(&app, with_token(Request::get("/api/v1/devices"), &phone)).await;
         assert_eq!(status, StatusCode::OK);
@@ -710,12 +712,12 @@ mod tests {
             .unwrap();
         let (phone, _) = state
             .auth()
-            .login("alice", "s3cret!!", "phone")
+            .sign_in("alice", "s3cret!!", "phone")
             .await
             .unwrap();
         let (laptop, _) = state
             .auth()
-            .login("alice", "s3cret!!", "laptop")
+            .sign_in("alice", "s3cret!!", "laptop")
             .await
             .unwrap();
         let change = |current: &str, new: &str| {
@@ -767,7 +769,7 @@ mod tests {
     async fn wrong_password_is_unauthorized_with_bearer_challenge() {
         let (app, _) = app().await;
         let response = app
-            .oneshot(login_request(&json!({
+            .oneshot(sign_in_request(&json!({
                 "username": "alice",
                 "password": "nope",
                 "device_name": "phone"
@@ -780,12 +782,12 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn login_validates_fields_and_body() {
+    async fn sign_in_validates_fields_and_body() {
         let (app, _) = app().await;
 
         let (status, body) = send(
             &app,
-            login_request(&json!({
+            sign_in_request(&json!({
                 "username": "  ",
                 "password": "",
                 "device_name": "x".repeat(101)
@@ -801,7 +803,7 @@ mod tests {
             .collect();
         assert_eq!(fields, ["username", "password", "device_name"]);
 
-        let (status, body) = send(&app, login_request(&json!({ "username": "alice" }))).await;
+        let (status, body) = send(&app, sign_in_request(&json!({ "username": "alice" }))).await;
         assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
         assert_eq!(body["error"]["code"], "invalid_body");
     }

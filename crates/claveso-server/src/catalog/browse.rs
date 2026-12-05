@@ -164,13 +164,17 @@ impl CatalogService {
         .with_operation("SELECT", "tracks")
         .fetch_all(self.db.pool())
         .await?;
-        let tracks = self.tracks_by_id(user_id, &track_ids).await?;
+        let tracks = self.tracks_by_id(Some(user_id), &track_ids).await?;
         Ok(Some(AlbumDetail { album, tracks }))
     }
 
     #[tracing::instrument(skip(self), err(level = "info"))]
-    pub async fn track(&self, user_id: i64, track_id: i64) -> Result<Option<Track>, sqlx::Error> {
-        Ok(self.tracks_by_id(user_id, &[track_id]).await?.pop())
+    pub async fn track(
+        &self,
+        viewer: Option<i64>,
+        track_id: i64,
+    ) -> Result<Option<Track>, sqlx::Error> {
+        Ok(self.tracks_by_id(viewer, &[track_id]).await?.pop())
     }
 
     #[tracing::instrument(skip(self), err(level = "info"))]
@@ -235,7 +239,7 @@ impl CatalogService {
         Ok(SearchResults {
             artists,
             albums: self.albums_by_id(user_id, &album_ids).await?,
-            tracks: self.tracks_by_id(user_id, &track_ids).await?,
+            tracks: self.tracks_by_id(Some(user_id), &track_ids).await?,
         })
     }
 
@@ -285,10 +289,10 @@ impl CatalogService {
             .collect())
     }
 
-    /// Keeps the order of `ids`; drops what the user cannot see.
+    /// Keeps the order of `ids`; drops what `viewer` cannot see, and nothing when it is `None`.
     pub(crate) async fn tracks_by_id(
         &self,
-        user_id: i64,
+        viewer: Option<i64>,
         ids: &[i64],
     ) -> Result<Vec<Track>, sqlx::Error> {
         let rows = sqlx::query!(
@@ -328,15 +332,16 @@ impl CatalogService {
                         AS "album_loudness: Json<AlbumLoudness>"
                FROM json_each(?1) ids
                JOIN tracks t ON t.id = ids.value
-               JOIN library_permissions p ON p.library_id = t.library_id AND p.user_id = ?2
                LEFT JOIN albums al ON al.id = t.album_id
                LEFT JOIN track_analysis a ON a.track_id = t.id AND a.error IS NULL
                                          AND a.file_modified_at = t.file_modified_at
                                          AND a.file_size_bytes = t.file_size_bytes
                WHERE t.missing_at IS NULL
+                 AND (?2 IS NULL OR EXISTS (SELECT 1 FROM library_permissions p
+                                            WHERE p.library_id = t.library_id AND p.user_id = ?2))
                ORDER BY ids.key"#,
             Json(ids),
-            user_id,
+            viewer,
         )
         .with_operation("SELECT", "tracks")
         .fetch_all(self.db.pool())
@@ -472,7 +477,7 @@ mod tests {
         let mut ids = Vec::new();
         for (name, root, user) in [("Music", &music, alice), ("Books", &books, bob)] {
             let id = libraries
-                .create(name, root.to_str().unwrap())
+                .create(name, root.to_str().unwrap(), None)
                 .await
                 .unwrap();
             libraries.set_access(id, &[user]).await.unwrap();
@@ -586,14 +591,14 @@ mod tests {
         );
         assert!(
             f.catalog
-                .track(f.bob, creep.id.get())
+                .track(Some(f.bob), creep.id.get())
                 .await
                 .unwrap()
                 .is_none()
         );
         assert!(
             f.catalog
-                .track(f.alice, creep.id.get())
+                .track(Some(f.alice), creep.id.get())
                 .await
                 .unwrap()
                 .is_some()
@@ -617,7 +622,7 @@ mod tests {
         assert_eq!(titles(&after.tracks), NONE);
         assert!(
             f.catalog
-                .track(f.alice, halo[0].id.get())
+                .track(Some(f.alice), halo[0].id.get())
                 .await
                 .unwrap()
                 .is_none()
@@ -646,7 +651,7 @@ mod tests {
         let alice = user(&db, "alice").await;
         let libraries = LibraryService::new(db.clone());
         let id = libraries
-            .create("Music", root.to_str().unwrap())
+            .create("Music", root.to_str().unwrap(), None)
             .await
             .unwrap();
         libraries.set_access(id, &[alice]).await.unwrap();

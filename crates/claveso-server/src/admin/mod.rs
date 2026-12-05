@@ -23,10 +23,10 @@ use serde::Deserialize;
 use crate::auth::{AdminUser, AuthError};
 use crate::http::client_ip::{client_ip, forwarded_https};
 use crate::http::error::HttpError;
-use crate::metrics::{LoginChannel, LoginOutcome};
+use crate::metrics::{SignInChannel, SignInOutcome};
 use crate::state::AppState;
 
-const SESSION_COOKIE: &str = "claveso_admin";
+const SIGN_IN_COOKIE: &str = "claveso_admin";
 /// Versioned paths, so browsers may cache them forever.
 pub(crate) const HTMX_PATH: &str = "/admin/static/vendor/htmx-2.0.11.min.js";
 pub(crate) const ALPINE_PATH: &str = "/admin/static/vendor/alpine-3.17.6.min.js";
@@ -36,6 +36,7 @@ pub(crate) const UI_FONT_PATH: &str = "/admin/static/vendor/instrument-sans-5.3.
 pub(crate) const ADMIN_JS_PATH: &str = "/admin/static/admin.js";
 pub(crate) const ADMIN_CSS_PATH: &str = "/admin/static/admin.css";
 const SPLIT_JS_PATH: &str = "/admin/static/split.js";
+const COMPONENTS_JS_PATH: &str = "/admin/static/components.js";
 
 pub fn router(state: AppState) -> Router {
     Router::new()
@@ -46,8 +47,8 @@ pub fn router(state: AppState) -> Router {
         .route("/admin/me/preferences", post(preferences))
         .route("/admin/search", get(search::results))
         .route("/admin/setup", get(setup_page).post(setup_submit))
-        .route("/admin/login", get(login_page).post(login_submit))
-        .route("/admin/logout", post(logout))
+        .route("/admin/sign-in", get(sign_in_page).post(sign_in_submit))
+        .route("/admin/sign-out", post(sign_out))
         .route("/admin/welcome", get(welcome::start))
         .route(
             "/admin/welcome/folder",
@@ -55,8 +56,8 @@ pub fn router(state: AppState) -> Router {
         )
         .route("/admin/welcome/scan/{id}", get(welcome::scan))
         .route(
-            "/admin/welcome/people",
-            get(welcome::people).post(welcome::add_person),
+            "/admin/welcome/users",
+            get(welcome::users).post(welcome::add_user),
         )
         .route("/admin/users", get(users::list).post(users::create))
         .route("/admin/users/{id}", get(users::show))
@@ -65,8 +66,12 @@ pub fn router(state: AppState) -> Router {
             post(users::revoke_device),
         )
         .route(
-            "/admin/users/{id}/sessions/{session_id}/revoke",
-            post(users::end_session),
+            "/admin/users/{id}/devices/{device_id}/shared",
+            post(users::share_device),
+        )
+        .route(
+            "/admin/users/{id}/sign-ins/{sign_in_id}/revoke",
+            post(users::end_sign_in),
         )
         .route("/admin/users/{id}/delete", post(users::delete))
         .route("/admin/users/{id}/role", post(users::set_role))
@@ -108,11 +113,11 @@ pub(super) struct Shell {
 }
 
 impl Shell {
-    fn of(session: &AdminSession, nav: &'static str) -> Self {
+    fn of(admin: &AdminSignIn, nav: &'static str) -> Self {
         Self {
-            username: session.user.username.clone(),
-            theme: theme::resolve(session.user.theme.as_deref()),
-            shortcuts: session.user.shortcuts,
+            username: admin.user.username.clone(),
+            theme: theme::resolve(admin.user.theme.as_deref()),
+            shortcuts: admin.user.shortcuts,
             nav,
             sidebar: true,
         }
@@ -165,7 +170,7 @@ struct PreferencesForm {
 
 async fn preferences(
     State(state): State<AppState>,
-    session: AdminSession,
+    admin: AdminSignIn,
     Form(form): Form<PreferencesForm>,
 ) -> Response {
     let Some(theme) = theme::find(&form.theme) else {
@@ -179,7 +184,7 @@ async fn preferences(
     let stored = (theme.id != theme::DEFAULT).then_some(theme.id);
     match state
         .auth()
-        .set_admin_preferences(session.user.user_id, stored, form.shortcuts.is_some())
+        .set_admin_preferences(admin.user.user_id, stored, form.shortcuts.is_some())
         .await
     {
         Ok(()) => StatusCode::NO_CONTENT.into_response(),
@@ -194,7 +199,7 @@ struct CoverQuery {
 
 async fn cover(
     State(state): State<AppState>,
-    _: AdminSession,
+    _: AdminSignIn,
     Path(id): Path<i64>,
     Query(query): Query<CoverQuery>,
     headers: HeaderMap,
@@ -220,8 +225,8 @@ struct SetupPage {
 }
 
 #[derive(Template)]
-#[template(path = "admin/auth/login.html")]
-struct LoginPage {
+#[template(path = "admin/auth/sign_in.html")]
+struct SignInPage {
     shell: Shell,
     username: String,
     error: Option<String>,
@@ -238,33 +243,37 @@ struct SetupForm {
 }
 
 #[derive(Deserialize)]
-struct LoginForm {
+struct SignInForm {
     #[serde(default)]
     username: String,
     #[serde(default)]
     password: String,
 }
 
-struct AdminSession {
+struct AdminSignIn {
     user: AdminUser,
     token: String,
 }
 
-impl FromRequestParts<AppState> for AdminSession {
+impl FromRequestParts<AppState> for AdminSignIn {
     type Rejection = Response;
 
     async fn from_request_parts(parts: &mut Parts, state: &AppState) -> Result<Self, Response> {
-        let to_login = || {
+        let to_sign_in = || {
             if parts.headers.contains_key("hx-request") {
-                (StatusCode::UNAUTHORIZED, [("hx-redirect", "/admin/login")]).into_response()
+                (
+                    StatusCode::UNAUTHORIZED,
+                    [("hx-redirect", "/admin/sign-in")],
+                )
+                    .into_response()
             } else {
-                Redirect::to("/admin/login").into_response()
+                Redirect::to("/admin/sign-in").into_response()
             }
         };
-        let token = session_token(&parts.headers).ok_or_else(to_login)?;
-        match state.auth().authenticate_admin_session(&token).await {
+        let token = sign_in_token(&parts.headers).ok_or_else(to_sign_in)?;
+        match state.auth().authenticate_admin_sign_in(&token).await {
             Ok(user) => Ok(Self { user, token }),
-            Err(AuthError::InvalidToken) => Err(to_login()),
+            Err(AuthError::InvalidToken) => Err(to_sign_in()),
             Err(err) => Err(HttpError::from(err).into_response()),
         }
     }
@@ -328,7 +337,7 @@ fn asset(
 
 async fn setup_page(State(state): State<AppState>) -> Response {
     match state.auth().has_users().await {
-        Ok(true) => Redirect::to("/admin/login").into_response(),
+        Ok(true) => Redirect::to("/admin/sign-in").into_response(),
         Ok(false) => render(StatusCode::OK, &setup_form(&state, String::new(), None)),
         Err(err) => HttpError::from(err).into_response(),
     }
@@ -340,7 +349,7 @@ async fn setup_submit(
     headers: HeaderMap,
     Form(form): Form<SetupForm>,
 ) -> Response {
-    if let Err(message) = rate_limit(&state, LoginChannel::Setup, peer, &headers) {
+    if let Err(message) = rate_limit(&state, SignInChannel::Setup, peer, &headers) {
         let page = setup_form(&state, form.username, Some(message));
         return render(StatusCode::TOO_MANY_REQUESTS, &page);
     }
@@ -350,7 +359,7 @@ async fn setup_submit(
         .await
     {
         Ok(admin) => admin,
-        Err(AuthError::SetupComplete) => return Redirect::to("/admin/login").into_response(),
+        Err(AuthError::SetupComplete) => return Redirect::to("/admin/sign-in").into_response(),
         Err(
             err @ (AuthError::InvalidSetupCode
             | AuthError::InvalidUsername
@@ -361,18 +370,18 @@ async fn setup_submit(
         }
         Err(err) => return HttpError::from(err).into_response(),
     };
-    match state.auth().start_admin_session(&admin).await {
+    match state.auth().start_admin_sign_in(&admin).await {
         Ok(token) => signed_in(&state, peer, &headers, &token),
         Err(err) => HttpError::from(err).into_response(),
     }
 }
 
-async fn login_page(State(state): State<AppState>) -> Response {
+async fn sign_in_page(State(state): State<AppState>) -> Response {
     match state.auth().has_users().await {
         Ok(false) => Redirect::to("/admin/setup").into_response(),
         Ok(true) => render(
             StatusCode::OK,
-            &LoginPage {
+            &SignInPage {
                 shell: Shell::bare(),
                 username: String::new(),
                 error: None,
@@ -382,16 +391,16 @@ async fn login_page(State(state): State<AppState>) -> Response {
     }
 }
 
-async fn login_submit(
+async fn sign_in_submit(
     State(state): State<AppState>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
-    Form(form): Form<LoginForm>,
+    Form(form): Form<SignInForm>,
 ) -> Response {
     let failed = |status, error: String| {
         render(
             status,
-            &LoginPage {
+            &SignInPage {
                 shell: Shell::bare(),
                 username: form.username.clone(),
                 error: Some(error),
@@ -399,20 +408,20 @@ async fn login_submit(
         )
     };
 
-    if let Err(message) = rate_limit(&state, LoginChannel::Admin, peer, &headers) {
+    if let Err(message) = rate_limit(&state, SignInChannel::Admin, peer, &headers) {
         return failed(StatusCode::TOO_MANY_REQUESTS, message);
     }
 
     let result = state
         .auth()
-        .admin_login(form.username.trim(), &form.password)
+        .admin_sign_in(form.username.trim(), &form.password)
         .await;
     state
         .metrics()
-        .login(LoginChannel::Admin, LoginOutcome::of(&result));
+        .sign_in(SignInChannel::Admin, SignInOutcome::of(&result));
     match result {
         Ok((token, _)) => signed_in(&state, peer, &headers, &token),
-        Err(AuthError::InvalidCredentials) => failed(
+        Err(AuthError::WrongCredentials) => failed(
             StatusCode::UNAUTHORIZED,
             "Wrong username or password. Check both and try again.".to_owned(),
         ),
@@ -420,15 +429,17 @@ async fn login_submit(
     }
 }
 
-async fn logout(State(state): State<AppState>, session: AdminSession) -> Response {
-    if let Err(err) = state.auth().end_admin_session(&session.token).await {
+async fn sign_out(State(state): State<AppState>, admin: AdminSignIn) -> Response {
+    if let Err(err) = state.auth().end_admin_sign_in(&admin.token).await {
         return HttpError::from(err).into_response();
     }
-    let clear = format!("{SESSION_COOKIE}=; Path=/admin; HttpOnly; SameSite=Strict; Max-Age=0");
+    let clear = format!("{SIGN_IN_COOKIE}=; Path=/admin; HttpOnly; SameSite=Strict; Max-Age=0");
     match HeaderValue::try_from(clear) {
-        Ok(cookie) => {
-            ([(header::SET_COOKIE, cookie)], Redirect::to("/admin/login")).into_response()
-        }
+        Ok(cookie) => (
+            [(header::SET_COOKIE, cookie)],
+            Redirect::to("/admin/sign-in"),
+        )
+            .into_response(),
         Err(err) => HttpError::internal(&err).into_response(),
     }
 }
@@ -436,16 +447,16 @@ async fn logout(State(state): State<AppState>, session: AdminSession) -> Respons
 /// `Err` is the message to show.
 fn rate_limit(
     state: &AppState,
-    channel: LoginChannel,
+    channel: SignInChannel,
     peer: SocketAddr,
     headers: &HeaderMap,
 ) -> Result<(), String> {
     let client = client_ip(peer.ip(), headers, &state.config().server.trusted_proxies);
     state
-        .login_limiter()
+        .sign_in_limiter()
         .check(channel, client)
         .map_err(|wait| {
-            state.metrics().login(channel, LoginOutcome::RateLimited);
+            state.metrics().sign_in(channel, SignInOutcome::RateLimited);
             let secs = wait.as_secs() + u64::from(wait.subsec_nanos() > 0);
             format!("Too many sign-in attempts. Wait {secs} s, then try again.")
         })
@@ -456,7 +467,7 @@ fn signed_in(state: &AppState, peer: SocketAddr, headers: &HeaderMap, token: &st
     let secure =
         server.public_https() || forwarded_https(peer.ip(), headers, &server.trusted_proxies);
     // Idle expiry is enforced server-side.
-    match session_cookie(token, state.auth().admin_session_limits().max, secure) {
+    match session_cookie(token, state.auth().admin_sign_in_limits().max, secure) {
         Ok(cookie) => ([(header::SET_COOKIE, cookie)], Redirect::to("/admin")).into_response(),
         Err(err) => HttpError::internal(&err).into_response(),
     }
@@ -469,19 +480,19 @@ fn session_cookie(
 ) -> Result<HeaderValue, header::InvalidHeaderValue> {
     let secure = if secure { "; Secure" } else { "" };
     HeaderValue::try_from(format!(
-        "{SESSION_COOKIE}={token}; Path=/admin; HttpOnly; SameSite=Strict; Max-Age={}{secure}",
+        "{SIGN_IN_COOKIE}={token}; Path=/admin; HttpOnly; SameSite=Strict; Max-Age={}{secure}",
         max_age.as_secs()
     ))
 }
 
-fn session_token(headers: &HeaderMap) -> Option<String> {
+fn sign_in_token(headers: &HeaderMap) -> Option<String> {
     headers
         .get_all(header::COOKIE)
         .iter()
         .filter_map(|value| value.to_str().ok())
         .flat_map(|value| value.split(';'))
         .filter_map(|pair| pair.trim().split_once('='))
-        .find(|(name, _)| *name == SESSION_COOKIE)
+        .find(|(name, _)| *name == SIGN_IN_COOKIE)
         .map(|(_, value)| value.to_owned())
 }
 
@@ -588,6 +599,10 @@ fn assets<S: Clone + Send + Sync + 'static>() -> Router<S> {
             SPLIT_JS_PATH,
             get(|| async { asset(JS, "no-cache", include_bytes!("../../static/split.js")) }),
         )
+        .route(
+            COMPONENTS_JS_PATH,
+            get(|| async { asset(JS, "no-cache", include_bytes!("../../static/components.js")) }),
+        )
 }
 
 #[cfg(test)]
@@ -676,8 +691,8 @@ mod tests {
         let (app, code) = app().await;
         let (status, headers, _) = send(&app, get_with("/admin", None)).await;
         assert_eq!(status, StatusCode::SEE_OTHER);
-        assert_eq!(location(&headers), "/admin/login");
-        let (_, headers, _) = send(&app, get_with("/admin/login", None)).await;
+        assert_eq!(location(&headers), "/admin/sign-in");
+        let (_, headers, _) = send(&app, get_with("/admin/sign-in", None)).await;
         assert_eq!(location(&headers), "/admin/setup");
 
         let (status, headers, _) = send(
@@ -691,7 +706,7 @@ mod tests {
         .await;
         assert_eq!(status, StatusCode::SEE_OTHER);
         assert_eq!(location(&headers), "/admin");
-        let session = cookie(&headers);
+        let admin_cookie = cookie(&headers);
         assert!(
             headers[header::SET_COOKIE]
                 .to_str()
@@ -699,14 +714,14 @@ mod tests {
                 .contains("HttpOnly")
         );
 
-        let (status, headers, body) = send(&app, get_with("/admin", Some(&session))).await;
+        let (status, headers, body) = send(&app, get_with("/admin", Some(&admin_cookie))).await;
         assert_eq!(status, StatusCode::SEE_OTHER);
         assert_eq!(location(&headers), "/admin/welcome/folder");
         assert!(!body.contains("<script>"));
     }
 
     #[tokio::test]
-    async fn login_and_logout() {
+    async fn sign_in_and_sign_out() {
         let (app, code) = app().await;
         send(
             &app,
@@ -719,7 +734,7 @@ mod tests {
         .await;
         let (status, _, html) = send(
             &app,
-            post_form("/admin/login", "username=root&password=wrong", None),
+            post_form("/admin/sign-in", "username=root&password=wrong", None),
         )
         .await;
         assert_eq!(status, StatusCode::UNAUTHORIZED);
@@ -728,14 +743,15 @@ mod tests {
 
         let (_, headers, _) = send(
             &app,
-            post_form("/admin/login", "username=root&password=password1", None),
+            post_form("/admin/sign-in", "username=root&password=password1", None),
         )
         .await;
-        let session = cookie(&headers);
-        let (_, headers, _) = send(&app, post_form("/admin/logout", "", Some(&session))).await;
-        assert_eq!(location(&headers), "/admin/login");
-        let (status, _, _) = send(&app, get_with("/admin", Some(&session))).await;
-        assert_eq!(status, StatusCode::SEE_OTHER, "session ended");
+        let admin_cookie = cookie(&headers);
+        let (_, headers, _) =
+            send(&app, post_form("/admin/sign-out", "", Some(&admin_cookie))).await;
+        assert_eq!(location(&headers), "/admin/sign-in");
+        let (status, _, _) = send(&app, get_with("/admin", Some(&admin_cookie))).await;
+        assert_eq!(status, StatusCode::SEE_OTHER, "signed out");
     }
 
     #[tokio::test]
@@ -752,7 +768,7 @@ mod tests {
             );
             assert!(body.starts_with(start), "{path}");
         }
-        for path in [SPLIT_JS_PATH, ADMIN_CSS_PATH] {
+        for path in [SPLIT_JS_PATH, COMPONENTS_JS_PATH, ADMIN_CSS_PATH] {
             let (status, headers, _) = send(&app, get_with(path, None)).await;
             assert_eq!(status, StatusCode::OK);
             assert_eq!(headers[header::CACHE_CONTROL], "no-cache");
@@ -775,8 +791,8 @@ mod tests {
 
     #[tokio::test]
     async fn themes_and_shortcuts_are_saved_per_person() {
-        let (app, _, session) = signed_in(Config::default()).await;
-        let me = Some(session.as_str());
+        let (app, _, admin_cookie) = signed_in(Config::default()).await;
+        let me = Some(admin_cookie.as_str());
 
         let (_, _, page) = send(&app, get_with("/admin/settings/security", me)).await;
         assert!(page.contains(r#"data-shortcuts="on""#), "{page}");
@@ -817,18 +833,18 @@ mod tests {
 
     #[tokio::test]
     async fn users_are_created_with_their_libraries_in_one_step() {
-        let (app, state, session) = signed_in(Config::default()).await;
-        let me = Some(session.as_str());
+        let (app, state, admin_cookie) = signed_in(Config::default()).await;
+        let me = Some(admin_cookie.as_str());
         let jazz_dir = TempDir::new();
         let rock_dir = TempDir::new();
         let jazz = state
             .libraries()
-            .create("Jazz", jazz_dir.path())
+            .create("Jazz", jazz_dir.path(), None)
             .await
             .unwrap();
         let rock = state
             .libraries()
-            .create("Rock", rock_dir.path())
+            .create("Rock", rock_dir.path(), None)
             .await
             .unwrap();
 
@@ -878,10 +894,14 @@ mod tests {
 
     #[tokio::test]
     async fn access_can_be_toggled_from_either_side() {
-        let (app, state, session) = signed_in(Config::default()).await;
-        let me = Some(session.as_str());
+        let (app, state, admin_cookie) = signed_in(Config::default()).await;
+        let me = Some(admin_cookie.as_str());
         let dir = TempDir::new();
-        let library = state.libraries().create("Jazz", dir.path()).await.unwrap();
+        let library = state
+            .libraries()
+            .create("Jazz", dir.path(), None)
+            .await
+            .unwrap();
         let alice = state
             .auth()
             .create_user("alice", "password1", false)
@@ -901,23 +921,82 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn adding_a_library_lets_whoever_added_it_listen() {
+        let (app, state, admin_cookie) = signed_in(Config::default()).await;
+        let me = Some(admin_cookie.as_str());
+        let dir = TempDir::new();
+        let body = format!("name=Jazz&path={}", dir.path());
+        let (status, _, _) = send(&app, post_form("/admin/libraries", &body, me)).await;
+        assert_eq!(status, StatusCode::SEE_OTHER);
+        let root = state.auth().list_users().await.unwrap()[0].id;
+        let names: Vec<String> = state
+            .libraries()
+            .accessible(root)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|library| library.name)
+            .collect();
+        assert_eq!(names, ["Jazz"]);
+
+        let (status, _, _) = send(&app, post_form("/admin/libraries", &body, me)).await;
+        assert_eq!(status, StatusCode::CONFLICT, "same name and folder");
+        assert_eq!(state.libraries().list().await.unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn devices_can_be_shared_with_everyone_and_back() {
+        let (app, state, admin_cookie) = signed_in(Config::default()).await;
+        let me = Some(admin_cookie.as_str());
+        let alice = state
+            .auth()
+            .create_user("alice", "password1", false)
+            .await
+            .unwrap();
+        let (_, speaker) = state
+            .auth()
+            .sign_in("alice", "password1", "living room")
+            .await
+            .unwrap();
+        let uri = format!("/admin/users/{alice}/devices/{}/shared", speaker.device_id);
+        let shared = || async { state.auth().devices(alice).await.unwrap()[0].shared };
+
+        let (status, headers, _) = send(&app, post_form(&uri, "shared=true", me)).await;
+        assert_eq!(status, StatusCode::SEE_OTHER);
+        assert_eq!(location(&headers), format!("/admin/users/{alice}"));
+        assert!(shared().await);
+        let (_, _, page) = send(&app, get_with(&format!("/admin/users/{alice}"), me)).await;
+        assert!(page.contains("Stop sharing"), "{page}");
+
+        send(&app, post_form(&uri, "shared=false", me)).await;
+        assert!(!shared().await);
+        let elsewhere = format!("/admin/users/{alice}/devices/42/shared");
+        let (status, _, _) = send(&app, post_form(&elsewhere, "shared=true", me)).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+    }
+
+    #[tokio::test]
     async fn covers_are_admin_only_and_validate_their_size() {
-        let (app, _, session) = signed_in(Config::default()).await;
-        let me = Some(session.as_str());
+        let (app, _, admin_cookie) = signed_in(Config::default()).await;
+        let me = Some(admin_cookie.as_str());
         let (status, _, _) = send(&app, get_with("/admin/covers/1", me)).await;
         assert_eq!(status, StatusCode::NOT_FOUND, "no such album");
         let (status, _, _) = send(&app, get_with("/admin/covers/1?size=9999", me)).await;
         assert_eq!(status, StatusCode::NOT_FOUND);
         let (_, headers, _) = send(&app, get_with("/admin/covers/1", None)).await;
-        assert_eq!(location(&headers), "/admin/login");
+        assert_eq!(location(&headers), "/admin/sign-in");
     }
 
     #[tokio::test]
-    async fn the_palette_finds_people_libraries_and_settings() {
-        let (app, state, session) = signed_in(Config::default()).await;
-        let me = Some(session.as_str());
+    async fn the_palette_finds_users_libraries_and_settings() {
+        let (app, state, admin_cookie) = signed_in(Config::default()).await;
+        let me = Some(admin_cookie.as_str());
         let dir = TempDir::new();
-        state.libraries().create("Jazz", dir.path()).await.unwrap();
+        state
+            .libraries()
+            .create("Jazz", dir.path(), None)
+            .await
+            .unwrap();
         state
             .auth()
             .create_user("alice", "password1", false)
@@ -940,8 +1019,8 @@ mod tests {
 
     #[tokio::test]
     async fn settings_are_one_section_at_a_time() {
-        let (app, state, session) = signed_in(Config::default()).await;
-        let me = Some(session.as_str());
+        let (app, state, admin_cookie) = signed_in(Config::default()).await;
+        let me = Some(admin_cookie.as_str());
 
         let (status, _, _) = send(&app, get_with("/admin/settings", me)).await;
         assert_eq!(status, StatusCode::SEE_OTHER, "the index picks a section");
@@ -988,9 +1067,9 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn the_first_run_walks_from_folder_to_scan_to_people() {
-        let (app, state, session) = signed_in(Config::default()).await;
-        let me = Some(session.as_str());
+    async fn the_first_run_walks_from_folder_to_scan_to_users() {
+        let (app, state, admin_cookie) = signed_in(Config::default()).await;
+        let me = Some(admin_cookie.as_str());
         let dir = TempDir::new();
         std::fs::copy(fixture("silence.flac"), dir.join("a.flac")).unwrap();
 
@@ -1018,8 +1097,14 @@ mod tests {
         assert_eq!(location(&headers), "/admin", "there is a library now");
 
         let library = state.libraries().list().await.unwrap()[0].id;
+        let root = state.auth().list_users().await.unwrap()[0].id;
+        assert_eq!(
+            state.libraries().granted_user_ids(library).await.unwrap(),
+            [root],
+            "whoever adds a library can listen to it"
+        );
         let body = format!("username=bruno&password=password1&library={library}");
-        let (status, headers, _) = send(&app, post_form("/admin/welcome/people", &body, me)).await;
+        let (status, headers, _) = send(&app, post_form("/admin/welcome/users", &body, me)).await;
         assert_eq!(
             status,
             StatusCode::SEE_OTHER,
@@ -1027,17 +1112,17 @@ mod tests {
         );
         let created = location(&headers).to_owned();
         assert!(
-            created.starts_with("/admin/welcome/people?created="),
+            created.starts_with("/admin/welcome/users?created="),
             "{created}"
         );
         let (_, _, page) = send(&app, get_with(&created, me)).await;
         assert!(page.contains("bruno is in"), "{page}");
-        let (status, _, page) = send(&app, post_form("/admin/welcome/people", &body, me)).await;
+        let (status, _, page) = send(&app, post_form("/admin/welcome/users", &body, me)).await;
         assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
         assert!(page.contains("already taken"), "{page}");
 
         let body = format!("username=alice&password=password1&library={library}&finish=1");
-        let (status, headers, _) = send(&app, post_form("/admin/welcome/people", &body, me)).await;
+        let (status, headers, _) = send(&app, post_form("/admin/welcome/users", &body, me)).await;
         assert_eq!(status, StatusCode::SEE_OTHER);
         assert_eq!(location(&headers), "/admin");
         let alice = state
@@ -1076,8 +1161,8 @@ mod tests {
         let dir = TempDir::new();
         let mut config = Config::default();
         config.storage.data_dir = dir.join("data");
-        let (app, state, session) = signed_in(config).await;
-        let me = Some(session.as_str());
+        let (app, state, admin_cookie) = signed_in(config).await;
+        let me = Some(admin_cookie.as_str());
         crate::testing::put(
             std::path::Path::new(dir.path()),
             "a/1.flac",
@@ -1085,7 +1170,11 @@ mod tests {
             &[(lofty::prelude::ItemKey::AlbumTitle, "Covered")],
         );
         std::fs::write(dir.join("a/cover.jpg"), crate::testing::jpeg(4, 4)).unwrap();
-        let library = state.libraries().create("Music", dir.path()).await.unwrap();
+        let library = state
+            .libraries()
+            .create("Music", dir.path(), None)
+            .await
+            .unwrap();
         let root = state.auth().list_users().await.unwrap()[0].id;
         state
             .libraries()
@@ -1120,11 +1209,15 @@ mod tests {
 
     #[tokio::test]
     async fn the_overview_shows_the_collection_and_what_needs_you() {
-        let (app, state, session) = signed_in(Config::default()).await;
-        let me = Some(session.as_str());
+        let (app, state, admin_cookie) = signed_in(Config::default()).await;
+        let me = Some(admin_cookie.as_str());
         let dir = TempDir::new();
         std::fs::copy(fixture("silence.flac"), dir.join("a.flac")).unwrap();
-        let library = state.libraries().create("Music", dir.path()).await.unwrap();
+        let library = state
+            .libraries()
+            .create("Music", dir.path(), None)
+            .await
+            .unwrap();
         std::mem::drop(state.libraries().accessible(0).await);
         send(
             &app,
@@ -1142,18 +1235,91 @@ mod tests {
 
         let (status, _, page) = send(&app, get_with("/admin", me)).await;
         assert_eq!(status, StatusCode::OK);
-        assert!(page.contains("Collection"), "{page}");
+        assert!(page.contains("On this server"), "{page}");
         assert!(page.contains("1 track"), "totals: {page}");
-        assert!(page.contains("Only you can sign in"), "{page}");
+        assert!(
+            !page.contains("Add users"),
+            "using Claveso alone is fine: {page}"
+        );
 
         let (_, _, status) = send(&app, get_with("/admin/status", me)).await;
-        assert!(status.contains("thing"), "{status}");
+        assert!(!status.contains("need"), "nothing needs you: {status}");
+    }
+
+    #[tokio::test]
+    async fn the_overview_shows_who_is_listening_together() {
+        use claveso_protocol::{Id, MemberRole, SessionCommand};
+
+        use crate::connect::{Joining, UserRef};
+
+        let (app, state, admin_cookie) = signed_in(Config::default()).await;
+        let dir = TempDir::new();
+        std::fs::copy(fixture("silence.flac"), dir.join("a.flac")).unwrap();
+        let library = state
+            .libraries()
+            .create("Music", dir.path(), None)
+            .await
+            .unwrap();
+        let mut users = Vec::new();
+        for name in ["alice", "bob"] {
+            let id = state
+                .auth()
+                .create_user(name, "password1", false)
+                .await
+                .unwrap();
+            users.push(UserRef {
+                user_id: Id::from(id),
+                username: name.to_owned(),
+            });
+        }
+        let [alice, bob] = [&users[0], &users[1]];
+        state
+            .libraries()
+            .set_access(library, &[alice.user_id.get()])
+            .await
+            .unwrap();
+        scan_and_wait(&state, library).await;
+        let track: i64 = sqlx::query_scalar("SELECT id FROM tracks")
+            .fetch_one(state.db().pool())
+            .await
+            .unwrap();
+        let connect = state.connect();
+        let phone = Id::from(7);
+        let _joined = connect.join(Joining {
+            user_id: alice.user_id,
+            username: alice.username.clone(),
+            device_id: phone,
+            name: "kitchen".to_owned(),
+            player: true,
+            shared: false,
+        });
+        let transfer = SessionCommand::TransferTo { device_id: phone };
+        connect
+            .command(alice.user_id, phone, 1, None, transfer)
+            .await;
+        let play = SessionCommand::PlayQueue {
+            tracks: vec![Id::from(track)],
+            start_index: 0,
+        };
+        connect.command(alice.user_id, phone, 2, None, play).await;
+        let invitation = connect
+            .invite(alice, "bob", MemberRole::Contributor)
+            .await
+            .unwrap();
+        connect.accept(bob, invitation.id).unwrap();
+
+        let (_, _, page) = send(&app, get_with("/admin/now/listening", Some(&admin_cookie))).await;
+        assert!(page.contains("alice · kitchen"), "{page}");
+        assert!(page.contains("with bob"), "{page}");
+        connect.end(alice).unwrap();
+        let (_, _, page) = send(&app, get_with("/admin/now/listening", Some(&admin_cookie))).await;
+        assert!(!page.contains("with bob"), "{page}");
     }
 
     #[tokio::test]
     async fn cross_site_posts_are_rejected() {
         let (app, _) = app().await;
-        let mut request = post_form("/admin/login", "username=a&password=b", None);
+        let mut request = post_form("/admin/sign-in", "username=a&password=b", None);
         request
             .headers_mut()
             .insert("sec-fetch-site", HeaderValue::from_static("cross-site"));
@@ -1207,13 +1373,13 @@ mod tests {
     }
 
     #[test]
-    fn session_token_is_read_among_other_cookies() {
+    fn sign_in_token_is_read_among_other_cookies() {
         let mut headers = HeaderMap::new();
         headers.insert(
             header::COOKIE,
             HeaderValue::from_static("theme=dark; claveso_admin=abc; other=1"),
         );
-        assert_eq!(session_token(&headers).as_deref(), Some("abc"));
-        assert_eq!(session_token(&HeaderMap::new()), None);
+        assert_eq!(sign_in_token(&headers).as_deref(), Some("abc"));
+        assert_eq!(sign_in_token(&HeaderMap::new()), None);
     }
 }

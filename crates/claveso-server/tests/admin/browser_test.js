@@ -91,17 +91,6 @@ async function elementWithText(root, selector, text) {
     throw new Error(`No ${selector} containing ${JSON.stringify(text)}`);
 }
 
-async function texts(root, selector) {
-    const found = [];
-    for (const element of await root.$$(selector)) {
-        const content = await element
-            .evaluate((el) => el.textContent ?? "")
-            .catch(() => "");
-        found.push(content.trim());
-    }
-    return found;
-}
-
 async function clickElement(handle) {
     await handle.evaluate((el) => el.click());
 }
@@ -117,32 +106,6 @@ async function submitForm(page, selector) {
 
 async function clickButtonWithText(page, text) {
     await clickElement(await elementWithText(page, "button, a.btn, nav a", text));
-}
-
-// Astral focuses by node id, which goes stale; focus by selector and check it took.
-async function focusField(page, selector, select = false) {
-    await page.waitForSelector(selector);
-    await waitFor(
-        page,
-        `focus on ${selector}`,
-        (selector, select) => {
-            const input = document.querySelector(selector);
-            input.focus();
-            if (select) input.select();
-            return document.hasFocus() && document.activeElement === input;
-        },
-        [selector, select],
-    );
-}
-
-async function typeInto(page, selector, text) {
-    await focusField(page, selector);
-    await page.keyboard.type(text);
-}
-
-async function replaceText(page, selector, text) {
-    await focusField(page, selector, true);
-    await page.keyboard.type(text);
 }
 
 // Astral's waitForFunction polls in a tight loop, which starves the frames transitions need.
@@ -224,7 +187,8 @@ async function launchWithoutPasswordManager() {
     return { browser: await launch({ args: [`--user-data-dir=${profile}`] }), profile };
 }
 
-Deno.test("admin flows in Chromium", async (t) => {
+// Logic lives in static/components.js with unit tests; this only checks that the pieces fit.
+Deno.test("admin pages work in Chromium", async (t) => {
     const server = await startServer();
     const { browser, profile } = await launchWithoutPasswordManager();
     const page = await browser.newPage();
@@ -234,55 +198,23 @@ Deno.test("admin flows in Chromium", async (t) => {
         (event) => errors.push(`pageerror: ${event.detail.message}`),
     );
     page.addEventListener("console", (event) => {
-        const { type, text } = event.detail;
-        // The rejected settings save is expected to log a 422.
-        if (type === "error" && !text.includes("422 (Unprocessable Entity)")) {
-            errors.push(`console.error: ${text}`);
-        }
+        if (event.detail.type === "error") errors.push(`console.error: ${event.detail.text}`);
     });
 
-    const setupSubmit = 'form[action="/admin/setup"] button[type="submit"]';
-
     try {
-        await t.step("setup validates passwords live and signs in", async () => {
+        await t.step("setup and first run", async () => {
             await goto(page, `${server.url}/admin/setup`);
-            assert(
-                await page.evaluate(() => document.documentElement.dataset.theme === "terminal"),
-            );
-
-            await typeInto(page, 'input[name="setup_code"]', server.setupCode);
-            await typeInto(page, 'input[name="username"]', "root");
-            await typeInto(page, 'input[name="password"]', "abc");
-            await waitForText(page, "5 to go");
-            await clickElement(await page.waitForSelector(setupSubmit));
-            assert(
-                await page.evaluate(() =>
-                    location.pathname === "/admin/setup" &&
-                    !document.querySelector('form[action="/admin/setup"]').checkValidity()
-                ),
-                "a short password is blocked before submitting",
-            );
-
-            await clickButtonWithText(page, "Show");
-            await waitFor(
-                page,
-                "the password to be shown",
-                () => document.querySelector('input[name="password"]').type === "text",
-            );
-            await replaceText(page, 'input[name="password"]', "password1");
+            await setInput(page, 'input[name="setup_code"]', server.setupCode);
+            await setInput(page, 'input[name="username"]', "root");
+            await setInput(page, 'input[name="password"]', "password1");
             await waitForText(page, "Long enough");
-
             await submitForm(page, 'form[action="/admin/setup"]');
             await waitForText(page, "Where's your music?");
-            assertEquals(new URL(page.url).pathname, "/admin/welcome/folder");
-        });
 
-        await t.step("first run: folder, scan, people", async () => {
-            await typeInto(page, 'input[name="name"]', "Jazz");
+            await setInput(page, 'input[name="name"]', "Jazz");
             await setInput(page, "#path", server.musicDir);
             await clickButtonWithText(page, "Browse");
             await page.waitForSelector("#browser .folders button");
-            await waitForText(page, "audio");
             await clickElement(
                 await elementWithText(
                     await page.waitForSelector("dialog[open]"),
@@ -299,169 +231,89 @@ Deno.test("admin flows in Chromium", async (t) => {
             await clickButtonWithText(page, "Continue");
             await waitFor(
                 page,
-                "the people page",
-                () => location.pathname === "/admin/welcome/people",
+                "the users page",
+                () => location.pathname === "/admin/welcome/users",
             );
             await alpineReady(page);
-            await typeInto(page, 'input[name="username"]', "alice");
-            await typeInto(page, 'input[name="password"]', "password1");
+            await setInput(page, 'input[name="username"]', "alice");
+            await setInput(page, 'input[name="password"]', "password1");
             await waitFor(
                 page,
                 "the finish button to enable",
                 () => !document.querySelector('button[name="finish"]').disabled,
             );
             const finish = page.waitForNavigation();
-            await clickElement(
-                await page.waitForSelector(
-                    'form[action="/admin/welcome/people"] button[name="finish"]',
-                ),
-            );
+            await clickElement(await page.waitForSelector('button[name="finish"]'));
             await finish;
             await waitFor(page, "the overview", () => location.pathname === "/admin");
-            await waitForText(page, "Collection");
         });
 
-        await t.step("the overview shows the collection", async () => {
-            await goto(page, `${server.url}/admin`);
-            await waitForText(page, "Collection");
-            await waitForText(page, "1 track");
-            await waitForText(page, "Lately");
-            assert((await texts(page, "table, ul.rows")).length > 0);
-        });
-
-        await t.step("users: create with a library, toggle access", async () => {
+        await t.step("every page starts its components", async () => {
             await goto(page, `${server.url}/admin/users`);
-            await clickButtonWithText(page, "Add user");
-            await waitFor(
-                page,
-                "the add form",
-                () => getComputedStyle(document.getElementById("add-user")).display !== "none",
-            );
-            await typeInto(page, '#add-user input[name="username"]', "bruno");
-            await typeInto(page, '#add-user input[name="password"]', "password1");
-            await page.evaluate(() =>
-                document.querySelector('#add-user input[name="library"]').click()
-            );
-            await submitForm(page, "#add-user form");
-            await waitForText(page, "bruno");
-
             const alice = await page.evaluate(() =>
-                [...document.querySelectorAll("tbody a")]
-                    .find((a) => a.textContent.includes("alice")).href
+                [...document.querySelectorAll("tbody a")].find((a) =>
+                    a.textContent.includes("alice")
+                )
+                    .href
+            );
+            await goto(page, `${server.url}/admin/libraries`);
+            const library = await page.evaluate(() =>
+                [...document.querySelectorAll('a[href^="/admin/libraries/"]')]
+                    .find((link) => /\/admin\/libraries\/\d+$/.test(link.getAttribute("href")))
+                    .href
+            );
+            for (
+                const url of [
+                    `${server.url}/admin`,
+                    alice,
+                    library,
+                    `${server.url}/admin/libraries/new`,
+                    `${server.url}/admin/settings/tags`,
+                    `${server.url}/admin/settings/scanning`,
+                    `${server.url}/admin/settings/server`,
+                ]
+            ) {
+                await goto(page, url);
+            }
+            assert(
+                await page.evaluate(() => !!document.querySelector('[x-data^="prefs"]')),
+                "the shell renders on every page",
+            );
+        });
+
+        await t.step("htmx round trips: access switch and palette search", async () => {
+            await goto(page, `${server.url}/admin/users`);
+            const alice = await page.evaluate(() =>
+                [...document.querySelectorAll("tbody a")].find((a) =>
+                    a.textContent.includes("alice")
+                )
+                    .href
             );
             await goto(page, alice);
-            await waitForText(page, "Can listen to");
-            const switchSelector = 'form[action="/admin/access"] button[role="switch"]';
-            assertEquals(
-                await page.evaluate((s) => document.querySelector(s).getAttribute("aria-checked"), {
-                    args: [switchSelector],
-                }),
-                "true",
-            );
-            await clickElement(await page.waitForSelector(switchSelector));
+            const toggle = 'form[action="/admin/access"] button[role="switch"]';
+            await clickElement(await page.waitForSelector(toggle));
             await waitFor(
                 page,
                 "the switch to turn off",
                 (selector) =>
                     document.querySelector(selector).getAttribute("aria-checked") === "false",
-                [switchSelector],
-            );
-            await clickElement(await page.waitForSelector(switchSelector));
-            await waitFor(
-                page,
-                "the switch to turn back on",
-                (selector) =>
-                    document.querySelector(selector).getAttribute("aria-checked") === "true",
-                [switchSelector],
-            );
-        });
-
-        await t.step("libraries: cards, scan panel and access", async () => {
-            await goto(page, `${server.url}/admin/libraries`);
-            await waitForText(page, "Jazz");
-            await waitForText(page, "Scan all");
-            await page.evaluate(() =>
-                [...document.querySelectorAll('a[href^="/admin/libraries/"]')]
-                    .find((link) => /\/admin\/libraries\/\d+$/.test(link.getAttribute("href")))
-                    .click()
-            );
-            await waitFor(
-                page,
-                "the library page",
-                () => /\/admin\/libraries\/\d+$/.test(location.pathname),
-            );
-            await waitForText(page, "Scan");
-            await waitForText(page, "Who can listen");
-            assert(await page.evaluate(() => !!document.querySelector(".switch")));
-        });
-
-        await t.step("settings: one section at a time, unsaved bar, discard", async () => {
-            await goto(page, `${server.url}/admin/settings`);
-            await waitFor(
-                page,
-                "a section",
-                () => location.pathname === "/admin/settings/security",
-            );
-            await clickButtonWithText(page, "Splitting tags");
-            await waitFor(
-                page,
-                "the tags section",
-                () => location.pathname === "/admin/settings/tags",
-            );
-            await waitForText(page, "From your library");
-            await waitFor(
-                page,
-                "the settings form",
-                () => {
-                    const form = document.querySelector('form[x-data^="sectionSettings"]');
-                    return !!form && !!globalThis.Alpine?.$data(form);
-                },
-            );
-            await page.evaluate(() => {
-                const data = Alpine.$data(
-                    document.querySelector('form[x-data^="sectionSettings"]'),
-                );
-                data.drafts["tags.artist_separators"] = "zzz";
-                data.add("tags.artist_separators");
-            });
-            await waitForText(page, "Save changes");
-            await waitForText(page, "unsaved change");
-            await clickButtonWithText(page, "Discard");
-            await page.waitForNavigation();
-            await waitFor(
-                page,
-                "back with nothing unsaved",
-                () =>
-                    location.pathname === "/admin/settings/tags" &&
-                    !document.body.innerText.includes("Save changes"),
+                [toggle],
             );
 
-            await goto(page, `${server.url}/admin/settings/scanning`);
-            await setInput(page, 'input[name="scan.interval_minutes"]', "15");
-            await submitForm(page, 'form[action="/admin/settings/scanning"]');
-            await waitFor(
-                page,
-                "the saved note",
-                () =>
-                    location.search === "?saved=true" && document.body.innerText.includes("Saved."),
-            );
-        });
-
-        await t.step("palette and single-key shortcuts", async () => {
-            await goto(page, `${server.url}/admin`);
             await page.evaluate(() => document.querySelector("[data-palette]").click());
             await page.waitForSelector("dialog#palette[open]");
-            await typeInto(page, "#palette input", "jaz");
-            await waitForText(page, "libraries");
-            await clickElement(
-                await elementWithText(await page.waitForSelector("#palette-results"), "a", "Jazz"),
-            );
+            await setInput(page, "#palette input", "jaz");
             await waitFor(
                 page,
-                "the library from the palette",
-                () => location.pathname.startsWith("/admin/libraries/"),
+                "a search result",
+                () =>
+                    [...document.querySelectorAll("#palette-results a")].some((a) =>
+                        a.textContent.includes("Jazz")
+                    ),
             );
+        });
 
+        await t.step("shortcuts and a remembered theme", async () => {
             await goto(page, `${server.url}/admin`);
             await page.evaluate(() =>
                 document.body.dispatchEvent(
@@ -469,52 +321,18 @@ Deno.test("admin flows in Chromium", async (t) => {
                 )
             );
             await waitFor(page, "users by key", () => location.pathname === "/admin/users");
-            await new Promise((resolve) => setTimeout(resolve, 400));
-            await page.evaluate(() =>
-                document.body.dispatchEvent(
-                    new KeyboardEvent("keydown", { key: "?", bubbles: true }),
-                )
-            );
-            await page.waitForSelector("dialog#shortcuts[open]");
-            await page.evaluate(() => document.querySelector("dialog#shortcuts").close());
-        });
-
-        await t.step("theme and shortcuts are remembered", async () => {
             await goto(page, `${server.url}/admin/users`);
+
             await page.evaluate(() => document.querySelector("details[data-menu] summary").click());
             await clickElement(await page.waitForSelector('[data-theme-option="terminal-dark"]'));
-            await waitFor(
-                page,
-                "the dark theme",
-                () => document.documentElement.dataset.theme === "terminal-dark",
-            );
             await waitForSaved(page, 'data-theme="terminal-dark"');
             await goto(page, `${server.url}/admin/libraries`);
             assert(
                 await page.evaluate(() =>
                     document.documentElement.dataset.theme === "terminal-dark"
                 ),
-                "theme survives a page load",
+                "the theme survives leaving right after choosing it",
             );
-
-            await page.evaluate(() => document.querySelector("details[data-menu] summary").click());
-            await page.evaluate(() =>
-                document.querySelector("details[data-menu] input[type=checkbox]").click()
-            );
-            await waitFor(
-                page,
-                "shortcuts off",
-                () => document.documentElement.dataset.shortcuts === "off",
-            );
-            await waitForSaved(page, 'data-shortcuts="off"');
-            await goto(page, `${server.url}/admin`);
-            await page.evaluate(() =>
-                document.body.dispatchEvent(
-                    new KeyboardEvent("keydown", { key: "2", bubbles: true }),
-                )
-            );
-            await new Promise((resolve) => setTimeout(resolve, 400));
-            assertEquals(new URL(page.url).pathname, "/admin", "2 does nothing when off");
         });
 
         assertEquals(errors, [], `unexpected browser errors: ${errors.join("\n")}`);

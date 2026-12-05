@@ -6,18 +6,18 @@ use serde::{Deserialize, Serialize};
 /// Credentials exchanged for a per-device Bearer token.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
-pub struct LoginRequest {
+pub struct SignInRequest {
     /// Username (case-insensitive).
     pub username: String,
-    /// Account password.
+    /// Password.
     pub password: String,
     /// Device display name, e.g. `Pixel 9`; at most 100 characters.
     pub device_name: String,
 }
 
-impl std::fmt::Debug for LoginRequest {
+impl std::fmt::Debug for SignInRequest {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("LoginRequest")
+        f.debug_struct("SignInRequest")
             .field("username", &self.username)
             .field("password", &"<redacted>")
             .field("device_name", &self.device_name)
@@ -28,7 +28,7 @@ impl std::fmt::Debug for LoginRequest {
 /// Issued device token and the authenticated user.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
-pub struct LoginResponse {
+pub struct SignInResponse {
     /// Bearer token; returned only once.
     pub token: String,
     /// Device the token is bound to.
@@ -37,9 +37,9 @@ pub struct LoginResponse {
     pub user: CurrentUser,
 }
 
-impl std::fmt::Debug for LoginResponse {
+impl std::fmt::Debug for SignInResponse {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("LoginResponse")
+        f.debug_struct("SignInResponse")
             .field("token", &"<redacted>")
             .field("device_id", &self.device_id)
             .field("user", &self.user)
@@ -78,9 +78,9 @@ impl std::fmt::Debug for ChangePasswordRequest {
 pub struct Device {
     /// Device id.
     pub id: Id,
-    /// Display name given at login.
+    /// Name given at sign-in.
     pub name: String,
-    /// Login time, in Unix milliseconds.
+    /// Sign-in time, in Unix milliseconds.
     pub created_at: i64,
     /// Last request, in Unix milliseconds, updated at most every 5 minutes.
     pub last_seen_at: Option<i64>,
@@ -106,12 +106,12 @@ mod tests {
 
     #[test]
     fn debug_output_never_contains_secrets() {
-        let request = LoginRequest {
+        let request = SignInRequest {
             username: "alice".to_owned(),
             password: "hunter2-secret".to_owned(),
             device_name: "phone".to_owned(),
         };
-        let response = LoginResponse {
+        let response = SignInResponse {
             token: "claveso_secret-token".to_owned(),
             device_id: Id::from(1),
             user: CurrentUser {

@@ -8,7 +8,7 @@ use sqlx_otel::QueryAnnotateExt as _;
 use thiserror::Error;
 use tokio::sync::{Mutex, watch};
 
-use crate::auth::AdminSessionLimits;
+use crate::auth::AdminSignInLimits;
 use crate::db::{ClockMovedBack, Database, now_ms};
 use crate::metrics::Metrics;
 
@@ -45,7 +45,7 @@ impl AnalysisSettings {
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct HistorySettings {
-    /// 0 keeps playbacks forever.
+    /// 0 keeps listening history forever.
     pub retention_days: u32,
 }
 
@@ -173,9 +173,9 @@ impl Default for TagRules {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AuthSettings {
     /// Burst per client address (IPv6: per /64), refilled over a minute.
-    pub login_attempts_per_minute: NonZeroU32,
-    pub admin_session_idle_minutes: NonZeroU32,
-    pub admin_session_max_hours: NonZeroU32,
+    pub sign_in_attempts_per_minute: NonZeroU32,
+    pub admin_sign_in_idle_minutes: NonZeroU32,
+    pub admin_sign_in_max_hours: NonZeroU32,
     pub min_password_chars: NonZeroU32,
     /// 0 keeps unused device tokens forever.
     pub device_token_idle_days: u32,
@@ -184,9 +184,9 @@ pub struct AuthSettings {
 impl Default for AuthSettings {
     fn default() -> Self {
         Self {
-            login_attempts_per_minute: NonZeroU32::new(5).unwrap_or(NonZeroU32::MIN),
-            admin_session_idle_minutes: NonZeroU32::new(30).unwrap_or(NonZeroU32::MIN),
-            admin_session_max_hours: NonZeroU32::new(12).unwrap_or(NonZeroU32::MIN),
+            sign_in_attempts_per_minute: NonZeroU32::new(5).unwrap_or(NonZeroU32::MIN),
+            admin_sign_in_idle_minutes: NonZeroU32::new(30).unwrap_or(NonZeroU32::MIN),
+            admin_sign_in_max_hours: NonZeroU32::new(12).unwrap_or(NonZeroU32::MIN),
             min_password_chars: NonZeroU32::new(8).unwrap_or(NonZeroU32::MIN),
             device_token_idle_days: 90,
         }
@@ -201,10 +201,10 @@ impl AuthSettings {
     }
 
     #[must_use]
-    pub fn admin_session_limits(&self) -> AdminSessionLimits {
-        AdminSessionLimits {
-            idle: Duration::from_mins(u64::from(self.admin_session_idle_minutes.get())),
-            max: Duration::from_hours(u64::from(self.admin_session_max_hours.get())),
+    pub fn admin_sign_in_limits(&self) -> AdminSignInLimits {
+        AdminSignInLimits {
+            idle: Duration::from_mins(u64::from(self.admin_sign_in_idle_minutes.get())),
+            max: Duration::from_hours(u64::from(self.admin_sign_in_max_hours.get())),
         }
     }
 }
@@ -212,9 +212,9 @@ impl AuthSettings {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum SettingKey {
     MinPasswordChars,
-    LoginAttemptsPerMinute,
-    AdminSessionIdleMinutes,
-    AdminSessionMaxHours,
+    SignInAttemptsPerMinute,
+    AdminSignInIdleMinutes,
+    AdminSignInMaxHours,
     DeviceTokenIdleDays,
     PresenceGraceSecs,
     MaxConcurrentTranscodes,
@@ -232,9 +232,9 @@ pub enum SettingKey {
 impl SettingKey {
     pub const ALL: [Self; 16] = [
         Self::MinPasswordChars,
-        Self::LoginAttemptsPerMinute,
-        Self::AdminSessionIdleMinutes,
-        Self::AdminSessionMaxHours,
+        Self::SignInAttemptsPerMinute,
+        Self::AdminSignInIdleMinutes,
+        Self::AdminSignInMaxHours,
         Self::DeviceTokenIdleDays,
         Self::PresenceGraceSecs,
         Self::MaxConcurrentTranscodes,
@@ -254,9 +254,9 @@ impl SettingKey {
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::MinPasswordChars => "auth.min_password_chars",
-            Self::LoginAttemptsPerMinute => "auth.login_attempts_per_minute",
-            Self::AdminSessionIdleMinutes => "auth.admin_session_idle_minutes",
-            Self::AdminSessionMaxHours => "auth.admin_session_max_hours",
+            Self::SignInAttemptsPerMinute => "auth.sign_in_attempts_per_minute",
+            Self::AdminSignInIdleMinutes => "auth.admin_sign_in_idle_minutes",
+            Self::AdminSignInMaxHours => "auth.admin_sign_in_max_hours",
             Self::DeviceTokenIdleDays => "auth.device_token_idle_days",
             Self::PresenceGraceSecs => "connect.presence_grace_secs",
             Self::MaxConcurrentTranscodes => "streaming.max_concurrent_transcodes",
@@ -290,9 +290,9 @@ impl SettingKey {
         let tags = &settings.tags;
         match self {
             Self::MinPasswordChars => auth.min_password_chars.get().into(),
-            Self::LoginAttemptsPerMinute => auth.login_attempts_per_minute.get().into(),
-            Self::AdminSessionIdleMinutes => auth.admin_session_idle_minutes.get().into(),
-            Self::AdminSessionMaxHours => auth.admin_session_max_hours.get().into(),
+            Self::SignInAttemptsPerMinute => auth.sign_in_attempts_per_minute.get().into(),
+            Self::AdminSignInIdleMinutes => auth.admin_sign_in_idle_minutes.get().into(),
+            Self::AdminSignInMaxHours => auth.admin_sign_in_max_hours.get().into(),
             Self::DeviceTokenIdleDays => auth.device_token_idle_days.into(),
             Self::PresenceGraceSecs => settings.connect.presence_grace_secs.into(),
             Self::MaxConcurrentTranscodes => {
@@ -315,9 +315,9 @@ impl SettingKey {
         let tags = &mut settings.tags;
         match self {
             Self::MinPasswordChars => auth.min_password_chars = parse(value)?,
-            Self::LoginAttemptsPerMinute => auth.login_attempts_per_minute = parse(value)?,
-            Self::AdminSessionIdleMinutes => auth.admin_session_idle_minutes = parse(value)?,
-            Self::AdminSessionMaxHours => auth.admin_session_max_hours = parse(value)?,
+            Self::SignInAttemptsPerMinute => auth.sign_in_attempts_per_minute = parse(value)?,
+            Self::AdminSignInIdleMinutes => auth.admin_sign_in_idle_minutes = parse(value)?,
+            Self::AdminSignInMaxHours => auth.admin_sign_in_max_hours = parse(value)?,
             Self::DeviceTokenIdleDays => auth.device_token_idle_days = parse(value)?,
             Self::PresenceGraceSecs => settings.connect.presence_grace_secs = parse(value)?,
             Self::MaxConcurrentTranscodes => {
@@ -629,7 +629,7 @@ mod tests {
         let mut settings = Settings::default();
         for (key, value) in [
             (SettingKey::MinPasswordChars, json!(0)),
-            (SettingKey::LoginAttemptsPerMinute, json!(-1)),
+            (SettingKey::SignInAttemptsPerMinute, json!(-1)),
             (SettingKey::ScanIntervalMinutes, json!("60")),
             (SettingKey::MaxConcurrentTranscodes, json!(0)),
             (SettingKey::GenreSeparators, json!([""])),
@@ -800,11 +800,11 @@ mod tests {
     #[test]
     fn defaults_match_the_documented_policy() {
         let settings = Settings::default();
-        assert_eq!(settings.auth.login_attempts_per_minute.get(), 5);
+        assert_eq!(settings.auth.sign_in_attempts_per_minute.get(), 5);
         assert_eq!(settings.auth.min_password_chars.get(), 8);
         assert_eq!(
-            settings.auth.admin_session_limits(),
-            AdminSessionLimits {
+            settings.auth.admin_sign_in_limits(),
+            AdminSignInLimits {
                 idle: Duration::from_mins(30),
                 max: Duration::from_hours(12),
             }

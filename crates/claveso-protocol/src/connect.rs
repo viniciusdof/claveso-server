@@ -91,9 +91,35 @@ pub enum Repeat {
     One,
 }
 
+/// What a member of a session may do.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum MemberRole {
+    /// Started the session: everything, and the only one who manages members.
+    Owner,
+    /// Controls playback and the queue.
+    Controller,
+    /// Only adds tracks to the queue.
+    Contributor,
+}
+
+/// A user in a session.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SessionMember {
+    /// User id.
+    pub user_id: Id,
+    /// Username.
+    pub username: String,
+    /// What they may do.
+    pub role: MemberRole,
+}
+
 /// A playback session; the server holds the authoritative copy.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SessionState {
+    /// Session id.
+    pub id: Id,
     /// Revision, bumped by every change.
     pub seq: u64,
     /// Track ids in play order.
@@ -108,6 +134,8 @@ pub struct SessionState {
     pub shuffle: Option<Vec<usize>>,
     /// What plays when a track ends.
     pub repeat: Repeat,
+    /// Users in the session, owner first; empty while a shared device waits to be claimed.
+    pub members: Vec<SessionMember>,
 }
 
 impl SessionState {
@@ -122,6 +150,7 @@ impl SessionState {
                 SessionChange::ActiveDevice { device_id } => self.active_device = device_id,
                 SessionChange::Shuffle { order } => self.shuffle = order,
                 SessionChange::Repeat { repeat } => self.repeat = repeat,
+                SessionChange::Members { members } => self.members = members,
             }
         }
     }
@@ -130,6 +159,7 @@ impl SessionState {
 impl Default for SessionState {
     fn default() -> Self {
         Self {
+            id: Id::from(0),
             seq: 0,
             queue: Vec::new(),
             playback: Playback::Stopped,
@@ -137,6 +167,7 @@ impl Default for SessionState {
             volume: crate::limits::MAX_VOLUME,
             shuffle: None,
             repeat: Repeat::Off,
+            members: Vec::new(),
         }
     }
 }
@@ -185,7 +216,7 @@ pub enum SessionCommand {
         /// New volume.
         volume: u8,
     },
-    /// Moves playback to another device, keeping the position.
+    /// Moves playback to another device, keeping the position; claims a shared device.
     TransferTo {
         /// Device that should render the audio.
         device_id: Id,
@@ -264,17 +295,89 @@ pub enum SessionChange {
         /// New mode.
         repeat: Repeat,
     },
+    /// A user joined or left, or a role changed.
+    Members {
+        /// New members, owner first.
+        members: Vec<SessionMember>,
+    },
+}
+
+/// Where a device is, as seen from one session.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum DeviceStatus {
+    /// In this session.
+    InSession,
+    /// A shared device nobody is using; a `transfer_to` claims it.
+    Available,
+    /// A shared device another session is using; a `transfer_to` takes it over.
+    InUse {
+        /// Owner of the session using it.
+        by: String,
+    },
 }
 
 /// A device present in a session.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ConnectDevice {
-    /// Device id, as issued at login.
+    /// Device id, as issued at sign-in.
     pub id: Id,
-    /// Name given at login.
+    /// Name given at sign-in.
     pub name: String,
     /// Whether it can render audio.
     pub player: bool,
+    /// User who signed it in.
+    pub user_id: Id,
+    /// Whether every user of the server may play on it.
+    pub shared: bool,
+    /// Where it is.
+    pub status: DeviceStatus,
+}
+
+/// An invitation to join another user's session.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct Invitation {
+    /// Invitation id.
+    pub id: Id,
+    /// Session to join.
+    pub session_id: Id,
+    /// Who invited.
+    pub from: String,
+    /// Who is invited.
+    pub to: String,
+    /// Role on joining.
+    pub role: MemberRole,
+    /// When it stops being valid, in Unix milliseconds.
+    pub expires_at_ms: i64,
+}
+
+/// Pending invitations of the user.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct Invitations {
+    /// Invitations to the user.
+    pub received: Vec<Invitation>,
+    /// Invitations the user sent.
+    pub sent: Vec<Invitation>,
+}
+
+/// Invites another user to the user's session.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct InviteRequest {
+    /// Who to invite.
+    pub username: String,
+    /// `controller` or `contributor`.
+    pub role: MemberRole,
+}
+
+/// Changes what a member may do.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct SetRoleRequest {
+    /// `controller` or `contributor`.
+    pub role: MemberRole,
 }
 
 /// A frame a device sends over the Connect WebSocket.
@@ -301,7 +404,7 @@ pub enum ClientMessage {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ServerMessage {
-    /// Reply to `hello`; `server_time_ms` lets the client estimate its clock offset.
+    /// Reply to `hello`, and again whenever this device moves to another session.
     Welcome {
         /// This connection's device.
         device_id: Id,
@@ -309,7 +412,7 @@ pub enum ServerMessage {
         server_time_ms: i64,
         /// Current session.
         session: SessionState,
-        /// Devices in the session.
+        /// Devices in the session, then shared devices elsewhere.
         devices: Vec<ConnectDevice>,
     },
     /// The session changed.
@@ -319,10 +422,15 @@ pub enum ServerMessage {
         /// What changed.
         changes: Vec<SessionChange>,
     },
-    /// A device joined or left.
+    /// A device joined, left or changed.
     Devices {
-        /// Devices in the session.
+        /// Devices in the session, then shared devices elsewhere.
         devices: Vec<ConnectDevice>,
+    },
+    /// The user's pending invitations changed; also sent after `welcome` when there are some.
+    Invitations {
+        /// Pending invitations.
+        invitations: Invitations,
     },
     /// A command from this device was applied, or changed nothing.
     Accepted {

@@ -1,6 +1,6 @@
 {
   "db_name": "SQLite",
-  "query": "SELECT t.lyrics_path AS \"lyrics_path!\", l.root_path,\n                      t.lyrics_path = t.relative_path AS \"embedded!: bool\"\n               FROM tracks t\n               JOIN libraries l ON l.id = t.library_id\n               JOIN library_permissions p ON p.library_id = t.library_id AND p.user_id = ?2\n               WHERE t.id = ?1 AND t.missing_at IS NULL AND t.lyrics_path IS NOT NULL",
+  "query": "SELECT t.lyrics_path AS \"lyrics_path!\", l.root_path,\n                      t.lyrics_path = t.relative_path AS \"embedded!: bool\"\n               FROM tracks t\n               JOIN libraries l ON l.id = t.library_id\n               WHERE t.id = ?1 AND t.missing_at IS NULL AND t.lyrics_path IS NOT NULL\n                 AND (?2 IS NULL OR EXISTS (SELECT 1 FROM library_permissions p\n                                            WHERE p.library_id = t.library_id AND p.user_id = ?2))",
   "describe": {
     "columns": [
       {
@@ -41,5 +41,5 @@
       false
     ]
   },
-  "hash": "3a38ed627e989cdab4034c9d6cfa7a2836f163a17a4d719e701698c80b0c752a"
+  "hash": "1e0983e226aa589e5f43b1141a8b245e6dda4acd5349d4411789865c931d29ab"
 }

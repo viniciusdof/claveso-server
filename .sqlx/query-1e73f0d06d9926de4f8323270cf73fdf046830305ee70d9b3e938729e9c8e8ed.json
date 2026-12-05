@@ -1,6 +1,6 @@
 {
   "db_name": "SQLite",
-  "query": "SELECT id AS \"id!\", created_at, expires_at FROM admin_sessions\n               WHERE user_id = ?1 AND expires_at > ?2 AND created_at + ?3 > ?2\n               ORDER BY created_at DESC",
+  "query": "SELECT id AS \"id!\", created_at, expires_at FROM admin_sign_ins\n               WHERE user_id = ?1 AND expires_at > ?2 AND created_at + ?3 > ?2\n               ORDER BY created_at DESC",
   "describe": {
     "columns": [
       {
@@ -9,7 +9,7 @@
         "type_info": "Integer",
         "origin": {
           "Table": {
-            "table": "admin_sessions",
+            "table": "admin_sign_ins",
             "name": "id"
           }
         }
@@ -20,7 +20,7 @@
         "type_info": "Integer",
         "origin": {
           "Table": {
-            "table": "admin_sessions",
+            "table": "admin_sign_ins",
             "name": "created_at"
           }
         }
@@ -31,7 +31,7 @@
         "type_info": "Integer",
         "origin": {
           "Table": {
-            "table": "admin_sessions",
+            "table": "admin_sign_ins",
             "name": "expires_at"
           }
         }
@@ -46,5 +46,5 @@
       false
     ]
   },
-  "hash": "83e839cf044cf713dc8d9791fead531a6d3f6a4206a790f2c19303f3727de0d8"
+  "hash": "1e73f0d06d9926de4f8323270cf73fdf046830305ee70d9b3e938729e9c8e8ed"
 }

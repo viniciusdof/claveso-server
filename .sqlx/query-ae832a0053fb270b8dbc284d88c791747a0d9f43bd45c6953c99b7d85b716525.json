@@ -1,6 +1,6 @@
 {
   "db_name": "SQLite",
-  "query": "SELECT user_id AS \"user_id!\", MAX(started_at) AS \"at!: i64\" FROM playback_events GROUP BY user_id",
+  "query": "SELECT user_id AS \"user_id!\", MAX(started_at) AS \"at!: i64\" FROM history_entries GROUP BY user_id",
   "describe": {
     "columns": [
       {
@@ -9,7 +9,7 @@
         "type_info": "Integer",
         "origin": {
           "Table": {
-            "table": "playback_events",
+            "table": "history_entries",
             "name": "user_id"
           }
         }
@@ -29,5 +29,5 @@
       false
     ]
   },
-  "hash": "3b9c98d65906476ef1d8a3a644501fa9e1804b9e7d24c872cdfcd30026aa14af"
+  "hash": "ae832a0053fb270b8dbc284d88c791747a0d9f43bd45c6953c99b7d85b716525"
 }

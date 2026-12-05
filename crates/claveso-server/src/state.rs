@@ -36,7 +36,7 @@ pub struct AppState {
     history: HistoryService,
     playlists: PlaylistService,
     scanner: Scanner,
-    login_limiter: AuthLimiters,
+    sign_in_limiter: AuthLimiters,
     maintenance: Maintenance,
     settings: SettingsService,
     metrics: Metrics,
@@ -70,7 +70,7 @@ impl AppState {
             metrics.clone(),
         );
         Self {
-            login_limiter: AuthLimiters::new(settings.clone()),
+            sign_in_limiter: AuthLimiters::new(settings.clone()),
             scanner: Scanner::new(
                 db.clone(),
                 libraries.clone(),
@@ -208,8 +208,8 @@ impl AppState {
     }
 
     #[must_use]
-    pub fn login_limiter(&self) -> &AuthLimiters {
-        &self.login_limiter
+    pub fn sign_in_limiter(&self) -> &AuthLimiters {
+        &self.sign_in_limiter
     }
 
     #[must_use]
@@ -244,6 +244,8 @@ impl AppState {
                 transcoding,
                 openapi: self.config.openapi.enabled,
                 analysis: transcoding && self.settings.current().analysis.workers > 0,
+                shared_devices: true,
+                jam: true,
             },
         }
     }

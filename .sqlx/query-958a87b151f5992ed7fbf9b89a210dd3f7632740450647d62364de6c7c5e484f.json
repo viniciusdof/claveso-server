@@ -1,6 +1,6 @@
 {
   "db_name": "SQLite",
-  "query": "SELECT COUNT(*) AS \"n!: i64\" FROM playback_events WHERE user_id = ?",
+  "query": "SELECT COUNT(*) AS \"n!: i64\" FROM history_entries WHERE user_id = ?",
   "describe": {
     "columns": [
       {
@@ -17,5 +17,5 @@
       false
     ]
   },
-  "hash": "f25a8d8d17b9a513cac0282a508b78ce22f2b47ba7a8ecb11ef32977f4f31735"
+  "hash": "958a87b151f5992ed7fbf9b89a210dd3f7632740450647d62364de6c7c5e484f"
 }

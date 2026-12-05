@@ -50,8 +50,12 @@ impl LyricsService {
     }
 
     #[tracing::instrument(skip(self), fields(source, synced), err(level = "info"))]
-    pub async fn lyrics(&self, user_id: i64, track_id: i64) -> Result<Option<Lyrics>, LyricsError> {
-        let lyrics = self.find(user_id, track_id).await?;
+    pub async fn lyrics(
+        &self,
+        viewer: Option<i64>,
+        track_id: i64,
+    ) -> Result<Option<Lyrics>, LyricsError> {
+        let lyrics = self.find(viewer, track_id).await?;
         let span = tracing::Span::current();
         if let Some(lyrics) = &lyrics {
             let synced = matches!(lyrics.text, LyricsText::Synced { .. });
@@ -62,16 +66,21 @@ impl LyricsService {
         Ok(lyrics)
     }
 
-    async fn find(&self, user_id: i64, track_id: i64) -> Result<Option<Lyrics>, LyricsError> {
+    async fn find(
+        &self,
+        viewer: Option<i64>,
+        track_id: i64,
+    ) -> Result<Option<Lyrics>, LyricsError> {
         let row = sqlx::query!(
             r#"SELECT t.lyrics_path AS "lyrics_path!", l.root_path,
                       t.lyrics_path = t.relative_path AS "embedded!: bool"
                FROM tracks t
                JOIN libraries l ON l.id = t.library_id
-               JOIN library_permissions p ON p.library_id = t.library_id AND p.user_id = ?2
-               WHERE t.id = ?1 AND t.missing_at IS NULL AND t.lyrics_path IS NOT NULL"#,
+               WHERE t.id = ?1 AND t.missing_at IS NULL AND t.lyrics_path IS NOT NULL
+                 AND (?2 IS NULL OR EXISTS (SELECT 1 FROM library_permissions p
+                                            WHERE p.library_id = t.library_id AND p.user_id = ?2))"#,
             track_id,
-            user_id,
+            viewer,
         )
         .with_operation("SELECT", "tracks")
         .fetch_optional(self.db.pool())

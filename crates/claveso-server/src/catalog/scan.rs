@@ -1177,7 +1177,7 @@ mod tests {
         let db = Database::open_in_memory().await.unwrap();
         let libraries = LibraryService::new(db.clone());
         let id = libraries
-            .create("Music", root.to_str().unwrap())
+            .create("Music", root.to_str().unwrap(), None)
             .await
             .unwrap();
         (db, libraries.get(id).await.unwrap())

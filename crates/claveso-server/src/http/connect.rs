@@ -25,18 +25,21 @@ pub async fn connect(
     user: AuthUser,
     upgrade: WebSocketUpgrade,
 ) -> Result<Response, HttpError> {
-    let name = state
+    let (name, shared) = state
         .auth()
         .devices(user.user_id)
         .await
         .map_err(|err| HttpError::internal(&err))?
         .into_iter()
         .find(|device| device.id == user.device_id)
-        .map_or_else(String::new, |device| device.name);
+        .map_or_else(
+            || (String::new(), false),
+            |device| (device.name, device.shared),
+        );
     let connect = state.connect().clone();
     let request_span = tracing::Span::current();
     Ok(upgrade.max_message_size(1 << 20).on_upgrade(move |socket| {
-        let serve = crate::connect::serve(connect.clone(), socket, user, name);
+        let serve = crate::connect::serve(connect.clone(), socket, user, name, shared);
         connect.track(serve.instrument(request_span))
     }))
 }
@@ -47,7 +50,8 @@ mod tests {
     use std::time::Duration;
 
     use claveso_protocol::{
-        ClientMessage, Id, Playback, ServerMessage, SessionChange, SessionCommand,
+        ClientMessage, DeviceStatus, Id, MemberRole, Playback, ServerMessage, SessionChange,
+        SessionCommand,
     };
     use futures_util::{SinkExt as _, StreamExt as _};
     use lofty::prelude::ItemKey;
@@ -99,7 +103,11 @@ mod tests {
                 &[(ItemKey::TrackTitle, title)],
             );
         }
-        let library = state.libraries().create("Music", &root).await.unwrap();
+        let library = state
+            .libraries()
+            .create("Music", &root, None)
+            .await
+            .unwrap();
         state
             .libraries()
             .set_access(library, &[alice])
@@ -110,9 +118,9 @@ mod tests {
             .fetch_all(state.db().pool())
             .await
             .unwrap();
-        let login = |device| state.auth().login("alice", "password", device);
-        let (phone, _) = login("phone").await.unwrap();
-        let (laptop, _) = login("laptop").await.unwrap();
+        let sign_in = |device| state.auth().sign_in("alice", "password", device);
+        let (phone, _) = sign_in("phone").await.unwrap();
+        let (laptop, _) = sign_in("laptop").await.unwrap();
 
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("ws://{}/ws/v1/connect", listener.local_addr().unwrap());
@@ -492,5 +500,490 @@ mod tests {
             panic!("expected a close frame");
         };
         assert_eq!(frame.code, CloseCode::Policy);
+    }
+
+    struct Household {
+        _dir: TempDir,
+        state: AppState,
+        app: axum::Router,
+        url: String,
+        alice: String,
+        bob: String,
+        speaker: String,
+        speaker_id: Id,
+        alice_track: Id,
+        bob_track: Id,
+    }
+
+    async fn household() -> Household {
+        let dir = TempDir::new();
+        let state = AppState::new(
+            Config::default(),
+            Settings::default(),
+            Database::open_in_memory().await.unwrap(),
+        );
+        let mut tracks = Vec::new();
+        for (user, title) in [("alice", "Alice song"), ("bob", "Bob song")] {
+            let id = state
+                .auth()
+                .create_user(user, "password", false)
+                .await
+                .unwrap();
+            let root = dir.child(user);
+            put(
+                std::path::Path::new(&root),
+                "1.flac",
+                "silence.flac",
+                &[(ItemKey::TrackTitle, title), (ItemKey::AlbumTitle, title)],
+            );
+            std::fs::write(
+                dir.join(&format!("{user}/cover.jpg")),
+                crate::testing::jpeg(4, 4),
+            )
+            .unwrap();
+            let library = state.libraries().create(user, &root, None).await.unwrap();
+            state.libraries().set_access(library, &[id]).await.unwrap();
+            scan(state.db(), &state.libraries().get(library).await.unwrap()).await;
+            let track: i64 = sqlx::query_scalar("SELECT id FROM tracks WHERE title = ?")
+                .bind(title)
+                .fetch_one(state.db().pool())
+                .await
+                .unwrap();
+            tracks.push(Id::from(track));
+        }
+        let sign_in = |user, device| state.auth().sign_in(user, "password", device);
+        let (alice, _) = sign_in("alice", "phone").await.unwrap();
+        let (bob, _) = sign_in("bob", "laptop").await.unwrap();
+        let (speaker, speaker_user) = sign_in("alice", "living room").await.unwrap();
+        assert!(
+            state
+                .auth()
+                .set_shared(speaker_user.user_id, speaker_user.device_id, true)
+                .await
+                .unwrap()
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("ws://{}/ws/v1/connect", listener.local_addr().unwrap());
+        let app = build_router(state.clone()).unwrap();
+        let served = app
+            .clone()
+            .into_make_service_with_connect_info::<SocketAddr>();
+        tokio::spawn(async move { axum::serve(listener, served).await });
+        Household {
+            _dir: dir,
+            state,
+            app,
+            url,
+            alice,
+            bob,
+            speaker,
+            speaker_id: Id::from(speaker_user.device_id),
+            alice_track: tracks[0],
+            bob_track: tracks[1],
+        }
+    }
+
+    async fn rest(
+        h: &Household,
+        method: &str,
+        uri: &str,
+        token: &str,
+        body: Option<serde_json::Value>,
+    ) -> (u16, serde_json::Value) {
+        use http_body_util::BodyExt as _;
+        use tower::ServiceExt as _;
+
+        let request = axum::http::Request::builder()
+            .method(method)
+            .uri(uri)
+            .header("authorization", format!("Bearer {token}"))
+            .header("content-type", "application/json")
+            .body(axum::body::Body::from(
+                body.map_or_default(|body| body.to_string()),
+            ))
+            .unwrap();
+        let response = h.app.clone().oneshot(request).await.unwrap();
+        let status = response.status().as_u16();
+        let bytes = response.into_body().collect().await.unwrap().to_bytes();
+        (status, serde_json::from_slice(&bytes).unwrap_or_default())
+    }
+
+    async fn until(ws: &mut Ws, wanted: impl Fn(&ServerMessage) -> bool) -> ServerMessage {
+        loop {
+            let message = recv_any(ws).await;
+            if wanted(&message) {
+                return message;
+            }
+        }
+    }
+
+    fn played(track: Id) -> serde_json::Value {
+        serde_json::json!({ "entries": [{
+            "client_id": uuid::Uuid::new_v4().to_string(),
+            "track_id": track,
+            "kind": "play",
+            "started_at": 1,
+            "listened_ms": 1000,
+        }]})
+    }
+
+    fn welcomed(message: &ServerMessage) -> bool {
+        matches!(message, ServerMessage::Welcome { .. })
+    }
+
+    fn status_of(message: &ServerMessage, device: Id) -> Option<DeviceStatus> {
+        let (ServerMessage::Welcome { devices, .. } | ServerMessage::Devices { devices }) = message
+        else {
+            return None;
+        };
+        devices
+            .iter()
+            .find(|d| d.id == device)
+            .map(|d| d.status.clone())
+    }
+
+    fn members(message: &ServerMessage) -> Vec<(String, MemberRole)> {
+        let ServerMessage::Welcome { session, .. } = message else {
+            panic!("expected a welcome, got {message:?}");
+        };
+        session
+            .members
+            .iter()
+            .map(|m| (m.username.clone(), m.role))
+            .collect()
+    }
+
+    async fn rejected(ws: &mut Ws, id: u64) -> String {
+        match until(ws, |m| {
+            matches!(m, ServerMessage::Rejected { id: Some(got), .. } | ServerMessage::Accepted { id: got, .. } if *got == id)
+        })
+        .await
+        {
+            ServerMessage::Rejected { code, .. } => code,
+            other => panic!("expected command {id} to be rejected, got {other:?}"),
+        }
+    }
+
+    async fn accepted(ws: &mut Ws, id: u64) {
+        let reply = until(ws, |m| {
+            matches!(m, ServerMessage::Rejected { id: Some(got), .. } | ServerMessage::Accepted { id: got, .. } if *got == id)
+        })
+        .await;
+        assert!(
+            matches!(reply, ServerMessage::Accepted { .. }),
+            "command {id}: {reply:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn anyone_claims_a_shared_device_which_plays_only_its_sessions_queue() {
+        let h = household().await;
+        let (mut speaker, welcome) = open(&h.url, &h.speaker, true).await;
+        assert!(members(&welcome).is_empty(), "waits unclaimed");
+        let (mut phone, welcome) = open(&h.url, &h.alice, true).await;
+        let phone_id = welcome_device(&welcome);
+        assert_eq!(
+            status_of(&welcome, h.speaker_id),
+            Some(DeviceStatus::Available)
+        );
+        let (mut laptop, _) = open(&h.url, &h.bob, false).await;
+        let stream = |track: Id| format!("/api/v1/tracks/{track}/stream");
+
+        let transfer = |device_id| SessionCommand::TransferTo { device_id };
+        command(&mut laptop, 1, None, transfer(h.speaker_id)).await;
+        accepted(&mut laptop, 1).await;
+        let moved = until(&mut speaker, welcomed).await;
+        assert_eq!(members(&moved), [("bob".to_owned(), MemberRole::Owner)]);
+        let seen = until(&mut phone, |m| status_of(m, h.speaker_id).is_some()).await;
+        assert_eq!(
+            status_of(&seen, h.speaker_id),
+            Some(DeviceStatus::InUse {
+                by: "bob".to_owned()
+            })
+        );
+        let play = SessionCommand::PlayQueue {
+            tracks: vec![h.bob_track],
+            start_index: 0,
+        };
+        command(&mut laptop, 2, None, play).await;
+        accepted(&mut laptop, 2).await;
+        assert_eq!(
+            rest(&h, "GET", &stream(h.bob_track), &h.speaker, None)
+                .await
+                .0,
+            200,
+            "the speaker plays the queue of the session that claimed it"
+        );
+        assert_eq!(
+            rest(&h, "GET", &stream(h.bob_track), &h.alice, None)
+                .await
+                .0,
+            404
+        );
+        let (_, receipt) = rest(
+            &h,
+            "POST",
+            "/api/v1/history",
+            &h.speaker,
+            Some(played(h.bob_track)),
+        )
+        .await;
+        assert_eq!(receipt["data"]["recorded"], 1);
+        let (_, history) = rest(&h, "GET", "/api/v1/history", &h.bob, None).await;
+        assert_eq!(
+            history["data"]["total"], 1,
+            "what the speaker plays counts for whoever claimed it"
+        );
+
+        command(&mut phone, 3, None, transfer(h.speaker_id)).await;
+        accepted(&mut phone, 3).await;
+        let taken = SessionChange::ActiveDevice { device_id: None };
+        let ServerMessage::Update { changes, .. } = until(
+            &mut laptop,
+            |m| matches!(m, ServerMessage::Update { changes, .. } if changes.contains(&taken)),
+        )
+        .await
+        else {
+            unreachable!();
+        };
+        assert!(
+            changes.iter().any(|change| matches!(
+                change,
+                SessionChange::Playback {
+                    playback: Playback::Paused { .. }
+                }
+            )),
+            "the session it was taken from pauses: {changes:?}"
+        );
+        let moved = until(&mut speaker, welcomed).await;
+        assert_eq!(members(&moved), [("alice".to_owned(), MemberRole::Owner)]);
+        assert_eq!(
+            rest(&h, "GET", &stream(h.bob_track), &h.speaker, None)
+                .await
+                .0,
+            404
+        );
+
+        command(&mut phone, 4, None, transfer(phone_id)).await;
+        accepted(&mut phone, 4).await;
+        let back = until(&mut speaker, welcomed).await;
+        assert!(
+            members(&back).is_empty(),
+            "released when playback moves away"
+        );
+        let seen = until(&mut laptop, |m| {
+            status_of(m, h.speaker_id) == Some(DeviceStatus::Available)
+        })
+        .await;
+        assert!(matches!(seen, ServerMessage::Devices { .. }));
+    }
+
+    /// Bob joins Alice's session after the invitation's error cases.
+    async fn join_as_contributor(h: &Household, laptop: &mut Ws) -> ServerMessage {
+        let invite = |username: &str, role: &str| {
+            Some(serde_json::json!({ "username": username, "role": role }))
+        };
+        let invitations = "/api/v1/session/invitations";
+
+        for (body, status) in [
+            (invite("alice", "controller"), 422),
+            (invite("bob", "owner"), 422),
+            (invite("nobody", "controller"), 404),
+        ] {
+            assert_eq!(rest(h, "POST", invitations, &h.alice, body).await.0, status);
+        }
+        let (status, body) = rest(
+            h,
+            "POST",
+            invitations,
+            &h.alice,
+            invite("bob", "contributor"),
+        )
+        .await;
+        assert_eq!(status, 201, "{body}");
+        let id = body["data"]["id"].as_str().unwrap().to_owned();
+        let ServerMessage::Invitations {
+            invitations: pending,
+        } = until(laptop, |m| matches!(m, ServerMessage::Invitations { .. })).await
+        else {
+            unreachable!();
+        };
+        assert_eq!(pending.received[0].from, "alice");
+        assert_eq!(
+            rest(
+                h,
+                "POST",
+                "/api/v1/session/invitations/42/accept",
+                &h.bob,
+                None
+            )
+            .await
+            .0,
+            404
+        );
+        let accept = format!("{invitations}/{id}/accept");
+        assert_eq!(rest(h, "POST", &accept, &h.bob, None).await.0, 204);
+        let joined = until(laptop, welcomed).await;
+        assert_eq!(
+            members(&joined),
+            [
+                ("alice".to_owned(), MemberRole::Owner),
+                ("bob".to_owned(), MemberRole::Contributor)
+            ]
+        );
+
+        joined
+    }
+
+    #[tokio::test]
+    async fn guests_join_by_invitation_act_by_role_and_go_home() {
+        let h = household().await;
+        let (mut phone, welcome) = open(&h.url, &h.alice, true).await;
+        let phone_id = welcome_device(&welcome);
+        let (mut laptop, _) = open(&h.url, &h.bob, false).await;
+        let joined = join_as_contributor(&h, &mut laptop).await;
+        let invite = |username: &str, role: &str| {
+            Some(serde_json::json!({ "username": username, "role": role }))
+        };
+        let invitations = "/api/v1/session/invitations";
+
+        command(
+            &mut phone,
+            1,
+            None,
+            SessionCommand::TransferTo {
+                device_id: phone_id,
+            },
+        )
+        .await;
+        let play = SessionCommand::PlayQueue {
+            tracks: vec![h.alice_track],
+            start_index: 0,
+        };
+        command(&mut phone, 2, None, play).await;
+        accepted(&mut phone, 2).await;
+        command(&mut laptop, 3, None, SessionCommand::Pause).await;
+        assert_eq!(rejected(&mut laptop, 3).await, "forbidden");
+        let enqueue = SessionCommand::Enqueue {
+            tracks: vec![h.bob_track],
+        };
+        command(&mut laptop, 4, None, enqueue).await;
+        accepted(&mut laptop, 4).await;
+        let track = format!("/api/v1/tracks/{}", h.bob_track);
+        let (status, body) = rest(&h, "GET", &track, &h.alice, None).await;
+        assert_eq!(
+            (status, body["data"]["title"].as_str()),
+            (200, Some("Bob song")),
+            "members see what is queued"
+        );
+        let cover = format!(
+            "/api/v1/albums/{}/cover",
+            body["data"]["album"]["id"].as_str().unwrap()
+        );
+        assert_eq!(rest(&h, "GET", &cover, &h.alice, None).await.0, 200);
+        let (_, receipt) = rest(
+            &h,
+            "POST",
+            "/api/v1/history",
+            &h.alice,
+            Some(played(h.bob_track)),
+        )
+        .await;
+        assert_eq!(receipt["data"]["recorded"], 1);
+        assert_eq!(
+            rest(
+                &h,
+                "POST",
+                invitations,
+                &h.bob,
+                invite("alice", "controller")
+            )
+            .await
+            .0,
+            403,
+            "only the owner invites"
+        );
+
+        let role = format!("/api/v1/session/members/{}/role", body_user(&joined, "bob"));
+        let controller = Some(serde_json::json!({ "role": "controller" }));
+        assert_eq!(
+            rest(&h, "PUT", &role, &h.bob, controller.clone()).await.0,
+            403
+        );
+        assert_eq!(rest(&h, "PUT", &role, &h.alice, controller).await.0, 204);
+        command(&mut laptop, 5, None, SessionCommand::Pause).await;
+        accepted(&mut laptop, 5).await;
+
+        assert_eq!(
+            rest(&h, "POST", "/api/v1/session/leave", &h.alice, None)
+                .await
+                .0,
+            409
+        );
+        assert_eq!(
+            rest(&h, "POST", "/api/v1/session/leave", &h.bob, None)
+                .await
+                .0,
+            204
+        );
+        let home = until(&mut laptop, welcomed).await;
+        assert_eq!(members(&home), [("bob".to_owned(), MemberRole::Owner)]);
+        assert_eq!(
+            rest(&h, "GET", &track, &h.alice, None).await.0,
+            404,
+            "the queue grants nothing once the Jam is over"
+        );
+        assert_eq!(rest(&h, "GET", &cover, &h.alice, None).await.0, 404);
+        let (_, body) = rest(&h, "GET", invitations, &h.alice, None).await;
+        assert_eq!(body["data"]["sent"], serde_json::json!([]));
+    }
+
+    fn body_user(welcome: &ServerMessage, username: &str) -> Id {
+        let ServerMessage::Welcome { session, .. } = welcome else {
+            panic!("expected a welcome");
+        };
+        session
+            .members
+            .iter()
+            .find(|m| m.username == username)
+            .map(|m| m.user_id)
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn ending_a_jam_sends_every_guest_home_and_dropped_invitations_vanish() {
+        let h = household().await;
+        let (_phone, _) = open(&h.url, &h.alice, true).await;
+        let (mut laptop, _) = open(&h.url, &h.bob, false).await;
+        let invitations = "/api/v1/session/invitations";
+        let body = Some(serde_json::json!({ "username": "bob", "role": "controller" }));
+        let (_, sent) = rest(&h, "POST", invitations, &h.alice, body.clone()).await;
+        let dismiss = format!("{invitations}/{}", sent["data"]["id"].as_str().unwrap());
+        assert_eq!(rest(&h, "DELETE", &dismiss, &h.bob, None).await.0, 204);
+        let (_, listed) = rest(&h, "GET", invitations, &h.bob, None).await;
+        assert_eq!(listed["data"]["received"], serde_json::json!([]));
+
+        let (_, sent) = rest(&h, "POST", invitations, &h.alice, body).await;
+        let accept = format!(
+            "{invitations}/{}/accept",
+            sent["data"]["id"].as_str().unwrap()
+        );
+        assert_eq!(rest(&h, "POST", &accept, &h.bob, None).await.0, 204);
+        until(&mut laptop, welcomed).await;
+        assert_eq!(
+            rest(&h, "DELETE", "/api/v1/session/members", &h.bob, None)
+                .await
+                .0,
+            403
+        );
+        assert_eq!(
+            rest(&h, "DELETE", "/api/v1/session/members", &h.alice, None)
+                .await
+                .0,
+            204
+        );
+        let home = until(&mut laptop, welcomed).await;
+        assert_eq!(members(&home), [("bob".to_owned(), MemberRole::Owner)]);
+        let _ = &h.state;
     }
 }

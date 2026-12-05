@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-use claveso_protocol::{HistoryEntry, Id, Page, PlaybackKind};
+use claveso_protocol::{HistoryEntry, HistoryKind, Id, Page};
 use sqlx_otel::QueryAnnotateExt as _;
 use thiserror::Error;
 use uuid::Uuid;
@@ -18,10 +18,10 @@ pub enum HistoryError {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct NewPlayback {
+pub struct NewEntry {
     pub client_id: Uuid,
     pub track_id: i64,
-    pub kind: PlaybackKind,
+    pub kind: HistoryKind,
     pub started_at: i64,
     pub listened_ms: i64,
 }
@@ -37,30 +37,34 @@ impl HistoryService {
         Self { db }
     }
 
-    /// Returns how many were new; repeats and tracks the user cannot access are left out.
-    #[tracing::instrument(skip(self, playbacks), fields(playbacks = playbacks.len()), err(level = "info"))]
+    /// Returns how many were new; repeats and tracks neither in `granted` nor the user's libraries are left out.
+    #[tracing::instrument(skip(self, granted, entries), fields(entries = entries.len()), err(level = "info"))]
     pub async fn record(
         &self,
         user_id: i64,
         device_id: i64,
-        playbacks: &[NewPlayback],
+        granted: &[i64],
+        entries: &[NewEntry],
     ) -> Result<usize, HistoryError> {
         let now = now_ms();
+        let granted = serde_json::Value::from(granted.to_vec()).to_string();
         let mut tx = self.db.begin_write().await?;
         let mut recorded = 0;
-        for playback in playbacks {
+        for playback in entries {
             let id = self.db.new_id()?;
             let client_id = playback.client_id.as_bytes().as_slice();
             let kind = match playback.kind {
-                PlaybackKind::Play => "play",
-                PlaybackKind::Skip => "skip",
+                HistoryKind::Play => "play",
+                HistoryKind::Skip => "skip",
             };
             let inserted = sqlx::query!(
-                "INSERT INTO playback_events
+                "INSERT INTO history_entries
                    (id, client_id, user_id, track_id, device_id, kind, started_at, listened_ms, created_at)
                  SELECT ?1, ?2, ?3, t.id, ?4, ?5, ?6, ?7, ?8 FROM tracks t
-                 JOIN library_permissions p ON p.library_id = t.library_id AND p.user_id = ?3
                  WHERE t.id = ?9
+                   AND (t.id IN (SELECT value FROM json_each(?10))
+                        OR EXISTS (SELECT 1 FROM library_permissions p
+                                   WHERE p.library_id = t.library_id AND p.user_id = ?3))
                  ON CONFLICT (user_id, client_id) DO NOTHING",
                 id,
                 client_id,
@@ -71,8 +75,9 @@ impl HistoryService {
                 playback.listened_ms,
                 now,
                 playback.track_id,
+                granted,
             )
-            .with_operation("INSERT", "playback_events")
+            .with_operation("INSERT", "history_entries")
             .execute(&mut tx)
             .await?;
             recorded += usize::try_from(inserted.rows_affected()).unwrap_or(0);
@@ -87,8 +92,8 @@ impl HistoryService {
         let cutoff =
             now_ms().saturating_sub(i64::try_from(retention.as_millis()).unwrap_or(i64::MAX));
         Ok(
-            sqlx::query!("DELETE FROM playback_events WHERE started_at < ?", cutoff)
-                .with_operation("DELETE", "playback_events")
+            sqlx::query!("DELETE FROM history_entries WHERE started_at < ?", cutoff)
+                .with_operation("DELETE", "history_entries")
                 .execute(self.db.pool())
                 .await?
                 .rows_affected(),
@@ -98,9 +103,9 @@ impl HistoryService {
     #[tracing::instrument(skip(self), err(level = "info"))]
     pub async fn last_played(&self) -> Result<std::collections::HashMap<i64, i64>, HistoryError> {
         Ok(sqlx::query!(
-            r#"SELECT user_id AS "user_id!", MAX(started_at) AS "at!: i64" FROM playback_events GROUP BY user_id"#
+            r#"SELECT user_id AS "user_id!", MAX(started_at) AS "at!: i64" FROM history_entries GROUP BY user_id"#
         )
-        .with_operation("SELECT", "playback_events")
+        .with_operation("SELECT", "history_entries")
         .fetch_all(self.db.pool())
         .await?
         .into_iter()
@@ -115,21 +120,21 @@ impl HistoryService {
         page: PageRequest,
     ) -> Result<Page<HistoryEntry>, HistoryError> {
         let total = sqlx::query_scalar!(
-            r#"SELECT COUNT(*) AS "n!: i64" FROM playback_events WHERE user_id = ?"#,
+            r#"SELECT COUNT(*) AS "n!: i64" FROM history_entries WHERE user_id = ?"#,
             user_id,
         )
-        .with_operation("SELECT", "playback_events")
+        .with_operation("SELECT", "history_entries")
         .fetch_one(self.db.pool())
         .await?;
         let rows = sqlx::query!(
             r#"SELECT track_id, device_id, kind, started_at, listened_ms
-               FROM playback_events WHERE user_id = ?
+               FROM history_entries WHERE user_id = ?
                ORDER BY started_at DESC, id DESC LIMIT ? OFFSET ?"#,
             user_id,
             page.limit,
             page.offset,
         )
-        .with_operation("SELECT", "playback_events")
+        .with_operation("SELECT", "history_entries")
         .fetch_all(self.db.pool())
         .await?;
         let entries = rows
@@ -138,9 +143,9 @@ impl HistoryService {
                 track_id: row.track_id.map(Id::from),
                 device_id: row.device_id.map(Id::from),
                 kind: if row.kind == "skip" {
-                    PlaybackKind::Skip
+                    HistoryKind::Skip
                 } else {
-                    PlaybackKind::Play
+                    HistoryKind::Play
                 },
                 started_at: row.started_at,
                 listened_ms: u64::try_from(row.listened_ms).unwrap_or(0),
@@ -155,7 +160,7 @@ mod tests {
     use super::*;
 
     #[tokio::test]
-    async fn retention_deletes_only_older_playbacks() {
+    async fn retention_deletes_only_older_entries() {
         let db = Database::open_in_memory().await.unwrap();
         sqlx::query(
             "INSERT INTO users (id, username, password_hash, created_at, updated_at)
@@ -167,7 +172,7 @@ mod tests {
         let day = 24 * 3_600_000;
         for (id, days_ago) in [(1_i64, 40), (2, 20), (3, 0)] {
             sqlx::query(
-                "INSERT INTO playback_events
+                "INSERT INTO history_entries
                    (id, client_id, user_id, kind, started_at, listened_ms, created_at)
                  VALUES (?1, randomblob(16), 1, 'play', ?2, 1000, ?2)",
             )

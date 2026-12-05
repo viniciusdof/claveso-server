@@ -9,7 +9,7 @@
     <span class="avatar size-11 text-base">{{ initial }}</span>
     <div>
       <h1>{{ user.username }}{% if me %} <span class="text-base font-normal text-soft">(you)</span>{% endif %}</h1>
-      <p class="mt-1 text-sm text-soft">{% if user.is_admin %}Admin{% else %}User{% endif %}. {% if user.active_devices > 0 %}{{ user.active_devices }} device{% if user.active_devices != 1 %}s{% endif %} signed in.{% else %}No devices signed in.{% endif %}</p>
+      <p class="mt-1 text-sm text-soft">{% if user.is_admin %}Admin. {% endif %}{% if user.active_devices > 0 %}{{ user.active_devices }} device{% if user.active_devices != 1 %}s{% endif %} signed in.{% else %}No devices signed in.{% endif %}</p>
     </div>
   </div>
   <form method="post" action="/admin/users/{{ user.id }}/password" x-data="newPassword({{ min_password_chars }})" class="flex flex-wrap items-center justify-end gap-2"{% if me %} @submit.prevent="$store.confirm.ask($el, 'Changing your password signs you out everywhere, including here.', 'Change password')"{% endif %}>
@@ -44,7 +44,7 @@
       {% for play in recent %}
       <li class="flex items-baseline gap-4 py-2.5 text-sm"><time class="mono w-20 shrink-0 text-xs text-faint">{{ play.when }}</time><span class="min-w-0"><b class="font-medium">{{ play.title }}</b> <span class="text-soft">{{ play.artists }}</span></span></li>
       {% else %}
-      <li class="py-2.5 text-soft">No plays recorded yet.</li>
+      <li class="py-2.5 text-soft">No listening history yet.</li>
       {% endfor %}
     </ul>
   </section>
@@ -54,7 +54,11 @@
     <ul class="rows">
       {% for device in devices %}
       <li class="flex items-center gap-3 py-3">
-        <div class="min-w-0 flex-1"><b class="font-medium">{{ device.name }}</b><span class="block text-xs text-soft">signed in {{ device.created }}, last seen {{ device.last_seen }}</span></div>
+        <div class="min-w-0 flex-1"><b class="font-medium">{{ device.name }}</b>{% if device.shared %} <span class="badge badge-accent">shared</span>{% endif %}<span class="block text-xs text-soft">signed in {{ device.created }}, last seen {{ device.last_seen }}{% if device.shared %}; everyone can play on it{% endif %}</span></div>
+        <form method="post" action="/admin/users/{{ user.id }}/devices/{{ device.id }}/shared">
+          <input type="hidden" name="shared" value="{% if device.shared %}false{% else %}true{% endif %}">
+          <button type="submit" class="btn btn-sm">{% if device.shared %}Stop sharing{% else %}Share with everyone{% endif %}</button>
+        </form>
         <form method="post" action="/admin/users/{{ user.id }}/devices/{{ device.id }}/revoke" x-data @submit.prevent="$store.confirm.ask($el, 'Sign {{ device.name }} out? It will need to sign in again.', 'Sign device out')">
           <button type="submit" class="btn btn-sm">Sign out</button>
         </form>
@@ -65,17 +69,17 @@
     </ul>
 
     {% if user.is_admin %}
-    <h2 class="mt-8 mb-3">Admin sessions <span class="text-faint">{{ sessions.len() }}</span></h2>
+    <h2 class="mt-8 mb-3">Admin sign-ins <span class="text-faint">{{ sign_ins.len() }}</span></h2>
     <ul class="rows">
-      {% for (id, started, expires) in sessions %}
+      {% for (id, started, expires) in sign_ins %}
       <li class="flex items-center gap-3 py-3">
         <div class="min-w-0 flex-1"><span class="block text-sm">Started {{ started }}</span><span class="block text-xs text-soft">expires unless used by {{ expires }}</span></div>
-        <form method="post" action="/admin/users/{{ user.id }}/sessions/{{ id }}/revoke" x-data @submit.prevent="$store.confirm.ask($el, 'End this admin session? That browser will need to sign in again.', 'End session')">
-          <button type="submit" class="btn btn-sm">End session</button>
+        <form method="post" action="/admin/users/{{ user.id }}/sign-ins/{{ id }}/revoke" x-data @submit.prevent="$store.confirm.ask($el, 'Sign this browser out of the admin? It will need to sign in again.', 'Sign out')">
+          <button type="submit" class="btn btn-sm">Sign out</button>
         </form>
       </li>
       {% else %}
-      <li class="py-3 text-soft">No active admin sessions.</li>
+      <li class="py-3 text-soft">No admin sign-ins.</li>
       {% endfor %}
     </ul>
     {% endif %}
@@ -83,7 +87,7 @@
 </div>
 
 <section class="mt-10 flex flex-wrap items-center justify-between gap-4 rounded-ui border border-warn/30 p-4">
-  <div><b>Delete {{ user.username }}</b><p class="text-sm text-soft">Removes the account, signs out every device and erases listening history. Music files are not touched.</p></div>
+  <div><b>Delete {{ user.username }}</b><p class="text-sm text-soft">Removes the user, signs out every device and erases listening history. Music files are not touched.</p></div>
   {% if me %}
   <span class="text-sm text-faint">You cannot delete yourself.</span>
   {% else %}

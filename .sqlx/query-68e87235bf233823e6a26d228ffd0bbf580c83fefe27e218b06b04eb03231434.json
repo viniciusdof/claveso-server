@@ -1,6 +1,6 @@
 {
   "db_name": "SQLite",
-  "query": "SELECT t.relative_path, l.root_path\n               FROM tracks t\n               JOIN libraries l ON l.id = t.library_id\n               JOIN library_permissions p ON p.library_id = t.library_id AND p.user_id = ?2\n               WHERE t.id = ?1 AND t.missing_at IS NULL",
+  "query": "SELECT t.relative_path, l.root_path\n               FROM tracks t\n               JOIN libraries l ON l.id = t.library_id\n               WHERE t.id = ?1 AND t.missing_at IS NULL\n                 AND (?2 IS NULL OR EXISTS (SELECT 1 FROM library_permissions p\n                                            WHERE p.library_id = t.library_id AND p.user_id = ?2))",
   "describe": {
     "columns": [
       {
@@ -34,5 +34,5 @@
       false
     ]
   },
-  "hash": "34615af13cab915ef600eeadfe565f606705838ce754d4151404bd4af3f5fa2e"
+  "hash": "68e87235bf233823e6a26d228ffd0bbf580c83fefe27e218b06b04eb03231434"
 }

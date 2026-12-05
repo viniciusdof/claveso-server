@@ -4,7 +4,7 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use serde::Deserialize;
 
-use super::{AdminSession, render};
+use super::{AdminSignIn, render};
 use crate::http::error::HttpError;
 use crate::state::AppState;
 
@@ -17,7 +17,7 @@ pub(super) struct SearchQuery {
 #[derive(Template)]
 #[template(path = "admin/layout/search.html")]
 struct SearchResults {
-    people: Vec<(String, String)>,
+    users: Vec<(String, String)>,
     libraries: Vec<(String, String)>,
     sections: Vec<(&'static str, &'static str)>,
     actions: Vec<(&'static str, String)>,
@@ -29,7 +29,7 @@ fn matches(query: &str, text: &str) -> bool {
 
 pub(super) async fn results(
     State(state): State<AppState>,
-    _: AdminSession,
+    _: AdminSignIn,
     Query(SearchQuery { q }): Query<SearchQuery>,
 ) -> Response {
     let query = q.trim().to_lowercase();
@@ -41,7 +41,7 @@ pub(super) async fn results(
         Ok(libraries) => libraries,
         Err(err) => return HttpError::from(err).into_response(),
     };
-    let people = users
+    let matched_users = users
         .into_iter()
         .filter(|user| matches(&query, &user.username))
         .take(6)
@@ -78,7 +78,7 @@ pub(super) async fn results(
     render(
         StatusCode::OK,
         &SearchResults {
-            people,
+            users: matched_users,
             libraries: found,
             sections,
             actions: actions.into_iter().take(4).collect(),

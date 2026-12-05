@@ -1,11 +1,12 @@
 use axum::extract::ws::{CloseFrame, Message, Utf8Bytes, WebSocket, close_code};
 use claveso_protocol::connect::{HELLO_TIMEOUT, IDLE_TIMEOUT, PING_INTERVAL};
-use claveso_protocol::{ClientMessage, ConnectDevice, Id, ServerMessage};
+use claveso_protocol::{ClientMessage, Id, ServerMessage};
+use tokio::sync::broadcast;
 use tokio::sync::broadcast::error::RecvError;
 use tokio::time::{Instant, interval, timeout};
 
 use super::ConnectService;
-use super::service::frame;
+use super::service::{Attached, Joining, frame};
 use crate::auth::{AuthUser, LAST_SEEN_RESOLUTION};
 
 #[tracing::instrument(
@@ -13,33 +14,47 @@ use crate::auth::{AuthUser, LAST_SEEN_RESOLUTION};
     skip_all,
     fields(user_id = user.user_id, device_id = user.device_id)
 )]
-pub async fn serve(connect: ConnectService, mut socket: WebSocket, user: AuthUser, name: String) {
+pub async fn serve(
+    connect: ConnectService,
+    mut socket: WebSocket,
+    user: AuthUser,
+    name: String,
+    shared: bool,
+) {
     let Some(player) = hello(&mut socket).await else {
         close(&mut socket, close_code::POLICY, "expected a hello frame").await;
         return;
     };
     connect.metrics().connect_socket(1);
     let device_id = Id::from(user.device_id);
-    let joined = connect.join(
-        user.user_id,
-        ConnectDevice {
-            id: device_id,
-            name,
-            player,
-        },
-    );
-    let session = joined.session;
-    let mut updates = joined.updates;
+    let user_id = Id::from(user.user_id);
+    let joined = connect.join(Joining {
+        user_id,
+        username: user.username.clone(),
+        device_id,
+        name,
+        player,
+        shared,
+    });
+    let mut home = joined.home;
+    let mut personal = joined.personal;
     let mut ping = interval(PING_INTERVAL);
     let mut last_heard = Instant::now();
     let mut last_touched = Instant::now();
 
-    if send(&mut socket, Message::Text(joined.welcome)).await {
+    if let Some(mut attached) = reattach(&connect, &mut socket, device_id).await {
         loop {
             tokio::select! {
                 () = connect.cancelled() => {
                     close(&mut socket, close_code::AWAY, "server shutting down").await;
                     break;
+                }
+                moved = home.changed() => {
+                    if moved.is_err() {
+                        break;
+                    }
+                    let Some(next) = reattach(&connect, &mut socket, device_id).await else { break };
+                    attached = next;
                 }
                 incoming = socket.recv() => {
                     let Some(Ok(message)) = incoming else { break };
@@ -52,13 +67,13 @@ pub async fn serve(connect: ConnectService, mut socket: WebSocket, user: AuthUse
                         Message::Text(text) => match serde_json::from_str::<ClientMessage>(&text) {
                             Ok(ClientMessage::Command { id, expected_seq, command }) => Some(
                                 connect
-                                    .command(user.user_id, &session, device_id, id, expected_seq, command)
+                                    .command(user_id, device_id, id, expected_seq, command)
                                     .await,
                             ),
                             Ok(ClientMessage::Hello { .. }) => {
-                                Some(invalid(session.seq(), "already joined"))
+                                Some(invalid(connect.seq(device_id), "already joined"))
                             }
-                            Err(err) => Some(invalid(session.seq(), &err.to_string())),
+                            Err(err) => Some(invalid(connect.seq(device_id), &err.to_string())),
                         },
                         Message::Close(_) => break,
                         _ => None,
@@ -69,18 +84,21 @@ pub async fn serve(connect: ConnectService, mut socket: WebSocket, user: AuthUse
                         break;
                     }
                 }
-                update = updates.recv() => match update {
-                    Ok(frame) => {
-                        if !send(&mut socket, Message::Text(frame)).await {
-                            break;
-                        }
-                    }
-                    Err(RecvError::Lagged(_)) => {
-                        close(&mut socket, close_code::AGAIN, "fell behind; reconnect").await;
+                update = attached.updates.recv() => {
+                    // A standby session closes when its device is claimed, maybe before `home` says so.
+                    if matches!(update, Err(RecvError::Closed)) {
+                        home.borrow_and_update();
+                        let Some(next) = reattach(&connect, &mut socket, device_id).await else { break };
+                        attached = next;
+                    } else if !forward(&mut socket, update).await {
                         break;
                     }
-                    Err(RecvError::Closed) => break,
-                },
+                }
+                update = recv(personal.as_mut()) => {
+                    if !forward(&mut socket, update).await {
+                        break;
+                    }
+                }
                 _ = ping.tick() => {
                     if connect.revoked(user.device_id).await {
                         close(&mut socket, close_code::POLICY, "device revoked").await;
@@ -99,8 +117,41 @@ pub async fn serve(connect: ConnectService, mut socket: WebSocket, user: AuthUse
             }
         }
     }
-    connect.leave(&session, device_id);
+    connect.leave(device_id);
     connect.metrics().connect_socket(-1);
+}
+
+/// Sends the welcome of the device's current session; `None` when the socket should close.
+async fn reattach(
+    connect: &ConnectService,
+    socket: &mut WebSocket,
+    device_id: Id,
+) -> Option<Attached> {
+    let mut attached = connect.attach(device_id)?;
+    send_all(socket, std::mem::take(&mut attached.frames))
+        .await
+        .then_some(attached)
+}
+
+async fn recv(
+    receiver: Option<&mut broadcast::Receiver<Utf8Bytes>>,
+) -> Result<Utf8Bytes, RecvError> {
+    match receiver {
+        Some(receiver) => receiver.recv().await,
+        None => std::future::pending().await,
+    }
+}
+
+/// Returns `false` when the socket should close.
+async fn forward(socket: &mut WebSocket, update: Result<Utf8Bytes, RecvError>) -> bool {
+    match update {
+        Ok(frame) => send(socket, Message::Text(frame)).await,
+        Err(RecvError::Lagged(_)) => {
+            close(socket, close_code::AGAIN, "fell behind; reconnect").await;
+            false
+        }
+        Err(RecvError::Closed) => false,
+    }
 }
 
 async fn hello(socket: &mut WebSocket) -> Option<bool> {
@@ -129,6 +180,15 @@ async fn close(socket: &mut WebSocket, code: u16, reason: &'static str) {
         reason: Utf8Bytes::from_static(reason),
     };
     send(socket, Message::Close(Some(frame))).await;
+}
+
+async fn send_all(socket: &mut WebSocket, frames: Vec<Utf8Bytes>) -> bool {
+    for frame in frames {
+        if !send(socket, Message::Text(frame)).await {
+            return false;
+        }
+    }
+    true
 }
 
 async fn send(socket: &mut WebSocket, message: Message) -> bool {
