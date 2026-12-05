@@ -13,12 +13,14 @@ use crate::state::AppState;
 
 const HISTORY_PAGE: i64 = 50;
 
-pub(super) const SECTIONS: [(&str, &str); 8] = [
+pub(super) const SECTIONS: [(&str, &str); 10] = [
     ("security", "Sign-in & security"),
     ("scanning", "Scanning"),
     ("tags", "Splitting tags"),
     ("connect", "Connect"),
     ("streaming", "Streaming"),
+    ("listening", "Listens & scrobbling"),
+    ("lyrics", "Lyrics"),
     ("analysis", "Audio analysis"),
     ("storage", "Storage"),
     ("server", "Server"),
@@ -42,6 +44,12 @@ fn keys(section: &str) -> &'static [SettingKey] {
         ],
         "connect" => &[SettingKey::PresenceGraceSecs],
         "streaming" => &[SettingKey::MaxConcurrentTranscodes],
+        "listening" => &[
+            SettingKey::ListenMinTrackMs,
+            SettingKey::ListenPercent,
+            SettingKey::ListenMaxMs,
+        ],
+        "lyrics" => &[SettingKey::LyricsMissTtlDays],
         "analysis" => &[SettingKey::AnalysisWorkers],
         "storage" => &[
             SettingKey::CoverCacheMaxMb,
@@ -126,6 +134,22 @@ const fn describe(key: SettingKey) -> (&'static str, &'static str) {
             "Simultaneous analyses",
             "Tracks measured at once in the background; 0 turns analysis off.",
         ),
+        SettingKey::ListenMinTrackMs => (
+            "Shortest track (ms)",
+            "Plays of shorter tracks never count as a listen; also the per-user default.",
+        ),
+        SettingKey::ListenPercent => (
+            "Share heard (percent)",
+            "How much of a track must be heard to count, unless its cap is lower.",
+        ),
+        SettingKey::ListenMaxMs => (
+            "Cap (ms)",
+            "The share above never asks for more than this; 0 means no cap.",
+        ),
+        SettingKey::LyricsMissTtlDays => (
+            "Retry a miss after (days)",
+            "How long a track with no remote lyrics waits before it is looked up again; 0 never retries.",
+        ),
     }
 }
 
@@ -135,7 +159,8 @@ const fn minimum(key: SettingKey) -> u32 {
         | SettingKey::SignInAttemptsPerMinute
         | SettingKey::WebSignInIdleMinutes
         | SettingKey::WebSignInMaxHours
-        | SettingKey::MaxConcurrentTranscodes => 1,
+        | SettingKey::MaxConcurrentTranscodes
+        | SettingKey::ListenPercent => 1,
         _ => 0,
     }
 }

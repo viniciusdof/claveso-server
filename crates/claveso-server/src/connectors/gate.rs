@@ -129,31 +129,34 @@ impl NetworkGate {
             Err(reason) => return refused(reason),
         };
 
-        let now = Instant::now();
-        {
-            let mut states = self.states.lock().unwrap_or_else(PoisonError::into_inner);
-            let state = states.entry(connector_id.to_owned()).or_default();
-            if let Some(until) = state.cooldown_until.filter(|until| *until > now) {
-                return Outcome::RetryLater {
-                    after_secs: delta_secs(until - now),
-                };
+        loop {
+            let wait = {
+                let mut states = self.states.lock().unwrap_or_else(PoisonError::into_inner);
+                let state = states.entry(connector_id.to_owned()).or_default();
+                let now = Instant::now();
+                if let Some(until) = state.cooldown_until.filter(|until| *until > now) {
+                    return Outcome::RetryLater {
+                        after_secs: delta_secs(until - now),
+                    };
+                }
+                if let Some(until) = state.open_until.filter(|until| *until > now) {
+                    return Outcome::RetryLater {
+                        after_secs: delta_secs(until - now),
+                    };
+                }
+                if let Some(wait) = spacing_wait(state.last_request, now) {
+                    Some(wait)
+                } else {
+                    state.last_request = Some(now);
+                    None
+                }
+            };
+            if let Some(wait) = wait {
+                tokio::time::sleep(wait).await;
+            } else {
+                break;
             }
-            if let Some(until) = state.open_until.filter(|until| *until > now) {
-                return Outcome::RetryLater {
-                    after_secs: delta_secs(until - now),
-                };
-            }
-            if let Some(last) = state
-                .last_request
-                .filter(|last| now.duration_since(*last) < MIN_INTERVAL)
-            {
-                return Outcome::RetryLater {
-                    after_secs: delta_secs(MIN_INTERVAL.saturating_sub(now.duration_since(last))),
-                };
-            }
-            state.last_request = Some(now);
         }
-
         let host = url.host_str().unwrap_or_default().to_owned();
         let port = url.port_or_known_default().unwrap_or(443);
         match resolve_public(&host, port).await {
@@ -223,6 +226,11 @@ fn refused(reason: &str) -> Outcome<HttpResponse> {
     Outcome::Failed {
         reason: reason.to_owned(),
     }
+}
+
+fn spacing_wait(last: Option<Instant>, now: Instant) -> Option<Duration> {
+    last.filter(|last| now.duration_since(*last) < MIN_INTERVAL)
+        .map(|last| MIN_INTERVAL.saturating_sub(now.duration_since(last)))
 }
 
 fn delta_ms(duration: Duration) -> i64 {
@@ -403,6 +411,20 @@ mod tests {
         assert!(validate_url("http://api.example.com/v1", &hosts()).is_err());
         assert!(validate_url("https://user:pw@api.example.com/v1", &hosts()).is_err());
         assert!(validate_url("file:///etc/passwd", &hosts()).is_err());
+    }
+
+    #[test]
+    fn requests_to_one_connector_wait_for_the_spacing() {
+        let now = Instant::now();
+        assert_eq!(spacing_wait(None, now), None);
+        assert_eq!(
+            spacing_wait(Some(now), now + Duration::from_millis(50)),
+            Some(Duration::from_millis(150))
+        );
+        assert_eq!(
+            spacing_wait(Some(now), now + Duration::from_millis(200)),
+            None
+        );
     }
 
     #[test]

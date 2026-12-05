@@ -204,33 +204,39 @@ pub struct Track {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct Lyrics {
-    /// Where the lyrics were found.
-    pub source: LyricsSource,
+    /// `embedded`, `sidecar`, or the remote connector id.
+    pub source: String,
     /// The lines, timed or not.
     #[serde(flatten)]
     pub text: LyricsText,
 }
 
-/// Where lyrics were found.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+/// One remote lyrics result, for a client to pick from.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
-#[serde(rename_all = "snake_case")]
-pub enum LyricsSource {
-    /// In the audio file's tags.
-    Embedded,
-    /// In an `.lrc` file named after the audio file.
-    Sidecar,
+pub struct LyricsCandidate {
+    /// Connector that returned the candidate.
+    pub connector_id: String,
+    /// Source-specific identifier, passed back to the connector.
+    pub remote_id: String,
+    /// Track title.
+    pub title: String,
+    /// Track artist.
+    pub artist: String,
+    /// Whether the candidate has synced lines.
+    pub synced: bool,
+    /// Match confidence, 0 to 100.
+    pub score: u8,
 }
 
-impl LyricsSource {
-    /// The `snake_case` name used on the wire.
-    #[must_use]
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Embedded => "embedded",
-            Self::Sidecar => "sidecar",
-        }
-    }
+/// A remote lyrics candidate chosen by the user.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct SaveRemoteLyrics {
+    /// Connector that returned the candidate.
+    pub connector_id: String,
+    /// Source-specific identifier from the search result.
+    pub remote_id: String,
 }
 
 /// Lyrics lines, with start times when synced.

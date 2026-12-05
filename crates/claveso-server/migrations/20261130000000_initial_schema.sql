@@ -4,6 +4,9 @@ CREATE TABLE users (
     password_hash   TEXT    NOT NULL,
     is_admin        INTEGER NOT NULL DEFAULT 0 CHECK (is_admin IN (0, 1)),
     theme     TEXT,
+    listen_min_track_ms INTEGER CHECK (listen_min_track_ms >= 0),
+    listen_percent      INTEGER CHECK (listen_percent BETWEEN 1 AND 100),
+    listen_max_ms       INTEGER CHECK (listen_max_ms >= 0),
     created_at      INTEGER NOT NULL,
     updated_at      INTEGER NOT NULL
 ) STRICT;
@@ -298,4 +301,28 @@ CREATE TABLE connector_accounts (
     linked_at     INTEGER NOT NULL,
     last_error    TEXT,
     PRIMARY KEY (user_id, connector_id)
+) STRICT, WITHOUT ROWID;
+
+CREATE TABLE listen_outbox (
+    history_entry_id INTEGER NOT NULL REFERENCES history_entries (id) ON DELETE CASCADE,
+    connector_id     TEXT    NOT NULL REFERENCES connectors (id) ON DELETE CASCADE,
+    user_id          INTEGER NOT NULL,
+    attempts         INTEGER NOT NULL DEFAULT 0 CHECK (attempts >= 0),
+    next_attempt_at  INTEGER NOT NULL,
+    last_error       TEXT,
+    created_at       INTEGER NOT NULL,
+    PRIMARY KEY (history_entry_id, connector_id),
+    FOREIGN KEY (user_id, connector_id)
+        REFERENCES connector_accounts (user_id, connector_id) ON DELETE CASCADE
+) STRICT, WITHOUT ROWID;
+
+CREATE INDEX listen_outbox_due_idx ON listen_outbox (connector_id, next_attempt_at);
+
+CREATE TABLE remote_lyrics (
+    track_id     INTEGER NOT NULL REFERENCES tracks (id) ON DELETE CASCADE,
+    connector_id TEXT    NOT NULL,
+    outcome      TEXT    NOT NULL CHECK (outcome IN ('found', 'not_found')),
+    body         TEXT,
+    fetched_at   INTEGER NOT NULL,
+    PRIMARY KEY (track_id, connector_id)
 ) STRICT, WITHOUT ROWID;

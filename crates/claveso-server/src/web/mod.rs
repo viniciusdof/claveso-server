@@ -86,7 +86,7 @@ const ADMIN_NAV: [NavEntry; 5] = [
     },
 ];
 
-const ACCOUNT_NAV: [NavEntry; 7] = [
+const ACCOUNT_NAV: [NavEntry; 8] = [
     NavEntry {
         id: "overview",
         label: "Overview",
@@ -106,6 +106,11 @@ const ACCOUNT_NAV: [NavEntry; 7] = [
         id: "connections",
         label: "Connections",
         href: "/account/connections",
+    },
+    NavEntry {
+        id: "listening",
+        label: "Listening",
+        href: "/account/listening",
     },
     NavEntry {
         id: "preferences",

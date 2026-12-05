@@ -21,7 +21,54 @@ pub struct Settings {
     pub storage: StorageSettings,
     pub streaming: StreamingSettings,
     pub history: HistorySettings,
+    pub listens: ListensSettings,
+    pub lyrics: LyricsSettings,
     pub analysis: AnalysisSettings,
+}
+
+/// Remote lyrics cache behaviour.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LyricsSettings {
+    /// How long a miss is kept before the track is tried again; 0 keeps misses forever.
+    pub miss_ttl_days: u32,
+}
+
+impl Default for LyricsSettings {
+    fn default() -> Self {
+        Self { miss_ttl_days: 7 }
+    }
+}
+
+impl LyricsSettings {
+    #[must_use]
+    pub fn miss_cutoff(&self, now_ms: i64) -> i64 {
+        if self.miss_ttl_days == 0 {
+            i64::MIN
+        } else {
+            now_ms.saturating_sub(i64::from(self.miss_ttl_days) * 86_400_000)
+        }
+    }
+}
+
+/// The server default for when a play counts as a listen.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ListensSettings {
+    /// Tracks shorter than this never count.
+    pub min_track_ms: u32,
+    /// Share of the track that must be heard, in percent.
+    pub percent: u32,
+    /// Cap on the share above, in milliseconds; 0 means no cap.
+    pub max_ms: u32,
+}
+
+impl Default for ListensSettings {
+    fn default() -> Self {
+        Self {
+            min_track_ms: 30_000,
+            percent: 50,
+            max_ms: 240_000,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -227,10 +274,14 @@ pub enum SettingKey {
     TranscodeCacheMaxMb,
     HistoryRetentionDays,
     AnalysisWorkers,
+    ListenMinTrackMs,
+    ListenPercent,
+    ListenMaxMs,
+    LyricsMissTtlDays,
 }
 
 impl SettingKey {
-    pub const ALL: [Self; 16] = [
+    pub const ALL: [Self; 20] = [
         Self::MinPasswordChars,
         Self::SignInAttemptsPerMinute,
         Self::WebSignInIdleMinutes,
@@ -247,6 +298,10 @@ impl SettingKey {
         Self::TranscodeCacheMaxMb,
         Self::HistoryRetentionDays,
         Self::AnalysisWorkers,
+        Self::ListenMinTrackMs,
+        Self::ListenPercent,
+        Self::ListenMaxMs,
+        Self::LyricsMissTtlDays,
     ];
 
     /// Stored in the database: never rename.
@@ -269,6 +324,10 @@ impl SettingKey {
             Self::TranscodeCacheMaxMb => "storage.transcode_cache_max_mb",
             Self::HistoryRetentionDays => "history.retention_days",
             Self::AnalysisWorkers => "analysis.workers",
+            Self::ListenMinTrackMs => "listens.min_track_ms",
+            Self::ListenPercent => "listens.percent",
+            Self::ListenMaxMs => "listens.max_ms",
+            Self::LyricsMissTtlDays => "lyrics.miss_ttl_days",
         }
     }
 
@@ -307,6 +366,10 @@ impl SettingKey {
             Self::TranscodeCacheMaxMb => settings.storage.transcode_cache_max_mb.into(),
             Self::HistoryRetentionDays => settings.history.retention_days.into(),
             Self::AnalysisWorkers => settings.analysis.workers.into(),
+            Self::ListenMinTrackMs => settings.listens.min_track_ms.into(),
+            Self::ListenPercent => settings.listens.percent.into(),
+            Self::ListenMaxMs => settings.listens.max_ms.into(),
+            Self::LyricsMissTtlDays => settings.lyrics.miss_ttl_days.into(),
         }
     }
 
@@ -332,6 +395,16 @@ impl SettingKey {
             Self::TranscodeCacheMaxMb => settings.storage.transcode_cache_max_mb = parse(value)?,
             Self::HistoryRetentionDays => settings.history.retention_days = parse(value)?,
             Self::AnalysisWorkers => settings.analysis.workers = parse(value)?,
+            Self::ListenMinTrackMs => settings.listens.min_track_ms = parse(value)?,
+            Self::ListenPercent => {
+                let percent: u32 = parse(value)?;
+                if !(1..=100).contains(&percent) {
+                    return Err("must be 1 to 100".to_owned());
+                }
+                settings.listens.percent = percent;
+            }
+            Self::ListenMaxMs => settings.listens.max_ms = parse(value)?,
+            Self::LyricsMissTtlDays => settings.lyrics.miss_ttl_days = parse(value)?,
         }
         Ok(())
     }
@@ -814,6 +887,15 @@ mod tests {
         assert_eq!(settings.storage.transcode_cache_max_mb, 1024);
         assert_eq!(settings.scan.interval(), Some(Duration::from_mins(60)));
         assert_eq!(settings.tags.split_exceptions, Vec::<String>::new());
+        assert_eq!(
+            settings.listens,
+            ListensSettings {
+                min_track_ms: 30_000,
+                percent: 50,
+                max_ms: 240_000,
+            }
+        );
+        assert_eq!(settings.lyrics, LyricsSettings { miss_ttl_days: 7 });
     }
 
     #[test]

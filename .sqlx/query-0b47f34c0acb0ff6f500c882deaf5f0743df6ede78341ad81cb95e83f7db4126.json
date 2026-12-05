@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE users SET listen_min_track_ms = NULL, listen_percent = NULL,\n                                  listen_max_ms = NULL, updated_at = ?2\n                 WHERE id = ?1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": []
+  },
+  "hash": "0b47f34c0acb0ff6f500c882deaf5f0743df6ede78341ad81cb95e83f7db4126"
+}

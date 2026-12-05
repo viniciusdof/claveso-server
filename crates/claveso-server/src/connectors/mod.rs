@@ -13,8 +13,10 @@ use std::time::{Duration, Instant};
 
 use axum::http::StatusCode;
 use claveso_connector::{
-    AccountKind, Capability, ConfigFieldError, ConfigFieldKind, Connector, Host, HttpRequest,
-    HttpResponse, LinkedAccount, LogLevel, Manifest, Outcome, async_trait,
+    Account, AccountKind, Capability, ConfigFieldError, ConfigFieldKind, Connector, Host,
+    HttpRequest, HttpResponse, LinkedAccount, Listen, ListenReport, LogLevel,
+    Lyrics as ConnectorLyrics, LyricsCandidate as ConnectorLyricsCandidate, LyricsQuery, Manifest,
+    NowPlaying, Outcome, async_trait,
 };
 use claveso_protocol::{
     Connection, ConnectionStatus, ConnectorAccountKind, ConnectorCapability as ApiCapability,
@@ -836,6 +838,189 @@ impl ConnectorsService {
         .execute(self.0.db.pool())
         .await?;
         Ok(result.rows_affected() > 0)
+    }
+
+    /// Every compiled connector that can receive listens, enabled or not.
+    #[must_use]
+    pub fn listen_ids(&self) -> Vec<String> {
+        self.snapshot()
+            .entries()
+            .iter()
+            .filter(|entry| entry.manifest().supports(Capability::Listens))
+            .map(|entry| entry.manifest().id.clone())
+            .collect()
+    }
+
+    /// Enabled connectors that accept listens, in registration order.
+    pub fn listen_connectors(&self) -> Vec<String> {
+        self.snapshot()
+            .entries()
+            .iter()
+            .filter(|entry| entry.enabled() && entry.manifest().supports(Capability::Listens))
+            .map(|entry| entry.manifest().id.clone())
+            .collect()
+    }
+
+    /// One linked account ready to receive listens, or `None` when it cannot.
+    #[tracing::instrument(skip_all, fields(user_id, connector = connector_id), err(level = "info"))]
+    pub async fn listen_account(
+        &self,
+        user_id: i64,
+        connector_id: &str,
+    ) -> Result<Option<Account>, ConnectorsError> {
+        let row = sqlx::query!(
+            "SELECT external_name, credentials, settings, status
+             FROM connector_accounts
+             WHERE user_id = ?1 AND connector_id = ?2 AND send_listens = 1",
+            user_id,
+            connector_id,
+        )
+        .with_operation("SELECT", "connector_accounts")
+        .fetch_optional(self.0.db.pool())
+        .await?;
+        let Some(row) = row.filter(|row| row.status == "linked") else {
+            return Ok(None);
+        };
+        let Some(secrets) = self.secrets() else {
+            return Ok(None);
+        };
+        let Ok(bytes) = secrets.decrypt(&row.credentials, connector_id, Owner::User(user_id))
+        else {
+            self.mark_needs_relink(user_id, connector_id, "credentials cannot be decrypted")
+                .await?;
+            return Ok(None);
+        };
+        let Ok(credentials) = String::from_utf8(bytes) else {
+            self.mark_needs_relink(user_id, connector_id, "credentials are not text")
+                .await?;
+            return Ok(None);
+        };
+        Ok(Some(Account {
+            external_name: row.external_name,
+            credentials,
+            settings: serde_json::from_str(&row.settings)
+                .unwrap_or_else(|_| Value::Object(Map::new())),
+        }))
+    }
+
+    /// Pauses a broken account until the user links it again.
+    #[tracing::instrument(skip_all, fields(user_id, connector = connector_id))]
+    pub async fn mark_needs_relink(
+        &self,
+        user_id: i64,
+        connector_id: &str,
+        reason: &str,
+    ) -> Result<(), sqlx::Error> {
+        sqlx::query!(
+            "UPDATE connector_accounts SET status = 'needs_relink', last_error = ?3
+             WHERE user_id = ?1 AND connector_id = ?2",
+            user_id,
+            connector_id,
+            reason,
+        )
+        .with_operation("UPDATE", "connector_accounts")
+        .execute(self.0.db.pool())
+        .await?;
+        Ok(())
+    }
+
+    /// Submits one batch through the connector's [`claveso_connector::ListenSink`].
+    #[tracing::instrument(skip_all, fields(connector = connector_id, listens = listens.len()))]
+    pub async fn submit_listens(
+        &self,
+        connector_id: &str,
+        account: &Account,
+        listens: &[Listen],
+    ) -> Result<Outcome<ListenReport>, ConnectorsError> {
+        let entry = self.enabled_entry(connector_id)?;
+        let sink = entry
+            .connector
+            .listens()
+            .ok_or(ConnectorsError::Unsupported("listens"))?;
+        let cx = self.host(connector_id, "listens");
+        let span = tracing::info_span!(
+            "connector.call",
+            connector = connector_id,
+            capability = "listens"
+        );
+        Ok(sink.submit(&cx, account, listens).instrument(span).await)
+    }
+
+    /// Reports one track start through the connector's [`claveso_connector::ListenSink`], best effort.
+    #[tracing::instrument(skip_all, fields(connector = connector_id, track = now_playing.track.title))]
+    pub async fn now_playing(
+        &self,
+        connector_id: &str,
+        account: &Account,
+        now_playing: NowPlaying,
+    ) -> Result<Outcome<()>, ConnectorsError> {
+        let entry = self.enabled_entry(connector_id)?;
+        let sink = entry
+            .connector
+            .listens()
+            .ok_or(ConnectorsError::Unsupported("listens"))?;
+        let cx = self.host(connector_id, "listens");
+        let span = tracing::info_span!(
+            "connector.call",
+            connector = connector_id,
+            capability = "listens"
+        );
+        Ok(sink
+            .now_playing(&cx, account, now_playing)
+            .instrument(span)
+            .await)
+    }
+
+    /// Enabled lyrics sources, in the admin-configured order.
+    #[must_use]
+    pub fn lyrics_sources(&self) -> Vec<String> {
+        self.snapshot()
+            .sources(Capability::Lyrics)
+            .iter()
+            .map(|entry| entry.manifest().id.clone())
+            .collect()
+    }
+
+    /// Searches one source for lyrics candidates.
+    #[tracing::instrument(skip_all, fields(connector = connector_id))]
+    pub async fn search_lyrics(
+        &self,
+        connector_id: &str,
+        query: LyricsQuery,
+    ) -> Result<Outcome<Vec<ConnectorLyricsCandidate>>, ConnectorsError> {
+        let entry = self.enabled_entry(connector_id)?;
+        let source = entry
+            .connector
+            .lyrics()
+            .ok_or(ConnectorsError::Unsupported("lyrics"))?;
+        let cx = self.host(connector_id, "lyrics");
+        let span = tracing::info_span!(
+            "connector.call",
+            connector = connector_id,
+            capability = "lyrics"
+        );
+        Ok(source.search(&cx, query).instrument(span).await)
+    }
+
+    /// Fetches one lyrics candidate from a source.
+    #[tracing::instrument(skip_all, fields(connector = connector_id, remote_id))]
+    pub async fn fetch_lyrics(
+        &self,
+        connector_id: &str,
+        remote_id: &str,
+    ) -> Result<Outcome<ConnectorLyrics>, ConnectorsError> {
+        let entry = self.enabled_entry(connector_id)?;
+        let source = entry
+            .connector
+            .lyrics()
+            .ok_or(ConnectorsError::Unsupported("lyrics"))?;
+        let cx = self.host(connector_id, "lyrics");
+        let span = tracing::info_span!(
+            "connector.call",
+            connector = connector_id,
+            capability = "lyrics"
+        );
+        Ok(source.fetch(&cx, remote_id).instrument(span).await)
     }
 
     /// Builds the OAuth URL for a user.

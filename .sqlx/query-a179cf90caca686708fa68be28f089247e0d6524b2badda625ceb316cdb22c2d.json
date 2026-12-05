@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE listen_outbox SET next_attempt_at = ?2 WHERE connector_id = ?1\n               AND history_entry_id IN (SELECT value FROM json_each(?3))",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": []
+  },
+  "hash": "a179cf90caca686708fa68be28f089247e0d6524b2badda625ceb316cdb22c2d"
+}

@@ -33,6 +33,7 @@ struct ConnectorView {
     last_success: Option<String>,
     last_error: Option<String>,
     cooldown_until: Option<String>,
+    queued: i64,
     fields: Vec<ConfigFieldView>,
 }
 
@@ -71,7 +72,7 @@ const fn capability_label(capability: Capability) -> &'static str {
     }
 }
 
-fn view(
+async fn view(
     state: &AppState,
     admin: &AdminSignIn,
     saved: bool,
@@ -79,6 +80,7 @@ fn view(
 ) -> ConnectorsPage {
     let snapshot = state.connectors().snapshot();
     let now = now_ms();
+    let depths = state.listens().queue_depths().await.unwrap_or_default();
     let connectors = snapshot
         .entries()
         .iter()
@@ -113,6 +115,7 @@ fn view(
                     .cooldown_until_ms
                     .filter(|until| *until > now)
                     .map(format_utc),
+                queued: depths.get(&manifest.id).copied().unwrap_or(0),
                 fields,
             }
         })
@@ -157,7 +160,10 @@ pub(super) async fn page(
     admin: AdminSignIn,
     Query(query): Query<PageQuery>,
 ) -> Response {
-    render(StatusCode::OK, &view(&state, &admin, query.saved, None))
+    render(
+        StatusCode::OK,
+        &view(&state, &admin, query.saved, None).await,
+    )
 }
 
 #[derive(Deserialize)]
@@ -176,7 +182,7 @@ pub(super) async fn toggle(
         Ok(()) => Redirect::to("/admin/connectors").into_response(),
         Err(err) => render(
             StatusCode::UNPROCESSABLE_ENTITY,
-            &view(&state, &admin, false, Some(err.to_string())),
+            &view(&state, &admin, false, Some(err.to_string())).await,
         ),
     }
 }
@@ -195,7 +201,7 @@ pub(super) async fn save_config(
         Ok(()) => Redirect::to("/admin/connectors?saved=true").into_response(),
         Err(err) => render(
             StatusCode::UNPROCESSABLE_ENTITY,
-            &view(&state, &admin, false, Some(describe(&err))),
+            &view(&state, &admin, false, Some(describe(&err))).await,
         ),
     }
 }
@@ -237,7 +243,7 @@ pub(super) async fn move_connector(
         Ok(()) => Redirect::to("/admin/connectors").into_response(),
         Err(err) => render(
             StatusCode::UNPROCESSABLE_ENTITY,
-            &view(&state, &admin, false, Some(err.to_string())),
+            &view(&state, &admin, false, Some(err.to_string())).await,
         ),
     }
 }

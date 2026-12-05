@@ -421,7 +421,9 @@ name = "claveso-connectors"
 version = "0.1.0"
 dependencies = [
  "claveso-connector",
+ "serde",
  "serde_json",
+ "tokio",
 ]
 
 [[package]]

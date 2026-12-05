@@ -1,6 +1,6 @@
-<div id="listening" class="grid gap-px border border-line bg-line md:grid-cols-2" hx-get="/admin/now/listening" hx-trigger="every 10s" hx-swap="outerHTML">
+<div id="listening" class="border border-line" hx-get="/admin/now/listening" hx-trigger="every 10s" hx-swap="outerHTML">
   {% for session in listening %}
-  <div class="flex items-center gap-4 bg-bg p-4">
+  <div class="flex items-center gap-4 border-b border-line p-4 last:border-b-0">
     {% if let Some(album) = session.cover %}
     <img class="cover w-20 shrink-0" src="/admin/covers/{{ album }}?size=256" width="80" height="80" alt="" loading="lazy">
     {% else %}
@@ -20,6 +20,6 @@
     </div>
   </div>
   {% else %}
-  <p class="bg-bg p-4 text-soft md:col-span-2">Nobody is listening right now. Open the app and hit play.</p>
+  <p class="p-4 text-soft">Nobody is listening right now. Open the app and hit play.</p>
   {% endfor %}
 </div>

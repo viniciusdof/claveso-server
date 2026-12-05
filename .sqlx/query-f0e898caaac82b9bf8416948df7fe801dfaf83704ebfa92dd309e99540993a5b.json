@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO remote_lyrics\n               (track_id, connector_id, outcome, body, fetched_at)\n             VALUES (?1, ?2, 'not_found', NULL, ?3)\n             ON CONFLICT (track_id, connector_id) DO UPDATE SET\n               outcome = 'not_found', body = NULL, fetched_at = excluded.fetched_at",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": []
+  },
+  "hash": "f0e898caaac82b9bf8416948df7fe801dfaf83704ebfa92dd309e99540993a5b"
+}

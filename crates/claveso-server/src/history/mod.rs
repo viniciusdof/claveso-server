@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::time::Duration;
 
 use claveso_protocol::{HistoryEntry, HistoryKind, Id, Page};
@@ -7,6 +8,7 @@ use uuid::Uuid;
 
 use crate::catalog::PageRequest;
 use crate::db::{ClockMovedBack, Database, now_ms};
+use crate::listens::{ListensError, ListensService, is_listen};
 
 #[derive(Debug, Error)]
 pub enum HistoryError {
@@ -15,6 +17,9 @@ pub enum HistoryError {
 
     #[error(transparent)]
     Clock(#[from] ClockMovedBack),
+
+    #[error(transparent)]
+    Listens(#[from] ListensError),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -29,12 +34,31 @@ pub struct NewEntry {
 #[derive(Debug, Clone)]
 pub struct HistoryService {
     db: Database,
+    listens: ListensService,
 }
 
 impl HistoryService {
     #[must_use]
-    pub fn new(db: Database) -> Self {
-        Self { db }
+    pub fn new(db: Database, listens: ListensService) -> Self {
+        Self { db, listens }
+    }
+
+    async fn durations(&self, entries: &[NewEntry]) -> Result<HashMap<i64, i64>, sqlx::Error> {
+        let ids: Vec<i64> = entries.iter().map(|entry| entry.track_id).collect();
+        if ids.is_empty() {
+            return Ok(HashMap::new());
+        }
+        let ids = serde_json::Value::from(ids).to_string();
+        Ok(sqlx::query!(
+            "SELECT id, duration_ms FROM tracks WHERE id IN (SELECT value FROM json_each(?))",
+            ids,
+        )
+        .with_operation("SELECT", "tracks")
+        .fetch_all(self.db.pool())
+        .await?
+        .into_iter()
+        .map(|row| (row.id, row.duration_ms))
+        .collect())
     }
 
     /// Returns how many were new; repeats and tracks neither in `granted` nor the user's libraries are left out.
@@ -48,6 +72,9 @@ impl HistoryService {
     ) -> Result<usize, HistoryError> {
         let now = now_ms();
         let granted = serde_json::Value::from(granted.to_vec()).to_string();
+        let rule = self.listens.effective_rule(user_id).await?;
+        let listen_ids = serde_json::Value::from(self.listens.listen_ids()).to_string();
+        let durations = self.durations(entries).await?;
         let mut tx = self.db.begin_write().await?;
         let mut recorded = 0;
         for playback in entries {
@@ -80,7 +107,29 @@ impl HistoryService {
             .with_operation("INSERT", "history_entries")
             .execute(&mut tx)
             .await?;
-            recorded += usize::try_from(inserted.rows_affected()).unwrap_or(0);
+            let inserted = usize::try_from(inserted.rows_affected()).unwrap_or(0);
+            recorded += inserted;
+            if inserted == 1 && playback.kind == HistoryKind::Play {
+                let duration = durations.get(&playback.track_id).copied().unwrap_or(0);
+                if is_listen(playback.kind, playback.listened_ms, duration, &rule) {
+                    sqlx::query!(
+                        "INSERT INTO listen_outbox
+                           (history_entry_id, connector_id, user_id, next_attempt_at, created_at)
+                         SELECT ?1, a.connector_id, a.user_id, ?2, ?2
+                         FROM connector_accounts a
+                         WHERE a.user_id = ?3 AND a.send_listens = 1 AND a.status = 'linked'
+                           AND a.connector_id IN (SELECT value FROM json_each(?4))
+                         ON CONFLICT (history_entry_id, connector_id) DO NOTHING",
+                        id,
+                        now,
+                        user_id,
+                        listen_ids,
+                    )
+                    .with_operation("INSERT", "listen_outbox")
+                    .execute(&mut tx)
+                    .await?;
+                }
+            }
         }
         tx.commit().await?;
         Ok(recorded)
@@ -178,6 +227,24 @@ impl HistoryService {
 mod tests {
     use super::*;
 
+    fn service(db: &Database) -> HistoryService {
+        let metrics = crate::metrics::Metrics::new();
+        let settings = crate::settings::SettingsService::new(
+            db.clone(),
+            metrics.clone(),
+            crate::settings::Settings::default(),
+        );
+        let connectors = crate::connectors::ConnectorsService::new(
+            &crate::config::Config::default(),
+            db.clone(),
+            metrics.clone(),
+        );
+        HistoryService::new(
+            db.clone(),
+            ListensService::new(db.clone(), connectors, settings, metrics),
+        )
+    }
+
     #[tokio::test]
     async fn retention_deletes_only_older_entries() {
         let db = Database::open_in_memory().await.unwrap();
@@ -201,7 +268,7 @@ mod tests {
             .await
             .unwrap();
         }
-        let history = HistoryService::new(db);
+        let history = service(&db);
 
         let thirty_days = Duration::from_hours(30 * 24);
         assert_eq!(history.delete_older_than(thirty_days).await.unwrap(), 1);
@@ -236,7 +303,7 @@ mod tests {
             .await
             .unwrap();
         }
-        let history = HistoryService::new(db);
+        let history = service(&db);
         let page = PageRequest {
             offset: 0,
             limit: 10,

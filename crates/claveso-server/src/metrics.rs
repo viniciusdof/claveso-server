@@ -61,6 +61,7 @@ pub struct Metrics {
     analysis_duration: opentelemetry::metrics::Histogram<f64>,
     artwork: opentelemetry::metrics::Counter<u64>,
     lyrics: opentelemetry::metrics::Counter<u64>,
+    lyrics_remote: opentelemetry::metrics::Counter<u64>,
     streams: opentelemetry::metrics::Counter<u64>,
     transcodes: opentelemetry::metrics::Counter<u64>,
     connect_sockets: opentelemetry::metrics::UpDownCounter<i64>,
@@ -72,6 +73,9 @@ pub struct Metrics {
     settings_updates: opentelemetry::metrics::Counter<u64>,
     connector_requests: opentelemetry::metrics::Counter<u64>,
     connector_duration: opentelemetry::metrics::Histogram<f64>,
+    listens_submitted: opentelemetry::metrics::Counter<u64>,
+    listens_dropped: opentelemetry::metrics::Counter<u64>,
+    listens_queued: opentelemetry::metrics::Gauge<u64>,
     maintenance: opentelemetry::metrics::Counter<u64>,
     artwork_cache: opentelemetry::metrics::Gauge<u64>,
 }
@@ -90,6 +94,10 @@ impl Default for Metrics {
 
 impl Metrics {
     #[must_use]
+    #[allow(
+        clippy::too_many_lines,
+        reason = "one constructor registers every instrument"
+    )]
     pub fn new() -> Self {
         let meter = opentelemetry::global::meter("claveso-server");
         Self {
@@ -128,6 +136,10 @@ impl Metrics {
             lyrics: meter
                 .u64_counter("claveso.lyrics.requests")
                 .with_description("Lyrics requests, by source and kind of lyrics found")
+                .build(),
+            lyrics_remote: meter
+                .u64_counter("claveso.lyrics.remote.lookups")
+                .with_description("Remote lyrics lookups, by connector and outcome")
                 .build(),
             streams: meter
                 .u64_counter("claveso.streaming.requests")
@@ -178,6 +190,18 @@ impl Metrics {
                 .with_boundaries(vec![
                     0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0, 10.0, 15.0,
                 ])
+                .build(),
+            listens_submitted: meter
+                .u64_counter("claveso.listens.submitted")
+                .with_description("Listen outbox batches submitted, by connector and outcome")
+                .build(),
+            listens_dropped: meter
+                .u64_counter("claveso.listens.dropped")
+                .with_description("Queued listens dropped, by connector and reason")
+                .build(),
+            listens_queued: meter
+                .u64_gauge("claveso.listens.queued")
+                .with_description("Listens waiting in the outbox, by connector")
                 .build(),
             maintenance: meter
                 .u64_counter("claveso.maintenance.runs")
@@ -277,8 +301,18 @@ impl Metrics {
         self.lyrics.add(
             1,
             &[
-                KeyValue::new("claveso.lyrics.source", source),
+                KeyValue::new("claveso.lyrics.source", source.to_owned()),
                 KeyValue::new("claveso.lyrics.kind", kind),
+            ],
+        );
+    }
+
+    pub fn lyrics_remote(&self, connector: &str, outcome: &'static str) {
+        self.lyrics_remote.add(
+            1,
+            &[
+                opentelemetry::KeyValue::new("claveso.connector.id", connector.to_owned()),
+                opentelemetry::KeyValue::new("claveso.lyrics.outcome", outcome),
             ],
         );
     }
@@ -382,6 +416,36 @@ impl Metrics {
 
     pub fn artwork_cache_size(&self, bytes: u64) {
         self.artwork_cache.record(bytes, &[]);
+    }
+
+    pub fn listen_submitted(&self, connector: &str, outcome: &'static str, rows: u64) {
+        self.listens_submitted.add(
+            rows,
+            &[
+                opentelemetry::KeyValue::new("claveso.connector.id", connector.to_owned()),
+                opentelemetry::KeyValue::new("claveso.listens.outcome", outcome),
+            ],
+        );
+    }
+
+    pub fn listen_dropped(&self, connector: &str, reason: &'static str, rows: u64) {
+        self.listens_dropped.add(
+            rows,
+            &[
+                opentelemetry::KeyValue::new("claveso.connector.id", connector.to_owned()),
+                opentelemetry::KeyValue::new("claveso.listens.reason", reason),
+            ],
+        );
+    }
+
+    pub fn listen_queued(&self, connector: &str, rows: u64) {
+        self.listens_queued.record(
+            rows,
+            &[opentelemetry::KeyValue::new(
+                "claveso.connector.id",
+                connector.to_owned(),
+            )],
+        );
     }
 
     pub fn maintenance(&self, step: &'static str, outcome: &'static str) {

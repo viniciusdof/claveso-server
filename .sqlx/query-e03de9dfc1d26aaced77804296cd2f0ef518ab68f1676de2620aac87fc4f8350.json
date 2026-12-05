@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO listen_outbox\n                           (history_entry_id, connector_id, user_id, next_attempt_at, created_at)\n                         SELECT ?1, a.connector_id, a.user_id, ?2, ?2\n                         FROM connector_accounts a\n                         WHERE a.user_id = ?3 AND a.send_listens = 1 AND a.status = 'linked'\n                           AND a.connector_id IN (SELECT value FROM json_each(?4))\n                         ON CONFLICT (history_entry_id, connector_id) DO NOTHING",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 4
+    },
+    "nullable": []
+  },
+  "hash": "e03de9dfc1d26aaced77804296cd2f0ef518ab68f1676de2620aac87fc4f8350"
+}

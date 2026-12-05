@@ -1,0 +1,33 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT connector_id, COUNT(*) AS \"count!: i64\"\n               FROM listen_outbox GROUP BY connector_id",
+  "describe": {
+    "columns": [
+      {
+        "name": "connector_id",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "listen_outbox",
+            "name": "connector_id"
+          }
+        }
+      },
+      {
+        "name": "count!: i64",
+        "ordinal": 1,
+        "type_info": "Integer",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Right": 0
+    },
+    "nullable": [
+      false,
+      false
+    ]
+  },
+  "hash": "4e3dc591b39e715d18c37a780cf0ff4582b1eeb0ef2b49b6bebce5d8084a3519"
+}

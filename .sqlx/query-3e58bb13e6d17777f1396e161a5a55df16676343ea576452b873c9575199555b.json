@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE listen_outbox SET attempts = ?3, next_attempt_at = ?4, last_error = ?5\n                 WHERE connector_id = ?1 AND history_entry_id = ?2",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 5
+    },
+    "nullable": []
+  },
+  "hash": "3e58bb13e6d17777f1396e161a5a55df16676343ea576452b873c9575199555b"
+}

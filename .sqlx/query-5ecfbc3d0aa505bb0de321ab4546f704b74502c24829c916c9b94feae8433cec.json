@@ -1,0 +1,158 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT o.history_entry_id AS \"history_entry_id!\", o.user_id AS \"user_id!\",\n                      o.attempts AS \"attempts!\", h.started_at AS \"started_at!\",\n                      h.listened_ms AS \"listened_ms!\", t.title AS \"title?\",\n                      t.duration_ms AS \"duration_ms?\", t.isrc AS \"isrc?\",\n                      t.musicbrainz_recording_id AS \"musicbrainz_recording_id?\",\n                      t.track_number AS \"track_number?\", al.title AS \"album?\",\n                      (SELECT ar.name FROM track_artists ta\n                         JOIN artists ar ON ar.id = ta.artist_id\n                        WHERE ta.track_id = t.id AND ta.role = 'artist'\n                        ORDER BY ta.position LIMIT 1) AS \"artist?\"\n               FROM listen_outbox o\n               JOIN history_entries h ON h.id = o.history_entry_id\n               JOIN connector_accounts a\n                 ON a.user_id = o.user_id AND a.connector_id = o.connector_id\n               LEFT JOIN tracks t ON t.id = h.track_id\n               LEFT JOIN albums al ON al.id = t.album_id\n              WHERE o.connector_id = ?1 AND o.next_attempt_at <= ?2\n                AND a.status = 'linked' AND a.send_listens = 1\n              ORDER BY o.next_attempt_at, o.history_entry_id\n              LIMIT ?3",
+  "describe": {
+    "columns": [
+      {
+        "name": "history_entry_id!",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "listen_outbox",
+            "name": "history_entry_id"
+          }
+        }
+      },
+      {
+        "name": "user_id!",
+        "ordinal": 1,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "listen_outbox",
+            "name": "user_id"
+          }
+        }
+      },
+      {
+        "name": "attempts!",
+        "ordinal": 2,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "listen_outbox",
+            "name": "attempts"
+          }
+        }
+      },
+      {
+        "name": "started_at!",
+        "ordinal": 3,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "history_entries",
+            "name": "started_at"
+          }
+        }
+      },
+      {
+        "name": "listened_ms!",
+        "ordinal": 4,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "history_entries",
+            "name": "listened_ms"
+          }
+        }
+      },
+      {
+        "name": "title?",
+        "ordinal": 5,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "tracks",
+            "name": "title"
+          }
+        }
+      },
+      {
+        "name": "duration_ms?",
+        "ordinal": 6,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "tracks",
+            "name": "duration_ms"
+          }
+        }
+      },
+      {
+        "name": "isrc?",
+        "ordinal": 7,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "tracks",
+            "name": "isrc"
+          }
+        }
+      },
+      {
+        "name": "musicbrainz_recording_id?",
+        "ordinal": 8,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "tracks",
+            "name": "musicbrainz_recording_id"
+          }
+        }
+      },
+      {
+        "name": "track_number?",
+        "ordinal": 9,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "tracks",
+            "name": "track_number"
+          }
+        }
+      },
+      {
+        "name": "album?",
+        "ordinal": 10,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "albums",
+            "name": "title"
+          }
+        }
+      },
+      {
+        "name": "artist?",
+        "ordinal": 11,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "artists",
+            "name": "name"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": [
+      null,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      true,
+      true,
+      true,
+      false,
+      false
+    ]
+  },
+  "hash": "5ecfbc3d0aa505bb0de321ab4546f704b74502c24829c916c9b94feae8433cec"
+}

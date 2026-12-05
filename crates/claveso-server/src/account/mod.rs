@@ -8,6 +8,7 @@ use axum::{Form, Router};
 use serde::Deserialize;
 
 mod connections;
+mod listening;
 
 use crate::auth::{AuthError, Keep};
 use crate::http::error::HttpError;
@@ -33,6 +34,10 @@ pub fn router(state: AppState) -> Router {
             get(preferences_page).post(preferences_submit),
         )
         .route("/account/history", get(history_page).post(delete_history))
+        .route(
+            "/account/listening",
+            get(listening::page).post(listening::save),
+        )
         .route("/account/connections", get(connections::page))
         .route(
             "/account/connections/{id}/link",
@@ -505,6 +510,7 @@ mod tests {
             "/account/sessions",
             "/account/preferences",
             "/account/history",
+            "/account/listening",
             "/account/password",
         ] {
             let (status, _, html) = send(&app, get_with(page, me)).await;
@@ -660,6 +666,33 @@ mod tests {
         .await;
         assert_eq!(status, StatusCode::SEE_OTHER);
         assert_eq!(state.auth().devices(root).await.unwrap().len(), 0);
+    }
+
+    #[tokio::test]
+    async fn the_listen_rule_form_overrides_and_inherits() {
+        let (app, state, cookie) = signed_in(Config::default()).await;
+        let me = Some(cookie.as_str());
+        let body = "min_track_ms=0&percent=1&max_ms=0";
+        let (status, headers, _) = send(&app, post_form("/account/listening", body, me)).await;
+        assert_eq!(status, StatusCode::SEE_OTHER);
+        assert_eq!(location(&headers), "/account/listening?saved=true");
+
+        let user = state.auth().list_users().await.unwrap()[0].id;
+        let found = state.listens().rule(user).await.unwrap();
+        assert!(found.custom);
+        assert_eq!(found.rule.percent, 1);
+
+        let (status, _, _) = send(
+            &app,
+            post_form(
+                "/account/listening",
+                "inherit=true&min_track_ms=&percent=&max_ms=",
+                me,
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::SEE_OTHER);
+        assert!(!state.listens().rule(user).await.unwrap().custom);
     }
 
     #[tokio::test]

@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "DELETE FROM listen_outbox WHERE connector_id = ?1\n               AND history_entry_id IN (SELECT value FROM json_each(?2))",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": []
+  },
+  "hash": "d3037e9696ffc3182d883056c580a75c629a96260b365455a1e9850c21292074"
+}

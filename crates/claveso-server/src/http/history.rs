@@ -82,6 +82,9 @@ pub async fn record(
         .await?;
     let skipped = entries.len() - recorded;
     state.metrics().history(recorded as u64, skipped as u64);
+    if recorded > 0 {
+        state.listens().wake();
+    }
     Ok(Json(ApiResponse::new(HistoryReceipt {
         recorded: u32::try_from(recorded).unwrap_or(u32::MAX),
         skipped: u32::try_from(skipped).unwrap_or(u32::MAX),

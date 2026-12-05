@@ -76,6 +76,34 @@ impl FakeConnector {
                             Some(serde_json::json!("a")),
                         ),
                         field("endpoint", "Endpoint", ConfigFieldKind::Url, None),
+                        field(
+                            "listen_outcome",
+                            "Listen outcome",
+                            ConfigFieldKind::Select {
+                                options: vec![
+                                    option("accepted", "Accepted"),
+                                    option("retry", "Retry later"),
+                                    option("unauthorized", "Unauthorized"),
+                                    option("failed", "Failed"),
+                                    option("not_found", "Not found"),
+                                ],
+                            },
+                            Some(serde_json::json!("accepted")),
+                        ),
+                        field(
+                            "lyrics",
+                            "Lyrics",
+                            ConfigFieldKind::Select {
+                                options: vec![
+                                    option("not_found", "Not found"),
+                                    option("found", "Found"),
+                                    option("low_score", "Low score"),
+                                    option("retry", "Retry later"),
+                                    option("failed", "Failed"),
+                                ],
+                            },
+                            Some(serde_json::json!("not_found")),
+                        ),
                     ],
                 },
                 user_config: ConfigSchema {
@@ -110,6 +138,13 @@ fn field(
     }
 }
 
+fn option(value: &str, label: &str) -> ConfigOption {
+    ConfigOption {
+        value: value.to_owned(),
+        label: label.to_owned(),
+    }
+}
+
 impl Connector for FakeConnector {
     fn manifest(&self) -> &Manifest {
         &self.manifest
@@ -141,25 +176,63 @@ impl ListenSink for FakeConnector {
 
     async fn submit(
         &self,
-        _cx: &dyn Host,
+        cx: &dyn Host,
         _account: &Account,
         listens: &[Listen],
     ) -> Outcome<ListenReport> {
-        Outcome::Found(ListenReport {
-            accepted: listens.len(),
-            rejected: 0,
-        })
+        match cx.server_config()["listen_outcome"].as_str() {
+            Some("retry") => Outcome::RetryLater { after_secs: 30 },
+            Some("unauthorized") => Outcome::Unauthorized,
+            Some("failed") => Outcome::Failed {
+                reason: "scripted failure".to_owned(),
+            },
+            Some("not_found") => Outcome::NotFound,
+            _ => Outcome::Found(ListenReport {
+                accepted: listens.len(),
+                rejected: 0,
+            }),
+        }
     }
 }
 
 #[async_trait]
 impl LyricsSource for FakeConnector {
-    async fn search(&self, _cx: &dyn Host, _query: LyricsQuery) -> Outcome<Vec<LyricsCandidate>> {
-        Outcome::NotFound
+    async fn search(&self, cx: &dyn Host, query: LyricsQuery) -> Outcome<Vec<LyricsCandidate>> {
+        match cx.server_config()["lyrics"].as_str() {
+            Some("retry") => Outcome::RetryLater { after_secs: 30 },
+            Some("failed") => Outcome::Failed {
+                reason: "scripted failure".to_owned(),
+            },
+            Some("found") => Outcome::Found(vec![LyricsCandidate {
+                remote_id: "fake-1".to_owned(),
+                title: query.title,
+                artist: query.artist,
+                synced: true,
+                score: 100,
+            }]),
+            Some("low_score") => Outcome::Found(vec![LyricsCandidate {
+                remote_id: "fake-low".to_owned(),
+                title: query.title,
+                artist: query.artist,
+                synced: true,
+                score: 10,
+            }]),
+            _ => Outcome::NotFound,
+        }
     }
 
-    async fn fetch(&self, _cx: &dyn Host, _remote_id: &str) -> Outcome<Lyrics> {
-        Outcome::NotFound
+    async fn fetch(&self, cx: &dyn Host, _remote_id: &str) -> Outcome<Lyrics> {
+        match cx.server_config()["lyrics"].as_str() {
+            Some("retry") => Outcome::RetryLater { after_secs: 30 },
+            Some("failed") => Outcome::Failed {
+                reason: "scripted failure".to_owned(),
+            },
+            Some("found") => Outcome::Found(Lyrics {
+                body: "[00:01.00]Fake line\n[00:04.00]Second line\n".to_owned(),
+                synced: true,
+            }),
+            _ => Outcome::NotFound,
+        }
     }
 }
 

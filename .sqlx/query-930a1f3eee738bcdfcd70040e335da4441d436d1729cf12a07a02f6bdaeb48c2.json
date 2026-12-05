@@ -1,0 +1,50 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT listen_min_track_ms, listen_percent, listen_max_ms\n             FROM users WHERE id = ?1",
+  "describe": {
+    "columns": [
+      {
+        "name": "listen_min_track_ms",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "users",
+            "name": "listen_min_track_ms"
+          }
+        }
+      },
+      {
+        "name": "listen_percent",
+        "ordinal": 1,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "users",
+            "name": "listen_percent"
+          }
+        }
+      },
+      {
+        "name": "listen_max_ms",
+        "ordinal": 2,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "users",
+            "name": "listen_max_ms"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      true,
+      true,
+      true
+    ]
+  },
+  "hash": "930a1f3eee738bcdfcd70040e335da4441d436d1729cf12a07a02f6bdaeb48c2"
+}

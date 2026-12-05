@@ -171,7 +171,18 @@ mod tests {
 
         let artwork =
             ArtworkService::new(db.clone(), PathBuf::from("/nonexistent"), Metrics::new());
-        let history = HistoryService::new(db.clone());
+        let connectors = crate::connectors::ConnectorsService::new(
+            &crate::config::Config::default(),
+            db.clone(),
+            Metrics::new(),
+        );
+        let listens = crate::listens::ListensService::new(
+            db.clone(),
+            connectors,
+            settings_service.clone(),
+            Metrics::new(),
+        );
+        let history = HistoryService::new(db.clone(), listens);
         let streaming = StreamingService::new(
             db.clone(),
             &crate::config::StreamingConfig::default(),

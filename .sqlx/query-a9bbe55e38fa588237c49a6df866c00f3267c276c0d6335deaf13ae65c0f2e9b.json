@@ -1,0 +1,38 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT connector_id, body FROM remote_lyrics\n               WHERE track_id = ?1 AND outcome = 'found' AND body IS NOT NULL\n               ORDER BY fetched_at DESC LIMIT 1",
+  "describe": {
+    "columns": [
+      {
+        "name": "connector_id",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "remote_lyrics",
+            "name": "connector_id"
+          }
+        }
+      },
+      {
+        "name": "body",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "remote_lyrics",
+            "name": "body"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false,
+      true
+    ]
+  },
+  "hash": "a9bbe55e38fa588237c49a6df866c00f3267c276c0d6335deaf13ae65c0f2e9b"
+}

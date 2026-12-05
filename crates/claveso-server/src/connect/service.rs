@@ -6,7 +6,7 @@ use std::time::Duration;
 use axum::extract::ws::Utf8Bytes;
 use claveso_protocol::limits::MAX_QUEUE_LEN;
 use claveso_protocol::{
-    ConnectDevice, DeviceStatus, Id, Invitation, Invitations, MemberRole, ServerMessage,
+    ConnectDevice, DeviceStatus, Id, Invitation, Invitations, MemberRole, Playback, ServerMessage,
     SessionCommand, SessionMember, SessionState,
 };
 use tokio::sync::{broadcast, watch};
@@ -23,6 +23,7 @@ use crate::metrics::Metrics;
 use crate::settings::SettingsService;
 
 const UPDATE_BUFFER: usize = 64;
+const STARTED_BUFFER: usize = 64;
 /// A socket stuck sending to a frozen client must not hold up shutdown.
 const SHUTDOWN_WAIT: Duration = Duration::from_secs(3);
 pub const INVITATION_TTL: Duration = Duration::from_mins(15);
@@ -36,6 +37,7 @@ struct Inner {
     catalog: CatalogService,
     metrics: Metrics,
     settings: SettingsService,
+    started: broadcast::Sender<StartedTrack>,
     cancel: CancellationToken,
     tasks: TaskTracker,
 }
@@ -101,6 +103,15 @@ pub struct Listening {
     pub playback: claveso_protocol::Playback,
 }
 
+/// A track started playing, for best-effort now-playing reporting.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StartedTrack {
+    /// Everyone listening in the session.
+    pub user_ids: Vec<i64>,
+    pub track_id: i64,
+    pub started_at_ms: i64,
+}
+
 /// Whose listening a device's playback is, and which tracks it may use through its session.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Access {
@@ -138,9 +149,16 @@ impl ConnectService {
             catalog,
             metrics,
             settings,
+            started: broadcast::channel(STARTED_BUFFER).0,
             cancel: CancellationToken::new(),
             tasks: TaskTracker::new(),
         }))
+    }
+
+    /// Tracks that start playing, for the listens worker; best effort.
+    #[must_use]
+    pub fn subscribe_started(&self) -> broadcast::Receiver<StartedTrack> {
+        self.0.started.subscribe()
     }
 
     #[must_use]
@@ -286,6 +304,7 @@ impl ConnectService {
                 claimed,
                 released,
                 changed,
+                ..
             }) => {
                 if *claimed {
                     self.0.metrics.connect_shared("claimed");
@@ -299,6 +318,11 @@ impl ConnectService {
         };
         tracing::Span::current().record("result", outcome);
         self.0.metrics.connect_command(name, outcome);
+        if let Ok(applied) = &result
+            && let Some(started) = &applied.started
+        {
+            let _ = self.0.started.send(started.clone());
+        }
         frame(&match result {
             Ok(_) => ServerMessage::Accepted { id, seq },
             Err(err) => ServerMessage::Rejected {
@@ -454,6 +478,7 @@ struct Applied {
     changed: bool,
     claimed: bool,
     released: bool,
+    started: Option<StartedTrack>,
 }
 
 impl World {
@@ -604,6 +629,10 @@ impl World {
         }
     }
 
+    #[allow(
+        clippy::too_many_lines,
+        reason = "one command path: authorize, apply, update the session, release the device"
+    )]
     fn command(
         &mut self,
         user_id: Id,
@@ -654,6 +683,12 @@ impl World {
             seed,
         };
         let previous = session.state.active_device;
+        let previous_track = session
+            .state
+            .playback
+            .index()
+            .and_then(|index| session.state.queue.get(index))
+            .map(|id| id.get());
         let (state, changes) = match machine::apply(&session.state, command, expected_seq, ctx) {
             Ok(applied) => applied,
             Err(err) => return (Err(err), session.state.seq),
@@ -666,6 +701,29 @@ impl World {
                 changes,
             });
         }
+        let started = if applied {
+            match session.state.playback {
+                Playback::Playing { index, .. } => session
+                    .state
+                    .queue
+                    .get(index)
+                    .map(|id| id.get())
+                    .filter(|track| Some(*track) != previous_track)
+                    .map(|track| StartedTrack {
+                        user_ids: session
+                            .state
+                            .members
+                            .iter()
+                            .map(|member| member.user_id.get())
+                            .collect(),
+                        track_id: track,
+                        started_at_ms: now,
+                    }),
+                _ => None,
+            }
+        } else {
+            None
+        };
         let seq = session.state.seq;
         let active = session.state.active_device;
         let released = match previous {
@@ -682,6 +740,7 @@ impl World {
                 changed: applied,
                 claimed,
                 released,
+                started,
             }),
             seq,
         )
@@ -1264,5 +1323,34 @@ mod tests {
         world.expire(Id::from(10), epoch, 1);
         assert!(world.devices.is_empty() && world.standby.is_empty());
         assert!(!world.sessions.contains_key(&standby));
+    }
+
+    #[test]
+    fn a_started_track_is_reported_once_per_change() {
+        let mut world = World::default();
+        let alice = user(1, "alice");
+        let device = Id::from(10);
+        let _home = world.join(self::device(&alice, 10, false), 0);
+        let claim = SessionCommand::TransferTo { device_id: device };
+        world
+            .command(alice.user_id, device, claim, None, 0, 7)
+            .0
+            .unwrap();
+        let play = SessionCommand::PlayQueue {
+            tracks: vec![Id::from(100), Id::from(101)],
+            start_index: 0,
+        };
+        let (applied, _) = world.command(alice.user_id, device, play, None, 1, 7);
+        let started = applied.unwrap().started.unwrap();
+        assert_eq!(started.track_id, 100);
+        assert_eq!(started.user_ids, [alice.user_id.get()]);
+
+        let (applied, _) = world.command(alice.user_id, device, SessionCommand::Pause, None, 2, 7);
+        assert!(applied.unwrap().started.is_none(), "pausing starts nothing");
+
+        let seq = world.seq_of(device);
+        let skip = SessionCommand::SkipTo { index: 1 };
+        let (applied, _) = world.command(alice.user_id, device, skip, Some(seq), 3, 7);
+        assert_eq!(applied.unwrap().started.unwrap().track_id, 101);
     }
 }

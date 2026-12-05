@@ -11,6 +11,7 @@ pub mod id;
 pub mod info;
 pub mod library;
 pub mod limits;
+pub mod listen;
 pub mod playlist;
 
 use serde::{Deserialize, Serialize};
@@ -21,8 +22,8 @@ pub use auth::{
 };
 pub use catalog::{
     Album, AlbumDetail, AlbumRef, Artist, ArtistDetail, ArtistListQuery, ArtistRef, CoverQuery,
-    Credit, ListQuery, Lyrics, LyricsSource, LyricsText, Page, PageQuery, ReplayGain, Role,
-    SearchQuery, SearchResults, SyncedLine, Track, Waveform,
+    Credit, ListQuery, Lyrics, LyricsCandidate, LyricsText, Page, PageQuery, ReplayGain, Role,
+    SaveRemoteLyrics, SearchQuery, SearchResults, SyncedLine, Track, Waveform,
 };
 pub use connect::{
     ClientMessage, ConnectDevice, DeviceStatus, Invitation, Invitations, InviteRequest, MemberRole,
@@ -42,6 +43,7 @@ pub use history::{
 pub use id::Id;
 pub use info::{HealthResponse, HealthStatus, ServerFeatures, ServerInfo, TranscodeProfile};
 pub use library::{Library, ScanReport, ScanStatus};
+pub use listen::{ListenRule, SetListenRule, UserListenRule};
 pub use playlist::{
     Condition, CreatePlaylistRequest, DateMatch, IdMatch, NumberMatch, Playlist, PlaylistDetail,
     PlaylistEntry, Rule, SmartLimit, SmartRules, SortBy, SortKey, TextMatch, TextOp,

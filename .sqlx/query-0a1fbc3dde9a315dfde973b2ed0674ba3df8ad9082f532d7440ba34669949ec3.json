@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE connector_accounts SET status = 'needs_relink', last_error = ?3\n             WHERE user_id = ?1 AND connector_id = ?2",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": []
+  },
+  "hash": "0a1fbc3dde9a315dfde973b2ed0674ba3df8ad9082f532d7440ba34669949ec3"
+}

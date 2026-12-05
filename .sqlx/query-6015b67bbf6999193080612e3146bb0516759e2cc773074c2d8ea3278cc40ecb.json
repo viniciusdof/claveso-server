@@ -1,0 +1,50 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT t.lyrics_path, t.relative_path, l.root_path\n               FROM tracks t\n               JOIN libraries l ON l.id = t.library_id\n               WHERE t.id = ?1 AND t.missing_at IS NULL\n                 AND (?2 IS NULL OR EXISTS (SELECT 1 FROM library_permissions p\n                                            WHERE p.library_id = t.library_id AND p.user_id = ?2))",
+  "describe": {
+    "columns": [
+      {
+        "name": "lyrics_path",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "tracks",
+            "name": "lyrics_path"
+          }
+        }
+      },
+      {
+        "name": "relative_path",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "tracks",
+            "name": "relative_path"
+          }
+        }
+      },
+      {
+        "name": "root_path",
+        "ordinal": 2,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "libraries",
+            "name": "root_path"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": [
+      true,
+      false,
+      false
+    ]
+  },
+  "hash": "6015b67bbf6999193080612e3146bb0516759e2cc773074c2d8ea3278cc40ecb"
+}

@@ -16,6 +16,7 @@ pub mod error;
 pub mod history;
 pub mod http;
 pub mod library;
+pub mod listens;
 pub mod lyrics;
 pub mod maintenance;
 pub mod metrics;
@@ -58,6 +59,8 @@ pub async fn run(config: Config, otel_export: bool) -> Result<(), ServerError> {
     if let Err(err) = state.connectors().reload().await {
         tracing::error!(error = %err, "cannot load connector state");
     }
+    state.listens().start(state.connect().subscribe_started());
+    state.lyrics().start();
     if state.streaming().available().await {
         state.analysis().start(state.scanner().finished());
     } else {
@@ -78,6 +81,8 @@ pub async fn run(config: Config, otel_export: bool) -> Result<(), ServerError> {
     state.connect().shutdown().await;
     state.scanner().shutdown().await;
     state.maintenance().shutdown().await;
+    state.listens().shutdown().await;
+    state.lyrics().shutdown().await;
     db.close().await;
     result?;
 

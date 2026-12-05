@@ -15,6 +15,7 @@ use crate::db::Database;
 use crate::history::HistoryService;
 use crate::http::auth::AuthLimiters;
 use crate::library::LibraryService;
+use crate::listens::ListensService;
 use crate::lyrics::LyricsService;
 use crate::maintenance::Maintenance;
 use crate::metrics::Metrics;
@@ -35,6 +36,7 @@ pub struct AppState {
     lyrics: LyricsService,
     connect: ConnectService,
     connectors: ConnectorsService,
+    listens: ListensService,
     history: HistoryService,
     playlists: PlaylistService,
     scanner: Scanner,
@@ -56,7 +58,20 @@ impl AppState {
         let settings = SettingsService::new(db.clone(), metrics.clone(), settings);
         let catalog = CatalogService::new(db.clone());
         let auth = AuthService::new(db.clone(), settings.clone());
-        let history = HistoryService::new(db.clone());
+        let connectors = ConnectorsService::new(&config, db.clone(), metrics.clone());
+        let listens = ListensService::new(
+            db.clone(),
+            connectors.clone(),
+            settings.clone(),
+            metrics.clone(),
+        );
+        let history = HistoryService::new(db.clone(), listens.clone());
+        let lyrics = LyricsService::new(
+            db.clone(),
+            connectors.clone(),
+            settings.clone(),
+            metrics.clone(),
+        );
         let artwork = ArtworkService::new(db.clone(), config.storage.covers_dir(), metrics.clone());
         let streaming = StreamingService::new(
             db.clone(),
@@ -85,7 +100,8 @@ impl AppState {
                 metrics.clone(),
                 settings.clone(),
             ),
-            connectors: ConnectorsService::new(&config, db.clone(), metrics.clone()),
+            connectors,
+            listens,
             maintenance: Maintenance::new(
                 auth.clone(),
                 artwork.clone(),
@@ -95,7 +111,7 @@ impl AppState {
                 metrics.clone(),
             ),
             playlists: PlaylistService::new(db.clone(), catalog.clone()),
-            lyrics: LyricsService::new(db.clone(), metrics.clone()),
+            lyrics,
             catalog,
             auth,
             artwork,
@@ -193,6 +209,11 @@ impl AppState {
     #[must_use]
     pub fn history(&self) -> &HistoryService {
         &self.history
+    }
+
+    #[must_use]
+    pub fn listens(&self) -> &ListensService {
+        &self.listens
     }
 
     #[must_use]

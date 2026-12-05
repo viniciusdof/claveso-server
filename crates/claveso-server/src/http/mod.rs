@@ -8,6 +8,7 @@ pub mod health;
 pub mod history;
 pub mod info;
 pub mod libraries;
+pub mod listens;
 pub mod observe;
 pub mod playlists;
 pub mod session;
@@ -65,6 +66,7 @@ impl Modify for SecurityAddon {
         (name = "streaming", description = "Audio delivery"),
         (name = "connect", description = "Real-time playback sessions, shared devices and Jams"),
         (name = "history", description = "Listening history"),
+        (name = "listening", description = "When a play counts as a listen"),
         (name = "playlists", description = "The user's playlists"),
         (name = "connectors", description = "External services linked to the user's account")
     )
@@ -107,6 +109,8 @@ pub fn build_router(state: AppState) -> Result<Router, ServerError> {
         .routes(routes!(catalog::get_track))
         .routes(routes!(catalog::get_track_waveform))
         .routes(routes!(catalog::get_track_lyrics))
+        .routes(routes!(catalog::get_track_lyrics_search))
+        .routes(routes!(catalog::save_track_lyrics))
         .routes(routes!(streaming::stream_track))
         .routes(routes!(connect::connect))
         .routes(routes!(session::invite, session::invitations))
@@ -117,6 +121,7 @@ pub fn build_router(state: AppState) -> Result<Router, ServerError> {
         .routes(routes!(session::end))
         .routes(routes!(session::leave))
         .routes(routes!(history::record, history::list, history::delete))
+        .routes(routes!(listens::get_rule, listens::set_rule))
         .routes(routes!(catalog::search))
         .routes(routes!(playlists::list, playlists::create))
         .routes(routes!(playlists::get, playlists::patch, playlists::delete))
