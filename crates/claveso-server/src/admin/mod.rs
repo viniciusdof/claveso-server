@@ -1,3 +1,4 @@
+mod connectors;
 mod libraries;
 pub(crate) mod now;
 mod server;
@@ -72,6 +73,13 @@ pub fn router(state: AppState) -> Router {
             "/admin/settings/{section}",
             get(settings::page).post(settings::save),
         )
+        .route("/admin/connectors", get(connectors::page))
+        .route("/admin/connectors/{id}/toggle", post(connectors::toggle))
+        .route(
+            "/admin/connectors/{id}/config",
+            post(connectors::save_config),
+        )
+        .route("/admin/connectors/order", post(connectors::move_connector))
         .layer(from_fn(web::require_admin))
         .layer(from_fn(web::require_sign_in))
         .layer(from_fn_with_state(state.clone(), web::load_sign_in))

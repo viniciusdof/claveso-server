@@ -7,6 +7,8 @@ use axum::routing::{get, post};
 use axum::{Form, Router};
 use serde::Deserialize;
 
+mod connections;
+
 use crate::auth::{AuthError, Keep};
 use crate::http::error::HttpError;
 use crate::state::AppState;
@@ -31,6 +33,31 @@ pub fn router(state: AppState) -> Router {
             get(preferences_page).post(preferences_submit),
         )
         .route("/account/history", get(history_page).post(delete_history))
+        .route("/account/connections", get(connections::page))
+        .route(
+            "/account/connections/{id}/link",
+            post(connections::link_token),
+        )
+        .route(
+            "/account/connections/{id}/settings",
+            post(connections::save_settings),
+        )
+        .route(
+            "/account/connections/{id}/listens",
+            post(connections::set_listens),
+        )
+        .route(
+            "/account/connections/{id}/unlink",
+            post(connections::unlink),
+        )
+        .route(
+            "/account/connections/{id}/authorize",
+            post(connections::authorize),
+        )
+        .route(
+            "/account/connections/{id}/callback",
+            get(connections::callback),
+        )
         .layer(from_fn(web::require_sign_in))
         .layer(from_fn_with_state(state.clone(), web::load_sign_in))
         .layer(from_fn_with_state(state.clone(), web::reject_cross_site))

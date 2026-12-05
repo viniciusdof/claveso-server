@@ -10,6 +10,7 @@ use crate::auth::AuthService;
 use crate::catalog::{ArtworkService, CatalogService, Scanner};
 use crate::config::Config;
 use crate::connect::ConnectService;
+use crate::connectors::ConnectorsService;
 use crate::db::Database;
 use crate::history::HistoryService;
 use crate::http::auth::AuthLimiters;
@@ -33,6 +34,7 @@ pub struct AppState {
     analysis: AnalysisService,
     lyrics: LyricsService,
     connect: ConnectService,
+    connectors: ConnectorsService,
     history: HistoryService,
     playlists: PlaylistService,
     scanner: Scanner,
@@ -83,6 +85,7 @@ impl AppState {
                 metrics.clone(),
                 settings.clone(),
             ),
+            connectors: ConnectorsService::new(&config, db.clone(), metrics.clone()),
             maintenance: Maintenance::new(
                 auth.clone(),
                 artwork.clone(),
@@ -183,6 +186,11 @@ impl AppState {
     }
 
     #[must_use]
+    pub fn connectors(&self) -> &ConnectorsService {
+        &self.connectors
+    }
+
+    #[must_use]
     pub fn history(&self) -> &HistoryService {
         &self.history
     }
@@ -239,6 +247,7 @@ impl AppState {
                 Vec::new()
             },
             cover_sizes: COVER_SIZES.to_vec(),
+            connectors: self.connectors.enabled_info(),
             features: ServerFeatures {
                 connect: true,
                 transcoding,

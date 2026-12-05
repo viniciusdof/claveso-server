@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "DELETE FROM connector_order WHERE capability = ?1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": []
+  },
+  "hash": "c497b17c5b443c694d04f53e3b7c2cff9a459e17707cc96f47ef40ce1653e695"
+}

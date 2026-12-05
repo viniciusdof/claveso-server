@@ -1,0 +1,103 @@
+{% extends "web/base.html" %}
+{% block title %}Connections{% endblock %}
+{% block content %}
+<nav aria-label="Breadcrumb" class="mono mb-2 text-xs text-faint"><a href="/account" class="text-faint">Account</a> /</nav>
+<header class="border-b border-line pb-4">
+  <h1>Connections</h1>
+  <p class="mt-2 max-w-[62ch] text-sm text-soft">Link your accounts on external services. Each account sends only your own listens, and only while it is linked and enabled here.</p>
+</header>
+
+{% if linked %}<p class="mono mt-4 text-sm text-ok" role="status">Linked.</p>{% endif %}
+{% if failed %}<p class="alert-error mt-4" role="alert">The service did not finish the link. Nothing was changed.</p>{% endif %}
+{% if let Some(error) = error %}<p class="alert-error mt-4" role="alert" tabindex="-1">{{ error }}</p>{% endif %}
+
+{% if connectors.is_empty() %}
+<div class="mt-6 rounded-ui border border-dashed border-faint p-5">
+  <h2 class="mb-1 text-lg font-semibold">No connectors are enabled</h2>
+  <p class="text-soft">An administrator can enable one under <span class="mono">/admin/connectors</span>.</p>
+</div>
+{% endif %}
+
+<div class="mt-6 space-y-6">
+  {% for connector in connectors %}
+  <section class="rule">
+    <div class="flex flex-wrap items-baseline gap-x-3 gap-y-1">
+      <h2 class="text-lg font-semibold">{{ connector.name }}</h2>
+      {% if connector.linked %}<span class="badge badge-accent">linked</span>{% else %}<span class="badge">not linked</span>{% endif %}
+      {% if connector.needs_relink %}<span class="badge badge-warn">needs relink</span>{% endif %}
+    </div>
+    <p class="mt-1 max-w-[62ch] text-sm text-soft">{{ connector.description }}</p>
+    <p class="mono mt-2 text-xs text-faint">{{ connector.capabilities }}</p>
+    {% if let Some(name) = connector.external_name %}
+    <p class="mt-2 text-sm">Account <b class="font-medium">{{ name }}</b>{% if let Some(at) = connector.linked_at %}, linked {{ at }}{% endif %}</p>
+    {% endif %}
+    {% if let Some(error) = connector.last_error %}<p class="mono mt-2 text-xs text-warn">Last error: {{ error }}</p>{% endif %}
+
+    {% if connector.account == "token" %}
+    <form method="post" action="/account/connections/{{ connector.id }}/link" class="mt-4 flex flex-wrap items-end gap-2">
+      <div class="min-w-64 flex-1">
+        <label class="label-f" for="token-{{ connector.id }}">{% if connector.linked %}Replace token{% else %}Token{% endif %}</label>
+        <input class="field mono" id="token-{{ connector.id }}" name="token" type="password" autocomplete="new-password" required>
+      </div>
+      <button type="submit" class="btn btn-sm btn-primary">{% if connector.linked %}Relink{% else %}Link{% endif %}</button>
+    </form>
+    {% if let Some(help) = connector.token_help %}<p class="hint">{{ help }}</p>{% endif %}
+    {% else if connector.account == "oauth" %}
+    <form method="post" action="/account/connections/{{ connector.id }}/authorize" class="mt-4">
+      <button type="submit" class="btn btn-sm btn-primary">{% if connector.linked %}Reconnect{% else %}Connect{% endif %}</button>
+    </form>
+    {% endif %}
+
+    {% if connector.linked %}
+    {% if connector.has_listens %}
+    <form method="post" action="/account/connections/{{ connector.id }}/listens" class="mt-4">
+      <input type="hidden" name="send_listens" value="{% if connector.send_listens %}false{% else %}true{% endif %}">
+      <button type="submit" class="btn btn-sm">{% if connector.send_listens %}Stop sending listens{% else %}Send listens{% endif %}</button>
+      <span class="mono ml-2 text-xs text-faint">{% if connector.send_listens %}listens are sent to this account{% else %}listens are not sent{% endif %}</span>
+    </form>
+    {% endif %}
+
+    {% if connector.has_fields %}
+    <details class="mt-4">
+      <summary class="mono cursor-pointer text-sm text-soft">Settings</summary>
+      <form method="post" action="/account/connections/{{ connector.id }}/settings" class="mt-4 max-w-xl space-y-4">
+        {% for field in connector.fields %}
+        <div>
+          {% if field.kind == "bool" %}
+          <input type="hidden" name="{{ field.key }}" value="false">
+          <label class="flex items-center gap-2 text-sm">
+            <input type="checkbox" name="{{ field.key }}" value="true"{% if field.checked %} checked{% endif %}>
+            {{ field.label }}
+          </label>
+          {% else %}
+          <label class="label-f" for="f-{{ connector.id }}-{{ field.key }}">{{ field.label }}</label>
+          {% if field.kind == "select" %}
+          <select class="field mt-0" id="f-{{ connector.id }}-{{ field.key }}" name="{{ field.key }}"{% if field.required %} required{% endif %}>
+            {% for option in field.options %}
+            <option value="{{ option.value }}"{% if option.selected %} selected{% endif %}>{{ option.label }}</option>
+            {% endfor %}
+          </select>
+          {% else if field.kind == "integer" %}
+          <input class="field mono" id="f-{{ connector.id }}-{{ field.key }}" name="{{ field.key }}" type="number" step="1" value="{{ field.value }}"{% if let Some(min) = field.min %} min="{{ min }}"{% endif %}{% if let Some(max) = field.max %} max="{{ max }}"{% endif %}{% if field.required %} required{% endif %}>
+          {% else if field.kind == "secret" %}
+          <input class="field mono" id="f-{{ connector.id }}-{{ field.key }}" name="{{ field.key }}" type="password" autocomplete="new-password" value="" placeholder="leave blank to keep">
+          {% else %}
+          <input class="field mono" id="f-{{ connector.id }}-{{ field.key }}" name="{{ field.key }}" type="{% if field.kind == "url" %}url{% else %}text{% endif %}" value="{{ field.value }}"{% if field.required %} required{% endif %}>
+          {% endif %}
+          {% endif %}
+          {% if let Some(help) = field.help %}<p class="hint">{{ help }}</p>{% endif %}
+        </div>
+        {% endfor %}
+        <button type="submit" class="btn btn-sm">Save settings</button>
+      </form>
+    </details>
+    {% endif %}
+
+    <form method="post" action="/account/connections/{{ connector.id }}/unlink" class="mt-4 border-t border-line pt-4" x-data @submit.prevent="$store.confirm.ask($el, 'Unlink {{ connector.name }}? Its queued listens are deleted too.', 'Unlink')">
+      <button type="submit" class="btn btn-sm">Unlink</button>
+    </form>
+    {% endif %}
+  </section>
+  {% endfor %}
+</div>
+{% endblock %}

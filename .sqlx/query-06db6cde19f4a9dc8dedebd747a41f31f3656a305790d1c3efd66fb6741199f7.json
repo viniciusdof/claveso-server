@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT secrets FROM connectors WHERE id = ?1",
+  "describe": {
+    "columns": [
+      {
+        "name": "secrets",
+        "ordinal": 0,
+        "type_info": "Blob",
+        "origin": {
+          "Table": {
+            "table": "connectors",
+            "name": "secrets"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      true
+    ]
+  },
+  "hash": "06db6cde19f4a9dc8dedebd747a41f31f3656a305790d1c3efd66fb6741199f7"
+}

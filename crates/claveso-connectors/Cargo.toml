@@ -1,0 +1,12 @@
+[package]
+name = "claveso-connectors"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[dependencies]
+claveso-connector.workspace = true
+serde_json.workspace = true
+
+[lints]
+workspace = true

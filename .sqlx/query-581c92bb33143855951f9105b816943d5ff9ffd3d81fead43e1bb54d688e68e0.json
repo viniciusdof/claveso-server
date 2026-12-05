@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "DELETE FROM connector_accounts WHERE user_id = ?1 AND connector_id = ?2",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": []
+  },
+  "hash": "581c92bb33143855951f9105b816943d5ff9ffd3d81fead43e1bb54d688e68e0"
+}

@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO connector_order (capability, connector_id, position)\n                 VALUES (?1, ?2, ?3)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": []
+  },
+  "hash": "2913c3fbab516010e8b0853f7535be18f7e00020be4f2748645d2846c69f0e17"
+}

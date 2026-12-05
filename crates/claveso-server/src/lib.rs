@@ -10,6 +10,7 @@ pub mod auth;
 pub mod catalog;
 pub mod config;
 pub mod connect;
+pub mod connectors;
 pub mod db;
 pub mod error;
 pub mod history;
@@ -51,6 +52,12 @@ pub async fn run(config: Config, otel_export: bool) -> Result<(), ServerError> {
         .await
         .map_err(ServerError::LoadSettings)?;
     let state = AppState::new(config, settings, db.clone()).with_otel_export(otel_export);
+    state
+        .connectors()
+        .init_secrets(&state.config().storage.data_dir);
+    if let Err(err) = state.connectors().reload().await {
+        tracing::error!(error = %err, "cannot load connector state");
+    }
     if state.streaming().available().await {
         state.analysis().start(state.scanner().finished());
     } else {

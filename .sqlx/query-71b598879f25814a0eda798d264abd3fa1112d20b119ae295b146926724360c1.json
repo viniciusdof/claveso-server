@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE connector_accounts SET send_listens = ?3\n                 WHERE user_id = ?1 AND connector_id = ?2",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": []
+  },
+  "hash": "71b598879f25814a0eda798d264abd3fa1112d20b119ae295b146926724360c1"
+}

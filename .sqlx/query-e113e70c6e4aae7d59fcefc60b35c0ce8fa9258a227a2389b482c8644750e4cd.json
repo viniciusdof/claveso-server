@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO connector_accounts\n                (user_id, connector_id, external_name, credentials, settings, send_listens, status, linked_at, last_error)\n             VALUES (?1, ?2, ?3, ?4, '{}', 1, 'linked', ?5, NULL)\n             ON CONFLICT(user_id, connector_id) DO UPDATE SET\n                external_name = excluded.external_name,\n                credentials = excluded.credentials,\n                status = 'linked',\n                linked_at = excluded.linked_at,\n                last_error = NULL",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 5
+    },
+    "nullable": []
+  },
+  "hash": "e113e70c6e4aae7d59fcefc60b35c0ce8fa9258a227a2389b482c8644750e4cd"
+}

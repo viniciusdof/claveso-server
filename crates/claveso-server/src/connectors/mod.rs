@@ -1,0 +1,1361 @@
+#![allow(
+    clippy::must_use_candidate,
+    reason = "service accessors and snapshot views are self-describing"
+)]
+
+mod gate;
+mod secrets;
+
+use std::collections::{BTreeMap, HashMap};
+use std::path::Path;
+use std::sync::{Arc, Mutex, PoisonError, RwLock};
+use std::time::{Duration, Instant};
+
+use axum::http::StatusCode;
+use claveso_connector::{
+    AccountKind, Capability, ConfigFieldError, Connector, Host, HttpRequest, HttpResponse,
+    LinkedAccount, LogLevel, Manifest, Outcome, async_trait,
+};
+use claveso_protocol::{
+    Connection, ConnectionStatus, ConnectorAccountKind, ConnectorCapability as ApiCapability,
+    ConnectorField, ConnectorFieldKind, ConnectorInfo, ConnectorOption, EnabledConnector,
+    UpdateConnectionRequest,
+};
+use serde_json::{Map, Value};
+use sqlx_otel::QueryAnnotateExt as _;
+use tokio::sync::watch;
+use tracing::Instrument as _;
+
+pub use gate::GateHealth;
+pub use secrets::{Owner, Secrets, SecretsError, StateClaims};
+
+use crate::db::{Database, now_ms};
+use crate::http::error::{HttpError, field_error};
+use crate::metrics::Metrics;
+
+const OAUTH_STATE_TTL_MS: i64 = 10 * 60 * 1000;
+const CACHE_MAX_ENTRIES: usize = 1024;
+
+#[derive(Debug, thiserror::Error)]
+pub enum ConnectorsError {
+    #[error("database error: {0}")]
+    Database(#[from] sqlx::Error),
+
+    #[error("no such connector")]
+    NotFound,
+
+    #[error("connector is disabled")]
+    Disabled,
+
+    #[error("connector is incompatible with this server")]
+    Incompatible,
+
+    #[error("connector does not support {0}")]
+    Unsupported(&'static str),
+
+    #[error("connector does not accept token linking")]
+    NotTokenAccount,
+
+    #[error("connector does not accept OAuth linking")]
+    NotOAuthAccount,
+
+    #[error("the service rejected the request: {0}")]
+    Rejected(String),
+
+    #[error("the connector secret key is unavailable: {0}")]
+    SecretsUnavailable(String),
+
+    #[error("the server has no public URL; set `server.public_url` to use OAuth connectors")]
+    NoPublicUrl,
+
+    #[error("invalid settings")]
+    Invalid(Vec<ConfigFieldError>),
+
+    #[error(transparent)]
+    Secrets(#[from] SecretsError),
+}
+
+impl From<ConnectorsError> for HttpError {
+    fn from(err: ConnectorsError) -> Self {
+        match err {
+            ConnectorsError::Database(_)
+            | ConnectorsError::Secrets(_)
+            | ConnectorsError::SecretsUnavailable(_) => Self::internal(&err),
+            ConnectorsError::NotFound => Self::not_found(err.to_string()),
+            ConnectorsError::Invalid(errors) => Self::validation(
+                errors
+                    .into_iter()
+                    .map(|error| field_error(&error.key, "invalid", &error.message))
+                    .collect(),
+            ),
+            ConnectorsError::Disabled
+            | ConnectorsError::Incompatible
+            | ConnectorsError::Unsupported(_)
+            | ConnectorsError::NotTokenAccount
+            | ConnectorsError::NotOAuthAccount
+            | ConnectorsError::NoPublicUrl => {
+                Self::new(StatusCode::CONFLICT, "connector_conflict", err.to_string())
+            }
+            ConnectorsError::Rejected(_) => Self::new(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "connector_rejected",
+                err.to_string(),
+            ),
+        }
+    }
+}
+
+/// One connector in the live registry snapshot.
+#[derive(Clone)]
+pub struct Entry {
+    connector: Arc<dyn Connector>,
+    enabled: bool,
+    config: Value,
+    secret_error: bool,
+    secret_keys: Vec<String>,
+}
+
+impl Entry {
+    /// The connector's manifest.
+    pub fn manifest(&self) -> &Manifest {
+        self.connector.manifest()
+    }
+
+    /// Whether the contract version matches this server.
+    pub fn compatible(&self) -> bool {
+        self.manifest().api_version == claveso_connector::CONNECTOR_API_VERSION
+    }
+
+    /// Whether this connector may run now.
+    pub fn enabled(&self) -> bool {
+        self.enabled && self.compatible()
+    }
+
+    /// Stored server settings, with defaults applied at load time.
+    pub fn config(&self) -> &Value {
+        &self.config
+    }
+
+    /// Whether stored server secrets could not be decrypted.
+    pub fn secret_error(&self) -> bool {
+        self.secret_error
+    }
+
+    /// Whether a named server secret is stored.
+    pub fn has_secret(&self, key: &str) -> bool {
+        self.secret_keys.iter().any(|stored| stored == key)
+    }
+}
+
+/// An immutable view published on every change.
+pub struct Snapshot {
+    entries: Vec<Entry>,
+    order: BTreeMap<Capability, Vec<String>>,
+}
+
+impl Snapshot {
+    /// Every built-in connector, in registration order.
+    pub fn entries(&self) -> &[Entry] {
+        &self.entries
+    }
+
+    /// One connector by id.
+    pub fn get(&self, id: &str) -> Option<&Entry> {
+        self.entries.iter().find(|entry| entry.manifest().id == id)
+    }
+
+    /// Enabled ids for a capability, in the admin-configured order.
+    pub fn order(&self, capability: Capability) -> &[String] {
+        self.order.get(&capability).map_or(&[], Vec::as_slice)
+    }
+
+    /// Enabled connectors that implement `capability`, in order.
+    pub fn sources(&self, capability: Capability) -> Vec<&Entry> {
+        self.order(capability)
+            .iter()
+            .filter_map(|id| self.get(id))
+            .collect()
+    }
+}
+
+#[derive(Clone)]
+struct CacheEntry {
+    expires: Instant,
+    value: Vec<u8>,
+}
+
+#[derive(Clone)]
+pub struct ConnectorsService(Arc<Inner>);
+
+struct Inner {
+    db: Database,
+    metrics: Metrics,
+    gate: gate::NetworkGate,
+    public_url: Option<String>,
+    secrets: RwLock<Option<Secrets>>,
+    secret_error: RwLock<Option<String>>,
+    snapshot: watch::Sender<Arc<Snapshot>>,
+    cache: Mutex<HashMap<(String, String), CacheEntry>>,
+}
+
+impl std::fmt::Debug for ConnectorsService {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ConnectorsService").finish_non_exhaustive()
+    }
+}
+
+impl ConnectorsService {
+    /// Builds the service with every built-in connector disabled until [`Self::reload`] runs.
+    pub fn new(config: &crate::config::Config, db: Database, metrics: Metrics) -> Self {
+        let builtins: Vec<_> = claveso_connectors::builtins()
+            .into_iter()
+            .filter(|connector| {
+                let manifest = connector.manifest();
+                match manifest.validate() {
+                    Ok(()) => true,
+                    Err(reason) => {
+                        tracing::error!(
+                            connector = manifest.id,
+                            reason,
+                            "skipping an invalid built-in connector"
+                        );
+                        false
+                    }
+                }
+            })
+            .collect();
+        let snapshot = Snapshot {
+            entries: builtins
+                .into_iter()
+                .map(|connector| Entry {
+                    connector,
+                    enabled: false,
+                    config: Value::Object(Map::new()),
+                    secret_error: false,
+                    secret_keys: Vec::new(),
+                })
+                .collect(),
+            order: BTreeMap::new(),
+        };
+        Self(Arc::new(Inner {
+            db,
+            metrics,
+            gate: gate::NetworkGate::new(config.connectors.outbound),
+            public_url: config.server.public_url.clone(),
+            secrets: RwLock::new(None),
+            secret_error: RwLock::new(None),
+            snapshot: watch::channel(Arc::new(snapshot)).0,
+            cache: Mutex::new(HashMap::new()),
+        }))
+    }
+
+    /// Loads or generates the secret key; a failure is kept for `/admin` instead of stopping boot.
+    pub fn init_secrets(&self, data_dir: &Path) {
+        match Secrets::load(data_dir) {
+            Ok(secrets) => {
+                *self
+                    .0
+                    .secrets
+                    .write()
+                    .unwrap_or_else(PoisonError::into_inner) = Some(secrets);
+                *self
+                    .0
+                    .secret_error
+                    .write()
+                    .unwrap_or_else(PoisonError::into_inner) = None;
+            }
+            Err(err) => {
+                tracing::error!(
+                    path = %secrets::key_path(data_dir).display(),
+                    error = %err,
+                    "connectors cannot encrypt credentials"
+                );
+                *self
+                    .0
+                    .secret_error
+                    .write()
+                    .unwrap_or_else(PoisonError::into_inner) = Some(err.to_string());
+            }
+        }
+    }
+
+    /// The current snapshot.
+    pub fn snapshot(&self) -> Arc<Snapshot> {
+        Arc::clone(&self.0.snapshot.borrow())
+    }
+
+    /// Why the secret key is unavailable, when it is.
+    pub fn secret_error(&self) -> Option<String> {
+        self.0
+            .secret_error
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    /// Whether the operator allowed outbound traffic.
+    pub fn outbound(&self) -> bool {
+        self.0.gate.outbound()
+    }
+
+    /// Health of one connector.
+    pub fn health(&self, connector_id: &str) -> GateHealth {
+        self.0.gate.health(connector_id)
+    }
+
+    /// Reloads DB state into a new snapshot.
+    #[tracing::instrument(skip_all, err(level = "info"))]
+    pub async fn reload(&self) -> Result<(), sqlx::Error> {
+        let now = now_ms();
+        for entry in self.snapshot().entries() {
+            let id = &entry.manifest().id;
+            sqlx::query!(
+                "INSERT INTO connectors (id, enabled, config, updated_at)
+                 VALUES (?1, 0, '{}', ?2)
+                 ON CONFLICT(id) DO NOTHING",
+                id,
+                now,
+            )
+            .with_operation("INSERT", "connectors")
+            .execute(self.0.db.pool())
+            .await?;
+        }
+
+        let rows = sqlx::query!("SELECT id, enabled, config, secrets FROM connectors ORDER BY id")
+            .with_operation("SELECT", "connectors")
+            .fetch_all(self.0.db.pool())
+            .await?;
+        let stored: HashMap<_, _> = rows
+            .into_iter()
+            .map(|row| (row.id, (row.enabled != 0, row.config, row.secrets)))
+            .collect();
+
+        let mut entries = Vec::new();
+        for entry in self.snapshot().entries() {
+            let id = entry.manifest().id.clone();
+            let Some((enabled, config, secrets)) = stored.get(&id) else {
+                continue;
+            };
+            let config = serde_json::from_str(config).unwrap_or_else(|_| Value::Object(Map::new()));
+            let (secret_error, secret_keys) = match (self.secrets(), secrets) {
+                (Some(secrets), Some(blob)) => match secrets.decrypt(blob, &id, Owner::Server) {
+                    Ok(bytes) => (
+                        false,
+                        serde_json::from_slice::<Map<String, Value>>(&bytes)
+                            .map_or_default(|map| map.keys().cloned().collect()),
+                    ),
+                    Err(_) => (true, Vec::new()),
+                },
+                (None, Some(_)) => (true, Vec::new()),
+                (_, None) => (false, Vec::new()),
+            };
+            entries.push(Entry {
+                connector: Arc::clone(&entry.connector),
+                enabled: *enabled,
+                config,
+                secret_error,
+                secret_keys,
+            });
+        }
+
+        let order = self.load_order(&entries).await?;
+        let snapshot = Snapshot { entries, order };
+        self.0.snapshot.send_replace(Arc::new(snapshot));
+        Ok(())
+    }
+
+    async fn load_order(
+        &self,
+        entries: &[Entry],
+    ) -> Result<BTreeMap<Capability, Vec<String>>, sqlx::Error> {
+        let rows =
+            sqlx::query!("SELECT capability, connector_id FROM connector_order ORDER BY position")
+                .with_operation("SELECT", "connector_order")
+                .fetch_all(self.0.db.pool())
+                .await?;
+        let mut order: BTreeMap<Capability, Vec<String>> = BTreeMap::new();
+        for row in rows {
+            let Some(capability) = Capability::parse(&row.capability) else {
+                continue;
+            };
+            if entries.iter().any(|entry| {
+                entry.enabled()
+                    && entry.manifest().id == row.connector_id
+                    && entry.manifest().supports(capability)
+            }) {
+                order.entry(capability).or_default().push(row.connector_id);
+            }
+        }
+        for capability in Capability::ALL {
+            let configured = order.entry(capability).or_default();
+            for entry in entries {
+                let id = &entry.manifest().id;
+                if entry.enabled()
+                    && entry.manifest().supports(capability)
+                    && !configured.contains(id)
+                {
+                    configured.push(id.clone());
+                }
+            }
+        }
+        Ok(order)
+    }
+
+    /// Enabled connectors, for `GET /api/v1/info`.
+    pub fn enabled_info(&self) -> Vec<EnabledConnector> {
+        self.snapshot()
+            .entries()
+            .iter()
+            .filter(|entry| entry.enabled())
+            .map(|entry| EnabledConnector {
+                id: entry.manifest().id.clone(),
+                name: entry.manifest().name.clone(),
+                capabilities: entry
+                    .manifest()
+                    .capabilities
+                    .iter()
+                    .map(|capability| api_capability(*capability))
+                    .collect(),
+            })
+            .collect()
+    }
+
+    /// Enabled connectors with their user config schemas.
+    pub fn user_facing(&self) -> Vec<ConnectorInfo> {
+        self.snapshot()
+            .entries()
+            .iter()
+            .filter(|entry| entry.enabled())
+            .map(|entry| {
+                let manifest = entry.manifest();
+                ConnectorInfo {
+                    id: manifest.id.clone(),
+                    name: manifest.name.clone(),
+                    version: manifest.version.clone(),
+                    description: manifest.description.clone(),
+                    capabilities: manifest
+                        .capabilities
+                        .iter()
+                        .map(|capability| api_capability(*capability))
+                        .collect(),
+                    account: api_account_kind(&manifest.account),
+                    user_config: manifest.user_config.fields.iter().map(api_field).collect(),
+                }
+            })
+            .collect()
+    }
+
+    fn entry(&self, id: &str) -> Result<Entry, ConnectorsError> {
+        self.snapshot()
+            .get(id)
+            .cloned()
+            .ok_or(ConnectorsError::NotFound)
+    }
+
+    fn enabled_entry(&self, id: &str) -> Result<Entry, ConnectorsError> {
+        let entry = self.entry(id)?;
+        if !entry.compatible() {
+            return Err(ConnectorsError::Incompatible);
+        }
+        if !entry.enabled() {
+            return Err(ConnectorsError::Disabled);
+        }
+        Ok(entry)
+    }
+
+    fn secrets(&self) -> Option<Secrets> {
+        self.0
+            .secrets
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    fn require_secrets(&self) -> Result<Secrets, ConnectorsError> {
+        self.secrets().ok_or_else(|| {
+            ConnectorsError::SecretsUnavailable(
+                self.secret_error()
+                    .unwrap_or_else(|| "no secret key".to_owned()),
+            )
+        })
+    }
+
+    /// Enables or disables one connector.
+    #[tracing::instrument(skip_all, fields(connector = id))]
+    pub async fn set_enabled(&self, id: &str, enabled: bool) -> Result<(), ConnectorsError> {
+        let entry = self.entry(id)?;
+        if enabled && !entry.compatible() {
+            return Err(ConnectorsError::Incompatible);
+        }
+        sqlx::query!(
+            "INSERT INTO connectors (id, enabled, config, updated_at)
+             VALUES (?1, ?2, '{}', ?3)
+             ON CONFLICT(id) DO UPDATE SET enabled = excluded.enabled, updated_at = excluded.updated_at",
+            id,
+            enabled,
+            now_ms(),
+        )
+        .with_operation("UPSERT", "connectors")
+        .execute(self.0.db.pool())
+        .await?;
+        self.reload().await?;
+        Ok(())
+    }
+
+    /// Validates and saves a connector's server settings.
+    #[tracing::instrument(skip_all, fields(connector = id))]
+    pub async fn set_server_config(
+        &self,
+        id: &str,
+        input: &Map<String, Value>,
+    ) -> Result<(), ConnectorsError> {
+        let entry = self.entry(id)?;
+        let manifest = entry.manifest();
+        let values = manifest
+            .server_config
+            .validate(input)
+            .map_err(ConnectorsError::Invalid)?;
+        let secrets = self.secrets();
+        let existing = sqlx::query_scalar!("SELECT secrets FROM connectors WHERE id = ?1", id,)
+            .with_operation("SELECT", "connectors")
+            .fetch_optional(self.0.db.pool())
+            .await?
+            .flatten();
+        let blob = if values.secrets.is_empty() {
+            existing
+        } else {
+            let mut stored = match (&secrets, &existing) {
+                (Some(secrets), Some(blob)) => secrets
+                    .decrypt(blob, id, Owner::Server)
+                    .ok()
+                    .and_then(|bytes| serde_json::from_slice::<Map<String, Value>>(&bytes).ok())
+                    .unwrap_or_default(),
+                _ => Map::new(),
+            };
+            for (key, value) in values.secrets {
+                stored.insert(key, Value::String(value));
+            }
+            let secrets = self.require_secrets()?;
+            let json = serde_json::to_vec(&stored).map_err(|_| SecretsError::Encrypt)?;
+            Some(secrets.encrypt(&json, id, Owner::Server)?)
+        };
+        let config = serde_json::to_string(&values.public).map_err(|_| SecretsError::Encrypt)?;
+        sqlx::query!(
+            "UPDATE connectors SET config = ?2, secrets = ?3, updated_at = ?4 WHERE id = ?1",
+            id,
+            config,
+            blob,
+            now_ms(),
+        )
+        .with_operation("UPDATE", "connectors")
+        .execute(self.0.db.pool())
+        .await?;
+        self.reload().await?;
+        Ok(())
+    }
+
+    /// Moves one connector up or down in a capability order.
+    #[tracing::instrument(skip_all, fields(capability = capability.as_str(), connector = id))]
+    pub async fn move_in_order(
+        &self,
+        capability: Capability,
+        id: &str,
+        up: bool,
+    ) -> Result<(), ConnectorsError> {
+        let snapshot = self.snapshot();
+        let mut order: Vec<String> = snapshot.order(capability).to_vec();
+        let Some(index) = order.iter().position(|candidate| candidate == id) else {
+            return Ok(());
+        };
+        let target = if up {
+            index.saturating_sub(1)
+        } else {
+            (index + 1).min(order.len().saturating_sub(1))
+        };
+        order.swap(index, target);
+        let mut tx = self.0.db.begin_write().await?;
+        sqlx::query!(
+            "DELETE FROM connector_order WHERE capability = ?1",
+            capability.as_str(),
+        )
+        .with_operation("DELETE", "connector_order")
+        .execute(&mut tx)
+        .await?;
+        for (position, connector_id) in order.iter().enumerate() {
+            let position = i64::try_from(position).unwrap_or(i64::MAX);
+            sqlx::query!(
+                "INSERT INTO connector_order (capability, connector_id, position)
+                 VALUES (?1, ?2, ?3)",
+                capability.as_str(),
+                connector_id,
+                position,
+            )
+            .with_operation("INSERT", "connector_order")
+            .execute(&mut tx)
+            .await?;
+        }
+        tx.commit().await?;
+        self.reload().await?;
+        Ok(())
+    }
+
+    /// The user's linked accounts, marking those whose credentials no longer decrypt.
+    #[tracing::instrument(skip_all, fields(user_id))]
+    pub async fn connections(&self, user_id: i64) -> Result<Vec<Connection>, ConnectorsError> {
+        let rows = sqlx::query!(
+            "SELECT connector_id, external_name, credentials, settings, send_listens, status, linked_at, last_error
+             FROM connector_accounts WHERE user_id = ?1",
+            user_id,
+        )
+        .with_operation("SELECT", "connector_accounts")
+        .fetch_all(self.0.db.pool())
+        .await?;
+        let secrets = self.secrets();
+        let mut connections = Vec::new();
+        for row in rows {
+            let mut status = if row.status == "needs_relink" {
+                ConnectionStatus::NeedsRelink
+            } else {
+                ConnectionStatus::Linked
+            };
+            if let Some(secrets) = &secrets {
+                if secrets
+                    .decrypt(&row.credentials, &row.connector_id, Owner::User(user_id))
+                    .is_err()
+                    && status == ConnectionStatus::Linked
+                {
+                    status = ConnectionStatus::NeedsRelink;
+                    sqlx::query!(
+                        "UPDATE connector_accounts SET status = 'needs_relink'
+                         WHERE user_id = ?1 AND connector_id = ?2",
+                        user_id,
+                        row.connector_id,
+                    )
+                    .with_operation("UPDATE", "connector_accounts")
+                    .execute(self.0.db.pool())
+                    .await?;
+                }
+            } else {
+                status = ConnectionStatus::NeedsRelink;
+            }
+            connections.push(Connection {
+                connector_id: row.connector_id,
+                external_name: row.external_name,
+                status,
+                send_listens: row.send_listens != 0,
+                settings: serde_json::from_str(&row.settings)
+                    .unwrap_or_else(|_| Value::Object(Map::new())),
+                linked_at: row.linked_at,
+                last_error: row.last_error,
+            });
+        }
+        Ok(connections)
+    }
+
+    /// One linked account, when present.
+    pub async fn connection(
+        &self,
+        user_id: i64,
+        connector_id: &str,
+    ) -> Result<Option<Connection>, ConnectorsError> {
+        Ok(self
+            .connections(user_id)
+            .await?
+            .into_iter()
+            .find(|connection| connection.connector_id == connector_id))
+    }
+
+    /// Links a token account.
+    #[tracing::instrument(skip_all, fields(user_id, connector = id))]
+    pub async fn link_token(
+        &self,
+        user_id: i64,
+        id: &str,
+        token: &str,
+    ) -> Result<Connection, ConnectorsError> {
+        let entry = self.enabled_entry(id)?;
+        if !matches!(entry.manifest().account, AccountKind::Token { .. }) {
+            return Err(ConnectorsError::NotTokenAccount);
+        }
+        if token.trim().is_empty() {
+            return Err(ConnectorsError::Rejected(
+                "The token must not be empty.".to_owned(),
+            ));
+        }
+        let linker = entry
+            .connector
+            .account()
+            .ok_or(ConnectorsError::NotTokenAccount)?;
+        let cx = self.host(id, "account");
+        let remote = match linker.validate_token(&cx, token).await {
+            Outcome::Found(value) => value,
+            Outcome::Unauthorized => {
+                return Err(ConnectorsError::Rejected(
+                    "The service rejected this token.".to_owned(),
+                ));
+            }
+            Outcome::NotFound => {
+                return Err(ConnectorsError::Rejected(
+                    "The service has no account for this token.".to_owned(),
+                ));
+            }
+            Outcome::RetryLater { .. } => {
+                return Err(ConnectorsError::Rejected(
+                    "The service is unavailable; try again later.".to_owned(),
+                ));
+            }
+            Outcome::Failed { reason } => return Err(ConnectorsError::Rejected(reason)),
+        };
+        self.store_link(user_id, id, &remote).await?;
+        self.connection(user_id, id)
+            .await?
+            .ok_or(ConnectorsError::NotFound)
+    }
+
+    async fn store_link(
+        &self,
+        user_id: i64,
+        id: &str,
+        linked: &LinkedAccount,
+    ) -> Result<(), ConnectorsError> {
+        let secrets = self.require_secrets()?;
+        let credentials =
+            secrets.encrypt(linked.credentials.as_bytes(), id, Owner::User(user_id))?;
+        sqlx::query!(
+            "INSERT INTO connector_accounts
+                (user_id, connector_id, external_name, credentials, settings, send_listens, status, linked_at, last_error)
+             VALUES (?1, ?2, ?3, ?4, '{}', 1, 'linked', ?5, NULL)
+             ON CONFLICT(user_id, connector_id) DO UPDATE SET
+                external_name = excluded.external_name,
+                credentials = excluded.credentials,
+                status = 'linked',
+                linked_at = excluded.linked_at,
+                last_error = NULL",
+            user_id,
+            id,
+            linked.external_name,
+            credentials,
+            now_ms(),
+        )
+        .with_operation("UPSERT", "connector_accounts")
+        .execute(self.0.db.pool())
+        .await?;
+        Ok(())
+    }
+
+    /// Applies a partial update to a linked account.
+    #[tracing::instrument(skip_all, fields(user_id, connector = id))]
+    pub async fn update_connection(
+        &self,
+        user_id: i64,
+        id: &str,
+        request: &UpdateConnectionRequest,
+    ) -> Result<Connection, ConnectorsError> {
+        let entry = self.entry(id)?;
+        let settings = match &request.settings {
+            Some(settings) => {
+                let input = settings.as_object().ok_or_else(|| {
+                    ConnectorsError::Invalid(vec![ConfigFieldError {
+                        key: "settings".to_owned(),
+                        message: "must be an object".to_owned(),
+                    }])
+                })?;
+                let values = entry
+                    .manifest()
+                    .user_config
+                    .validate(input)
+                    .map_err(ConnectorsError::Invalid)?;
+                if !values.secrets.is_empty() {
+                    return Err(ConnectorsError::Rejected(
+                        "Secret user settings are not supported.".to_owned(),
+                    ));
+                }
+                Some(serde_json::to_string(&values.public).map_err(|_| SecretsError::Encrypt)?)
+            }
+            None => None,
+        };
+        if let Some(token) = &request.token {
+            self.link_token(user_id, id, token).await?;
+        } else {
+            self.connection(user_id, id)
+                .await?
+                .ok_or(ConnectorsError::NotFound)?;
+        }
+        let mut tx = self.0.db.begin_write().await?;
+        if let Some(settings) = settings {
+            sqlx::query!(
+                "UPDATE connector_accounts SET settings = ?3
+                 WHERE user_id = ?1 AND connector_id = ?2",
+                user_id,
+                id,
+                settings,
+            )
+            .with_operation("UPDATE", "connector_accounts")
+            .execute(&mut tx)
+            .await?;
+        }
+        if let Some(send_listens) = request.send_listens {
+            sqlx::query!(
+                "UPDATE connector_accounts SET send_listens = ?3
+                 WHERE user_id = ?1 AND connector_id = ?2",
+                user_id,
+                id,
+                send_listens,
+            )
+            .with_operation("UPDATE", "connector_accounts")
+            .execute(&mut tx)
+            .await?;
+        }
+        tx.commit().await?;
+        self.connection(user_id, id)
+            .await?
+            .ok_or(ConnectorsError::NotFound)
+    }
+
+    /// Removes a linked account and its queued listens.
+    #[tracing::instrument(skip_all, fields(user_id, connector = id))]
+    pub async fn unlink(&self, user_id: i64, id: &str) -> Result<bool, ConnectorsError> {
+        let result = sqlx::query!(
+            "DELETE FROM connector_accounts WHERE user_id = ?1 AND connector_id = ?2",
+            user_id,
+            id,
+        )
+        .with_operation("DELETE", "connector_accounts")
+        .execute(self.0.db.pool())
+        .await?;
+        Ok(result.rows_affected() > 0)
+    }
+
+    /// Builds the OAuth URL for a user.
+    #[tracing::instrument(skip_all, fields(user_id, connector = id))]
+    pub fn authorize(&self, user_id: i64, id: &str) -> Result<String, ConnectorsError> {
+        let entry = self.enabled_entry(id)?;
+        if !matches!(entry.manifest().account, AccountKind::OAuth) {
+            return Err(ConnectorsError::NotOAuthAccount);
+        }
+        let public_url = self
+            .0
+            .public_url
+            .clone()
+            .ok_or(ConnectorsError::NoPublicUrl)?;
+        let secrets = self.require_secrets()?;
+        let state = secrets.sign_state(&StateClaims {
+            user_id,
+            connector_id: id.to_owned(),
+            expires_ms: now_ms() + OAUTH_STATE_TTL_MS,
+        })?;
+        let callback = format!("{public_url}/account/connections/{id}/callback");
+        let linker = entry
+            .connector
+            .account()
+            .ok_or(ConnectorsError::NotOAuthAccount)?;
+        match linker.authorize_url(&state, &callback) {
+            Outcome::Found(url) => Ok(url),
+            Outcome::Failed { reason } => Err(ConnectorsError::Rejected(reason)),
+            _ => Err(ConnectorsError::Rejected(
+                "the connector could not build an authorization URL".to_owned(),
+            )),
+        }
+    }
+
+    /// Finishes an OAuth link with the code the service sent back.
+    #[tracing::instrument(skip_all, fields(user_id, connector = id))]
+    pub async fn complete_oauth(
+        &self,
+        user_id: i64,
+        id: &str,
+        state: &str,
+        code: &str,
+    ) -> Result<(), ConnectorsError> {
+        let entry = self.enabled_entry(id)?;
+        if !matches!(entry.manifest().account, AccountKind::OAuth) {
+            return Err(ConnectorsError::NotOAuthAccount);
+        }
+        let secrets = self.require_secrets()?;
+        let claims = secrets.verify_state(state, now_ms()).map_err(|_| {
+            ConnectorsError::Rejected("OAuth state is invalid or expired".to_owned())
+        })?;
+        if claims.user_id != user_id || claims.connector_id != id {
+            return Err(ConnectorsError::Rejected(
+                "OAuth state does not belong to this account".to_owned(),
+            ));
+        }
+        let linker = entry
+            .connector
+            .account()
+            .ok_or(ConnectorsError::NotOAuthAccount)?;
+        let cx = self.host(id, "account");
+        let remote = match linker.complete_oauth(&cx, code).await {
+            Outcome::Found(value) => value,
+            Outcome::Unauthorized => {
+                return Err(ConnectorsError::Rejected(
+                    "The service rejected the authorization.".to_owned(),
+                ));
+            }
+            Outcome::NotFound => {
+                return Err(ConnectorsError::Rejected(
+                    "The service has no account for this authorization.".to_owned(),
+                ));
+            }
+            Outcome::RetryLater { .. } => {
+                return Err(ConnectorsError::Rejected(
+                    "The service is unavailable; try again later.".to_owned(),
+                ));
+            }
+            Outcome::Failed { reason } => return Err(ConnectorsError::Rejected(reason)),
+        };
+        self.store_link(user_id, id, &remote).await
+    }
+
+    /// The host context for one capability call.
+    fn host(&self, connector_id: &str, capability: &'static str) -> ConnectorHost {
+        ConnectorHost {
+            service: self.clone(),
+            connector_id: connector_id.to_owned(),
+            capability,
+        }
+    }
+
+    fn cache_get(&self, connector_id: &str, key: &str) -> Option<Vec<u8>> {
+        let mut cache = self.0.cache.lock().unwrap_or_else(PoisonError::into_inner);
+        let entry = cache.get(&(connector_id.to_owned(), key.to_owned()))?;
+        if entry.expires <= Instant::now() {
+            cache.remove(&(connector_id.to_owned(), key.to_owned()));
+            return None;
+        }
+        Some(entry.value.clone())
+    }
+
+    fn cache_put(&self, connector_id: &str, key: &str, value: Vec<u8>, ttl_secs: u64) {
+        let mut cache = self.0.cache.lock().unwrap_or_else(PoisonError::into_inner);
+        if cache.len() >= CACHE_MAX_ENTRIES {
+            cache.retain(|_, entry| entry.expires > Instant::now());
+        }
+        if cache.len() >= CACHE_MAX_ENTRIES {
+            cache.clear();
+        }
+        cache.insert(
+            (connector_id.to_owned(), key.to_owned()),
+            CacheEntry {
+                expires: Instant::now() + Duration::from_secs(ttl_secs),
+                value,
+            },
+        );
+    }
+}
+
+struct ConnectorHost {
+    service: ConnectorsService,
+    connector_id: String,
+    capability: &'static str,
+}
+
+#[async_trait]
+impl Host for ConnectorHost {
+    async fn http(&self, request: HttpRequest) -> Outcome<HttpResponse> {
+        let snapshot = self.service.snapshot();
+        let Some(entry) = snapshot.get(&self.connector_id) else {
+            return failed("connector is not registered");
+        };
+        let span = tracing::info_span!(
+            "connector.call",
+            connector = %self.connector_id,
+            capability = self.capability,
+            http.response.status_code = tracing::field::Empty,
+        );
+        let started = Instant::now();
+        let outcome = self
+            .service
+            .0
+            .gate
+            .request(
+                &self.connector_id,
+                &entry.manifest().network.allowed_hosts,
+                entry.enabled(),
+                request,
+            )
+            .instrument(span.clone())
+            .await;
+        if let Outcome::Found(response) = &outcome {
+            span.record("http.response.status_code", response.status);
+        }
+        self.service.0.metrics.connector_call(
+            &self.connector_id,
+            self.capability,
+            outcome_label(&outcome),
+            started.elapsed(),
+        );
+        outcome
+    }
+
+    async fn cache_get(&self, key: &str) -> Option<Vec<u8>> {
+        self.service.cache_get(&self.connector_id, key)
+    }
+
+    async fn cache_put(&self, key: &str, value: Vec<u8>, ttl_secs: u64) {
+        self.service
+            .cache_put(&self.connector_id, key, value, ttl_secs);
+    }
+
+    fn log(&self, level: LogLevel, message: &str) {
+        match level {
+            LogLevel::Warn => {
+                tracing::warn!(connector = self.connector_id, "{message}");
+            }
+            LogLevel::Error => {
+                tracing::error!(connector = self.connector_id, "{message}");
+            }
+            LogLevel::Debug => {
+                tracing::debug!(connector = self.connector_id, "{message}");
+            }
+        }
+    }
+}
+
+fn failed(reason: &str) -> Outcome<HttpResponse> {
+    Outcome::Failed {
+        reason: reason.to_owned(),
+    }
+}
+
+fn outcome_label(outcome: &Outcome<HttpResponse>) -> &'static str {
+    match outcome {
+        Outcome::Found(_) => "found",
+        Outcome::NotFound => "not_found",
+        Outcome::RetryLater { .. } => "retry_later",
+        Outcome::Unauthorized => "unauthorized",
+        Outcome::Failed { .. } => "failed",
+    }
+}
+
+/// Builds a settings object from raw HTML form pairs, typed by the schema.
+pub fn config_form_values(
+    schema: &claveso_connector::ConfigSchema,
+    fields: &[(String, String)],
+) -> Map<String, Value> {
+    let mut values = Map::new();
+    for field in &schema.fields {
+        let value = |key: &str| {
+            fields
+                .iter()
+                .find(|(name, _)| name == key)
+                .map(|(_, value)| value.as_str())
+        };
+        match &field.kind {
+            claveso_connector::ConfigFieldKind::Bool => {
+                let checked = fields.iter().any(|(name, value)| {
+                    name == &field.key && matches!(value.as_str(), "true" | "on" | "1")
+                });
+                values.insert(field.key.clone(), Value::Bool(checked));
+            }
+            claveso_connector::ConfigFieldKind::Secret => {
+                if let Some(value) = value(&field.key).filter(|value| !value.is_empty()) {
+                    values.insert(field.key.clone(), Value::String(value.to_owned()));
+                }
+            }
+            claveso_connector::ConfigFieldKind::Integer { .. } => {
+                if let Some(value) = value(&field.key).filter(|value| !value.is_empty()) {
+                    if let Ok(number) = value.trim().parse::<i64>() {
+                        values.insert(field.key.clone(), Value::from(number));
+                    } else {
+                        values.insert(field.key.clone(), Value::String(value.to_owned()));
+                    }
+                }
+            }
+            _ => {
+                if let Some(value) = value(&field.key) {
+                    values.insert(field.key.clone(), Value::String(value.to_owned()));
+                }
+            }
+        }
+    }
+    values
+}
+
+fn api_capability(capability: Capability) -> ApiCapability {
+    match capability {
+        Capability::Listens => ApiCapability::Listens,
+        Capability::Lyrics => ApiCapability::Lyrics,
+        Capability::ArtistMetadata => ApiCapability::ArtistMetadata,
+        Capability::AlbumMetadata => ApiCapability::AlbumMetadata,
+        Capability::Artwork => ApiCapability::Artwork,
+    }
+}
+
+fn api_account_kind(account: &AccountKind) -> ConnectorAccountKind {
+    match account {
+        AccountKind::None => ConnectorAccountKind::None,
+        AccountKind::Token { help } => ConnectorAccountKind::Token { help: help.clone() },
+        AccountKind::OAuth => ConnectorAccountKind::OAuth,
+    }
+}
+
+fn api_field(field: &claveso_connector::ConfigField) -> ConnectorField {
+    ConnectorField {
+        key: field.key.clone(),
+        label: field.label.clone(),
+        help: field.help.clone(),
+        kind: match &field.kind {
+            claveso_connector::ConfigFieldKind::Text => ConnectorFieldKind::Text,
+            claveso_connector::ConfigFieldKind::Secret => ConnectorFieldKind::Secret,
+            claveso_connector::ConfigFieldKind::Bool => ConnectorFieldKind::Bool,
+            claveso_connector::ConfigFieldKind::Integer { min, max } => {
+                ConnectorFieldKind::Integer {
+                    min: *min,
+                    max: *max,
+                }
+            }
+            claveso_connector::ConfigFieldKind::Select { options } => ConnectorFieldKind::Select {
+                options: options
+                    .iter()
+                    .map(|option| ConnectorOption {
+                        value: option.value.clone(),
+                        label: option.label.clone(),
+                    })
+                    .collect(),
+            },
+            claveso_connector::ConfigFieldKind::Url => ConnectorFieldKind::Url,
+        },
+        required: field.required,
+        default: field.default.clone(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    use axum::Router;
+    use axum::http::StatusCode;
+
+    use super::*;
+    use crate::config::Config;
+    use crate::settings::Settings;
+    use crate::state::AppState;
+    use crate::testing::TempDir;
+    use crate::web::tests::{cookie, get_with, location, post_form, send};
+
+    async fn signed_in_state() -> (Router, AppState, TempDir, String) {
+        let dir = TempDir::new();
+        let mut config = Config::default();
+        config.connectors.outbound = true;
+        let state = AppState::new(
+            config,
+            Settings::default(),
+            Database::open_in_memory().await.unwrap(),
+        );
+        state.connectors().init_secrets(Path::new(dir.path()));
+        state.connectors().reload().await.unwrap();
+        let code = state.auth().setup_code().to_owned();
+        let app = crate::http::build_router(state.clone()).unwrap();
+        let body = format!("setup_code={code}&username=root&password=password1");
+        let (_, headers, _) = send(&app, post_form("/setup", &body, None)).await;
+        let cookie = cookie(&headers);
+        (app, state, dir, cookie)
+    }
+
+    async fn enable(app: &Router, cookie: &str) {
+        let (status, _, _) = send(
+            app,
+            post_form(
+                "/admin/connectors/fake/toggle",
+                "enabled=true",
+                Some(cookie),
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::SEE_OTHER);
+    }
+
+    async fn user_id(state: &AppState) -> i64 {
+        state.auth().list_users().await.unwrap()[0].id
+    }
+
+    #[tokio::test]
+    async fn enabling_a_connector_publishes_it_and_persists() {
+        let (app, state, _dir, cookie) = signed_in_state().await;
+        let (_, _, page) = send(&app, get_with("/admin/connectors", Some(&cookie))).await;
+        assert!(page.contains("Fake connector"), "{page}");
+
+        enable(&app, &cookie).await;
+        let snapshot = state.connectors().snapshot();
+        let entry = snapshot.get("fake").unwrap();
+        assert!(entry.enabled());
+
+        let (_, _, page) = send(&app, get_with("/admin/connectors", Some(&cookie))).await;
+        assert!(page.contains("enabled"), "{page}");
+
+        assert_eq!(state.server_info().connectors.len(), 1);
+        assert_eq!(state.server_info().connectors[0].id, "fake");
+
+        state.connectors().reload().await.unwrap();
+        assert!(
+            state.connectors().snapshot().get("fake").unwrap().enabled(),
+            "the choice survives a reload"
+        );
+    }
+
+    #[tokio::test]
+    async fn server_settings_split_secrets_and_keep_defaults() {
+        let (app, state, _dir, cookie) = signed_in_state().await;
+        let body =
+            "greeting=hi&token=shh&enabled=true&limit=5&mode=b&endpoint=https://example.invalid/x";
+        let (status, _, _) = send(
+            &app,
+            post_form("/admin/connectors/fake/config", body, Some(&cookie)),
+        )
+        .await;
+        assert_eq!(status, StatusCode::SEE_OTHER);
+
+        let snapshot = state.connectors().snapshot();
+        let entry = snapshot.get("fake").unwrap();
+        assert_eq!(entry.config()["greeting"], serde_json::json!("hi"));
+        assert_eq!(entry.config()["limit"], serde_json::json!(5));
+        assert_eq!(entry.config()["mode"], serde_json::json!("b"));
+        assert!(entry.has_secret("token"));
+        assert!(!entry.secret_error());
+
+        state.connectors().reload().await.unwrap();
+        assert!(
+            !state
+                .connectors()
+                .snapshot()
+                .get("fake")
+                .unwrap()
+                .secret_error(),
+            "the same key decrypts the stored secret"
+        );
+
+        let (status, _, page) = send(
+            &app,
+            post_form(
+                "/admin/connectors/fake/config",
+                "greeting=hi&limit=1000&mode=b",
+                Some(&cookie),
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+        assert!(page.contains("limit"), "{page}");
+    }
+
+    #[tokio::test]
+    async fn token_link_survives_a_reload_and_unlinks() {
+        let (app, state, _dir, cookie) = signed_in_state().await;
+        let user = user_id(&state).await;
+        enable(&app, &cookie).await;
+
+        let (status, headers, _) = send(
+            &app,
+            post_form(
+                "/account/connections/fake/link",
+                "token=offline",
+                Some(&cookie),
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::SEE_OTHER);
+        assert_eq!(location(&headers), "/account/connections?linked=true");
+
+        let connection = state.connectors().connections(user).await.unwrap();
+        assert_eq!(connection.len(), 1);
+        assert_eq!(connection[0].connector_id, "fake");
+        assert_eq!(connection[0].status, ConnectionStatus::Linked);
+        assert!(connection[0].send_listens);
+
+        state.connectors().reload().await.unwrap();
+        assert_eq!(state.connectors().connections(user).await.unwrap().len(), 1);
+
+        let (status, _, _) = send(
+            &app,
+            post_form(
+                "/account/connections/fake/listens",
+                "send_listens=false",
+                Some(&cookie),
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::SEE_OTHER);
+        assert!(!state.connectors().connections(user).await.unwrap()[0].send_listens);
+
+        let (_, _, page) = send(&app, get_with("/account/connections", Some(&cookie))).await;
+        assert!(page.contains("linked"), "{page}");
+
+        let (status, _, _) = send(
+            &app,
+            post_form("/account/connections/fake/unlink", "", Some(&cookie)),
+        )
+        .await;
+        assert_eq!(status, StatusCode::SEE_OTHER);
+        assert_eq!(
+            state.connectors().connections(user).await.unwrap(),
+            Vec::<claveso_protocol::Connection>::new()
+        );
+    }
+
+    #[tokio::test]
+    async fn a_different_key_marks_linked_accounts_needing_relink() {
+        let (app, state, _dir, cookie) = signed_in_state().await;
+        let user = user_id(&state).await;
+        enable(&app, &cookie).await;
+        send(
+            &app,
+            post_form(
+                "/account/connections/fake/link",
+                "token=offline",
+                Some(&cookie),
+            ),
+        )
+        .await;
+
+        let other = TempDir::new();
+        state.connectors().init_secrets(Path::new(other.path()));
+        state.connectors().reload().await.unwrap();
+
+        let connection = state.connectors().connections(user).await.unwrap();
+        assert_eq!(
+            connection[0].status,
+            ConnectionStatus::NeedsRelink,
+            "a key that cannot decrypt never crashes"
+        );
+    }
+
+    #[tokio::test]
+    async fn connector_api_lists_schemas_and_connections() {
+        let (app, _state, _dir, cookie) = signed_in_state().await;
+        enable(&app, &cookie).await;
+
+        let (status, _, page) = send(&app, get_with("/api/v1/connectors", Some(&cookie))).await;
+        // A web cookie is not a Bearer token.
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+        assert!(page.contains("unauthorized"));
+
+        let sign_in = axum::http::Request::post("/api/v1/auth/sign-in")
+            .header(axum::http::header::CONTENT_TYPE, "application/json")
+            .extension(axum::extract::ConnectInfo(std::net::SocketAddr::from((
+                [192, 0, 2, 1],
+                5000,
+            ))))
+            .body(axum::body::Body::from(
+                r#"{"username":"root","password":"password1","device_name":"test"}"#,
+            ))
+            .unwrap();
+        let (status, _, body) = send(&app, sign_in).await;
+        assert_eq!(status, StatusCode::OK);
+        let envelope: claveso_protocol::ApiResponse<claveso_protocol::SignInResponse> =
+            serde_json::from_str(&body).unwrap();
+        let token = envelope.data.token;
+
+        let request = axum::http::Request::get("/api/v1/connectors")
+            .header(axum::http::header::AUTHORIZATION, format!("Bearer {token}"))
+            .body(axum::body::Body::empty())
+            .unwrap();
+        let (status, _, body) = send(&app, request).await;
+        assert_eq!(status, StatusCode::OK);
+        let envelope: claveso_protocol::ApiResponse<Vec<claveso_protocol::ConnectorInfo>> =
+            serde_json::from_str(&body).unwrap();
+        assert_eq!(envelope.data.len(), 1);
+        assert_eq!(envelope.data[0].id, "fake");
+        assert_ne!(envelope.data[0].user_config, Vec::new());
+    }
+}

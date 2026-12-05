@@ -4,6 +4,7 @@
 pub mod auth;
 pub mod catalog;
 pub mod connect;
+pub mod connector;
 pub mod error;
 pub mod history;
 pub mod id;
@@ -27,6 +28,11 @@ pub use connect::{
     ClientMessage, ConnectDevice, DeviceStatus, Invitation, Invitations, InviteRequest, MemberRole,
     Playback, Repeat, ServerMessage, SessionChange, SessionCommand, SessionMember, SessionState,
     SetRoleRequest,
+};
+pub use connector::{
+    AuthorizeResponse, Connection, ConnectionStatus, ConnectorAccountKind, ConnectorCapability,
+    ConnectorField, ConnectorFieldKind, ConnectorInfo, ConnectorOption, EnabledConnector,
+    UpdateConnectionRequest,
 };
 pub use error::{ApiError, ApiErrorResponse, FieldError};
 pub use history::{

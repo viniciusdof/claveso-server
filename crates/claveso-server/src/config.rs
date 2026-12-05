@@ -24,6 +24,8 @@ pub struct Config {
 
     pub streaming: StreamingConfig,
 
+    pub connectors: ConnectorsConfig,
+
     #[serde(skip)]
     pub file: Option<PathBuf>,
 }
@@ -150,6 +152,13 @@ impl Default for StreamingConfig {
             ffmpeg_path: PathBuf::from("ffmpeg"),
         }
     }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ConnectorsConfig {
+    /// The operator's hard off for every connector request.
+    pub outbound: bool,
 }
 
 impl Config {
@@ -309,6 +318,12 @@ fn apply_env_overrides(
         "CLAVESO_STREAMING_FFMPEG_PATH",
         &mut config.streaming.ffmpeg_path,
         |value| Ok(PathBuf::from(value)),
+    )?;
+    override_from_env(
+        &env,
+        "CLAVESO_CONNECTORS_OUTBOUND",
+        &mut config.connectors.outbound,
+        parse_bool,
     )?;
     let filter_key = if env("CLAVESO_LOGGING_FILTER").is_some() {
         "CLAVESO_LOGGING_FILTER"
@@ -488,6 +503,7 @@ data_dir = "/srv/claveso"
                 ("CLAVESO_SERVER_PUBLIC_URL", "https://music.example.com"),
                 ("CLAVESO_STORAGE_DATA_DIR", "/srv/claveso"),
                 ("CLAVESO_STREAMING_FFMPEG_PATH", "/opt/ffmpeg"),
+                ("CLAVESO_CONNECTORS_OUTBOUND", "true"),
                 ("CLAVESO_LOGGING_FILTER", "debug"),
                 ("CLAVESO_LOGGING_FORMAT", "json"),
                 ("CLAVESO_OPENAPI_ENABLED", "false"),
@@ -507,6 +523,7 @@ data_dir = "/srv/claveso"
             openapi: OpenApiConfig { enabled },
             storage: StorageConfig { data_dir },
             streaming: StreamingConfig { ffmpeg_path },
+            connectors: ConnectorsConfig { outbound },
             file: _,
         } = config;
         let defaults = Config::default();
@@ -517,6 +534,7 @@ data_dir = "/srv/claveso"
         assert_ne!(public_url, defaults.server.public_url);
         assert_ne!(data_dir, defaults.storage.data_dir);
         assert_ne!(ffmpeg_path, defaults.streaming.ffmpeg_path);
+        assert_ne!(outbound, defaults.connectors.outbound);
         assert_ne!(filter, defaults.logging.filter);
         assert_ne!(format, defaults.logging.format);
         assert_ne!(enabled, defaults.openapi.enabled);

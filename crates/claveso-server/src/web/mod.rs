@@ -58,7 +58,7 @@ pub(crate) struct NavEntry {
     pub href: &'static str,
 }
 
-const ADMIN_NAV: [NavEntry; 4] = [
+const ADMIN_NAV: [NavEntry; 5] = [
     NavEntry {
         id: "dashboard",
         label: "Now",
@@ -75,13 +75,18 @@ const ADMIN_NAV: [NavEntry; 4] = [
         href: "/admin/libraries",
     },
     NavEntry {
+        id: "connectors",
+        label: "Connectors",
+        href: "/admin/connectors",
+    },
+    NavEntry {
         id: "settings",
         label: "Settings",
         href: "/admin/settings",
     },
 ];
 
-const ACCOUNT_NAV: [NavEntry; 6] = [
+const ACCOUNT_NAV: [NavEntry; 7] = [
     NavEntry {
         id: "overview",
         label: "Overview",
@@ -96,6 +101,11 @@ const ACCOUNT_NAV: [NavEntry; 6] = [
         id: "sessions",
         label: "Web sessions",
         href: "/account/sessions",
+    },
+    NavEntry {
+        id: "connections",
+        label: "Connections",
+        href: "/account/connections",
     },
     NavEntry {
         id: "preferences",

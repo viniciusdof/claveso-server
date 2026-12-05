@@ -7,16 +7,24 @@ version = "0.1.0"
 edition = "2024"
 
 [workspace.dependencies]
+claveso-connector = { path = "crates/claveso-connector" }
+claveso-connectors = { path = "crates/claveso-connectors" }
 claveso-protocol = { path = "crates/claveso-protocol" }
 claveso-server = { path = "crates/claveso-server" }
 
+aes-gcm = { version = "0.11.1", default-features = false, features = [
+    "aes",
+    "alloc",
+] }
 argon2 = "0.6.0"
+async-trait = "0.1.92"
 askama = { version = "0.16.1", default-features = false, features = [
     "derive",
     "std",
     "urlencode",
 ] }
 axum = { version = "0.8.9", features = ["ws"] }
+base64 = "0.23.1"
 bytes = "1.12.2"
 getrandom = "0.4.3"
 futures-util = { version = "0.3.34", default-features = false, features = [
@@ -28,6 +36,8 @@ ferroid = { version = "3.1.1", default-features = false, features = [
     "std",
 ] }
 governor = { version = "0.10.4", default-features = false, features = ["std"] }
+hkdf = "0.13.0"
+hmac = "0.13.0"
 http-body-util = "0.1.5"
 ipnet = "2.12.3"
 json-patch = { version = "5.0.0", default-features = false }

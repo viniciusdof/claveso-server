@@ -271,3 +271,31 @@ CREATE TABLE settings_audit (
 ) STRICT;
 
 CREATE INDEX settings_audit_at_idx ON settings_audit (at);
+
+CREATE TABLE connectors (
+    id         TEXT    PRIMARY KEY,
+    enabled    INTEGER NOT NULL DEFAULT 0 CHECK (enabled IN (0, 1)),
+    config     TEXT    NOT NULL DEFAULT '{}' CHECK (json_valid(config)),
+    secrets    BLOB,
+    updated_at INTEGER NOT NULL
+) STRICT;
+
+CREATE TABLE connector_order (
+    capability   TEXT    NOT NULL,
+    connector_id TEXT    NOT NULL REFERENCES connectors (id) ON DELETE CASCADE,
+    position     INTEGER NOT NULL,
+    PRIMARY KEY (capability, connector_id)
+) STRICT, WITHOUT ROWID;
+
+CREATE TABLE connector_accounts (
+    user_id       INTEGER NOT NULL REFERENCES users (id) ON DELETE CASCADE,
+    connector_id  TEXT    NOT NULL REFERENCES connectors (id) ON DELETE CASCADE,
+    external_name TEXT,
+    credentials   BLOB    NOT NULL,
+    settings      TEXT    NOT NULL DEFAULT '{}' CHECK (json_valid(settings)),
+    send_listens  INTEGER NOT NULL DEFAULT 1 CHECK (send_listens IN (0, 1)),
+    status        TEXT    NOT NULL CHECK (status IN ('linked', 'needs_relink')),
+    linked_at     INTEGER NOT NULL,
+    last_error    TEXT,
+    PRIMARY KEY (user_id, connector_id)
+) STRICT, WITHOUT ROWID;

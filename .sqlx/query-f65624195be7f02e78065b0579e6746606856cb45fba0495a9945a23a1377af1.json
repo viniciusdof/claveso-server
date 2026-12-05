@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO connectors (id, enabled, config, updated_at)\n             VALUES (?1, ?2, '{}', ?3)\n             ON CONFLICT(id) DO UPDATE SET enabled = excluded.enabled, updated_at = excluded.updated_at",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": []
+  },
+  "hash": "f65624195be7f02e78065b0579e6746606856cb45fba0495a9945a23a1377af1"
+}

@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO connectors (id, enabled, config, updated_at)\n                 VALUES (?1, 0, '{}', ?2)\n                 ON CONFLICT(id) DO NOTHING",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": []
+  },
+  "hash": "361642ff7d923a5d1133f3b7b76286a8a4f14d2af8c5e3184a42b7877cf956bb"
+}

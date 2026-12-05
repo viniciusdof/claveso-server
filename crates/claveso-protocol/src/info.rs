@@ -2,6 +2,8 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::connector::EnabledConnector;
+
 /// Health probe status.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
@@ -73,6 +75,8 @@ pub struct ServerInfo {
     pub transcode_profiles: Vec<TranscodeProfile>,
     /// Cover sizes the server renders, in pixels of the longest side.
     pub cover_sizes: Vec<u32>,
+    /// Enabled connectors and their capabilities.
+    pub connectors: Vec<EnabledConnector>,
     /// Enabled features.
     pub features: ServerFeatures,
 }
@@ -95,6 +99,7 @@ mod tests {
                 bitrate_kbps: 128,
             }],
             cover_sizes: crate::limits::COVER_SIZES.to_vec(),
+            connectors: Vec::new(),
             features: ServerFeatures {
                 connect: true,
                 transcoding: false,

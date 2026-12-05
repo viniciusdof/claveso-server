@@ -5,13 +5,19 @@ edition.workspace = true
 publish = false
 
 [dependencies]
+aes-gcm.workspace = true
 argon2.workspace = true
 askama.workspace = true
 axum.workspace = true
+base64.workspace = true
+claveso-connector.workspace = true
+claveso-connectors.workspace = true
 claveso-protocol = { workspace = true, features = ["openapi"] }
 getrandom.workspace = true
 ferroid.workspace = true
 governor.workspace = true
+hkdf.workspace = true
+hmac.workspace = true
 ipnet.workspace = true
 ignore.workspace = true
 json-patch.workspace = true
@@ -20,6 +26,7 @@ lofty.workspace = true
 opentelemetry.workspace = true
 opentelemetry-otlp.workspace = true
 opentelemetry_sdk.workspace = true
+reqwest.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true

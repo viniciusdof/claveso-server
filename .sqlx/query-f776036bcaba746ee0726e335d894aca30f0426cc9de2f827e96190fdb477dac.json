@@ -1,0 +1,110 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT connector_id, external_name, credentials, settings, send_listens, status, linked_at, last_error\n             FROM connector_accounts WHERE user_id = ?1",
+  "describe": {
+    "columns": [
+      {
+        "name": "connector_id",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "connector_accounts",
+            "name": "connector_id"
+          }
+        }
+      },
+      {
+        "name": "external_name",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "connector_accounts",
+            "name": "external_name"
+          }
+        }
+      },
+      {
+        "name": "credentials",
+        "ordinal": 2,
+        "type_info": "Blob",
+        "origin": {
+          "Table": {
+            "table": "connector_accounts",
+            "name": "credentials"
+          }
+        }
+      },
+      {
+        "name": "settings",
+        "ordinal": 3,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "connector_accounts",
+            "name": "settings"
+          }
+        }
+      },
+      {
+        "name": "send_listens",
+        "ordinal": 4,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "connector_accounts",
+            "name": "send_listens"
+          }
+        }
+      },
+      {
+        "name": "status",
+        "ordinal": 5,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "connector_accounts",
+            "name": "status"
+          }
+        }
+      },
+      {
+        "name": "linked_at",
+        "ordinal": 6,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "connector_accounts",
+            "name": "linked_at"
+          }
+        }
+      },
+      {
+        "name": "last_error",
+        "ordinal": 7,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "connector_accounts",
+            "name": "last_error"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false,
+      true,
+      false,
+      false,
+      false,
+      false,
+      false,
+      true
+    ]
+  },
+  "hash": "f776036bcaba746ee0726e335d894aca30f0426cc9de2f827e96190fdb477dac"
+}

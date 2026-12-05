@@ -1,0 +1,38 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT capability, connector_id FROM connector_order ORDER BY position",
+  "describe": {
+    "columns": [
+      {
+        "name": "capability",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "connector_order",
+            "name": "capability"
+          }
+        }
+      },
+      {
+        "name": "connector_id",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "connector_order",
+            "name": "connector_id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 0
+    },
+    "nullable": [
+      false,
+      false
+    ]
+  },
+  "hash": "f070015d55fc536dfd1dd62d2b6dafb460b776f5cd20694cf29bbeba9212e209"
+}

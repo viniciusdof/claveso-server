@@ -70,6 +70,8 @@ pub struct Metrics {
     history: opentelemetry::metrics::Counter<u64>,
     playlist_edits: opentelemetry::metrics::Counter<u64>,
     settings_updates: opentelemetry::metrics::Counter<u64>,
+    connector_requests: opentelemetry::metrics::Counter<u64>,
+    connector_duration: opentelemetry::metrics::Histogram<f64>,
     maintenance: opentelemetry::metrics::Counter<u64>,
     artwork_cache: opentelemetry::metrics::Gauge<u64>,
 }
@@ -162,6 +164,20 @@ impl Metrics {
             settings_updates: meter
                 .u64_counter("claveso.settings.updates")
                 .with_description("Server setting changes, by group")
+                .build(),
+            connector_requests: meter
+                .u64_counter("claveso.connector.requests")
+                .with_description(
+                    "Connector capability calls, by connector, capability and outcome",
+                )
+                .build(),
+            connector_duration: meter
+                .f64_histogram("claveso.connector.duration")
+                .with_unit("s")
+                .with_description("Duration of connector capability calls")
+                .with_boundaries(vec![
+                    0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0, 10.0, 15.0,
+                ])
                 .build(),
             maintenance: meter
                 .u64_counter("claveso.maintenance.runs")
@@ -388,6 +404,23 @@ impl Metrics {
                 group,
             )],
         );
+    }
+
+    pub fn connector_call(
+        &self,
+        connector: &str,
+        capability: &'static str,
+        outcome: &'static str,
+        elapsed: Duration,
+    ) {
+        let attributes = [
+            opentelemetry::KeyValue::new("claveso.connector.id", connector.to_owned()),
+            opentelemetry::KeyValue::new("claveso.connector.capability", capability),
+            opentelemetry::KeyValue::new("claveso.connector.outcome", outcome),
+        ];
+        self.connector_requests.add(1, &attributes);
+        self.connector_duration
+            .record(elapsed.as_secs_f64(), &attributes);
     }
 
     pub fn sign_in(&self, channel: SignInChannel, outcome: SignInOutcome) {

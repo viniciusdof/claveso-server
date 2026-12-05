@@ -2,6 +2,7 @@ pub mod auth;
 pub mod catalog;
 pub mod client_ip;
 pub mod connect;
+pub mod connectors;
 pub mod error;
 pub mod health;
 pub mod history;
@@ -64,7 +65,8 @@ impl Modify for SecurityAddon {
         (name = "streaming", description = "Audio delivery"),
         (name = "connect", description = "Real-time playback sessions, shared devices and Jams"),
         (name = "history", description = "Listening history"),
-        (name = "playlists", description = "The user's playlists")
+        (name = "playlists", description = "The user's playlists"),
+        (name = "connectors", description = "External services linked to the user's account")
     )
 )]
 pub struct ApiDoc;
@@ -118,6 +120,13 @@ pub fn build_router(state: AppState) -> Result<Router, ServerError> {
         .routes(routes!(catalog::search))
         .routes(routes!(playlists::list, playlists::create))
         .routes(routes!(playlists::get, playlists::patch, playlists::delete))
+        .routes(routes!(connectors::list_connectors))
+        .routes(routes!(connectors::list_connections))
+        .routes(routes!(
+            connectors::update_connection,
+            connectors::unlink_connection
+        ))
+        .routes(routes!(connectors::authorize_connection))
         .with_state(state)
         .split_for_parts();
 
