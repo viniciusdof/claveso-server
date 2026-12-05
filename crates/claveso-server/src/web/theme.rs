@@ -1,10 +1,10 @@
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) struct Theme {
+pub(crate) struct Theme {
     pub id: &'static str,
     pub label: &'static str,
 }
 
-pub(super) const THEMES: [Theme; 3] = [
+pub(crate) const THEMES: [Theme; 3] = [
     Theme {
         id: "terminal",
         label: "Terminal (system)",
@@ -19,11 +19,11 @@ pub(super) const THEMES: [Theme; 3] = [
     },
 ];
 
-pub(super) const DEFAULT: &str = "terminal";
+pub(crate) const DEFAULT: &str = "terminal";
 
 /// Every theme defines all of these, so a template never meets an unset token.
 #[cfg(test)]
-pub(super) const TOKENS: [&str; 20] = [
+pub(crate) const TOKENS: [&str; 20] = [
     "--bg",
     "--panel",
     "--well",
@@ -46,12 +46,12 @@ pub(super) const TOKENS: [&str; 20] = [
     "color-scheme",
 ];
 
-pub(super) fn find(id: &str) -> Option<&'static Theme> {
+pub(crate) fn find(id: &str) -> Option<&'static Theme> {
     THEMES.iter().find(|theme| theme.id == id)
 }
 
 /// A stored id that is no longer registered falls back to the default.
-pub(super) fn resolve(preference: Option<&str>) -> &'static str {
+pub(crate) fn resolve(preference: Option<&str>) -> &'static str {
     preference.and_then(find).map_or(DEFAULT, |theme| theme.id)
 }
 
@@ -87,7 +87,7 @@ mod tests {
 
     #[test]
     fn every_registered_theme_defines_every_token() {
-        let css = include_str!("../../static/admin.css");
+        let css = include_str!("../../static/web.css");
         let rules = declarations(css);
         for theme in THEMES {
             let declared = rules

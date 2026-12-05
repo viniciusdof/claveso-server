@@ -1,4 +1,4 @@
-{% extends "admin/layout/base.html" %}
+{% extends "web/base.html" %}
 {% block title %}Music folder{% endblock %}
 {% block content %}
 <p class="mono mb-8 font-semibold tracking-tight">claveso</p>
@@ -8,7 +8,6 @@
   {% endfor %}
 </ol>
 <h1>Where's your music?</h1>
-<p class="mt-2 max-w-[62ch] text-soft">Point Claveso at a folder of music on this server. It only reads it.</p>
 {% if let Some(error) = error %}<p class="alert-error" role="alert" tabindex="-1">{{ error }}</p>{% endif %}
 <form method="post" action="/admin/welcome/folder" class="mt-7 space-y-5" x-data="folderPicker({{ path_json }})">
   <label class="label-f">Name

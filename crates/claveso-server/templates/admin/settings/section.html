@@ -1,9 +1,8 @@
-{% extends "admin/layout/base.html" %}
+{% extends "web/base.html" %}
 {% block title %}{{ title }}{% endblock %}
 {% block content %}
 <header class="border-b border-line pb-4">
   <h1>Settings</h1>
-  <p class="mt-2 max-w-[62ch] text-soft">How Claveso scans, splits tags, streams and keeps users signed in.</p>
 </header>
 <div class="mt-6 grid gap-8 lg:grid-cols-[190px_1fr] lg:gap-12">
   <nav aria-label="Settings sections" class="flex flex-wrap gap-x-5 gap-y-1 lg:flex-col lg:gap-0.5">
@@ -13,7 +12,6 @@
   </nav>
   <div>
     <h2 class="mb-1 text-lg font-semibold">{{ title }}</h2>
-    <p class="max-w-[62ch] text-soft{% if last_change.is_none() %} mb-6{% endif %}">{{ lede }}</p>
     {% if let Some((at, who)) = last_change %}<p class="mono mt-2 mb-6 text-xs text-faint">Last changed {{ at }} by {{ who }} · <a href="/admin/settings/history?section={{ active }}" class="text-soft">history</a></p>{% endif %}
     {% if saved %}<p class="mono mb-4 text-sm text-ok" role="status">Saved.</p>{% endif %}
     {% if let Some(error) = error %}<p class="alert-error" role="alert" tabindex="-1">{{ error }}</p>{% endif %}
@@ -53,7 +51,7 @@
       {% if samples.is_empty() %}
       <div class="mt-8 rounded-ui border border-dashed border-faint p-5">
         <h3 class="mb-1">From your library</h3>
-        <p class="text-soft">No artist tag in your library holds several names yet, so there is nothing to preview. The next scan picks new tags up.</p>
+        <p class="text-soft">No artist tag in your library splits into several names yet. The next scan will show new ones here.</p>
       </div>
       {% else %}
       <div class="mt-8 rounded-ui border border-line bg-panel p-5">

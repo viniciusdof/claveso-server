@@ -1,0 +1,33 @@
+{% extends "web/base.html" %}
+{% block title %}Devices{% endblock %}
+{% block content %}
+<nav aria-label="Breadcrumb" class="mono mb-2 text-xs text-faint"><a href="/account" class="text-faint">Account</a> /</nav>
+<header class="border-b border-line pb-4">
+  <h1>Devices</h1>
+</header>
+
+<ul class="rows mt-4">
+  {% for device in devices %}
+  <li class="flex flex-wrap items-center gap-3 py-3">
+    <div class="min-w-0 flex-1">
+      <b class="font-medium">{{ device.name }}</b>{% if device.shared %} <span class="badge badge-accent">shared</span>{% endif %}
+      <span class="block text-xs text-soft">signed in {{ device.created }}, last seen {{ device.last_seen }}{% if device.shared %}; everyone can play on it{% endif %}</span>
+    </div>
+    <form method="post" action="/account/devices/{{ device.id }}/rename" class="flex items-center gap-2">
+      <label class="sr-only" for="name-{{ device.id }}">New name for {{ device.name }}</label>
+      <input id="name-{{ device.id }}" class="field mt-0 w-36 py-1.5" name="name" value="{{ device.name }}" maxlength="100" required>
+      <button type="submit" class="btn btn-sm">Rename</button>
+    </form>
+    <form method="post" action="/account/devices/{{ device.id }}/shared">
+      <input type="hidden" name="shared" value="{% if device.shared %}false{% else %}true{% endif %}">
+      <button type="submit" class="btn btn-sm">{% if device.shared %}Stop sharing{% else %}Share with everyone{% endif %}</button>
+    </form>
+    <form method="post" action="/account/devices/{{ device.id }}/revoke" x-data @submit.prevent="$store.confirm.ask($el, 'Sign {{ device.name }} out? It will need to sign in again.', 'Sign device out')">
+      <button type="submit" class="btn btn-sm">Sign out</button>
+    </form>
+  </li>
+  {% else %}
+  <li class="py-3 text-soft">No devices signed in.</li>
+  {% endfor %}
+</ul>
+{% endblock %}

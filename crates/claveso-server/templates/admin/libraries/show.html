@@ -1,4 +1,4 @@
-{% extends "admin/layout/base.html" %}
+{% extends "web/base.html" %}
 {% import "admin/components/access_switch.html" as access %}
 {% block title %}{{ library.name }}{% endblock %}
 {% block content %}
@@ -24,7 +24,7 @@
   </figure>
   {% endfor %}
 </div>
-<p class="hint">Drop a cover.jpg or folder.jpg next to the files and scan again.{% if coverless_more > 0 %} And {{ coverless_more }} more like these.{% endif %}</p>
+<p class="hint">Add a cover.jpg or folder.jpg next to the files, then scan again.{% if coverless_more > 0 %} {{ coverless_more }} more albums have no cover.{% endif %}</p>
 {% endif %}
 
 <div class="mt-8 grid gap-10 lg:grid-cols-2">
@@ -67,8 +67,8 @@
 </div>
 
 <section class="mt-10 flex flex-wrap items-center justify-between gap-4 rounded-ui border border-warn/30 p-4">
-  <div><b>Delete {{ library.name }}</b><p class="text-sm text-soft">Removes the library and everything indexed from it. Files on disk are not touched.</p></div>
-  <form method="post" action="/admin/libraries/{{ library.id }}/delete" x-data @submit.prevent="$store.confirm.ask($el, 'Delete {{ library.name }} and everything indexed from it? Files on disk are not touched.', 'Delete library')">
+  <div><b>Delete {{ library.name }}</b><p class="text-sm text-soft">Removes the library and everything indexed from it. Your files stay on disk.</p></div>
+  <form method="post" action="/admin/libraries/{{ library.id }}/delete" x-data @submit.prevent="$store.confirm.ask($el, 'Delete {{ library.name }} and everything indexed from it? Your files stay on disk.', 'Delete library')">
     <button type="submit" class="btn btn-danger">Delete library</button>
   </form>
 </section>

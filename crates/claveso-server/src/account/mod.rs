@@ -1,0 +1,653 @@
+use askama::Template;
+use axum::extract::{Path, Query, State};
+use axum::http::StatusCode;
+use axum::middleware::{from_fn, from_fn_with_state};
+use axum::response::{IntoResponse, Redirect, Response};
+use axum::routing::{get, post};
+use axum::{Form, Router};
+use serde::Deserialize;
+
+use crate::auth::{AuthError, Keep};
+use crate::http::error::HttpError;
+use crate::state::AppState;
+use crate::web::{self, Shell, SignedIn, capitalize, format_utc, parse_day, render};
+
+pub fn router(state: AppState) -> Router {
+    Router::new()
+        .route("/account", get(overview))
+        .route(
+            "/account/password",
+            get(password_page).post(password_submit),
+        )
+        .route("/account/devices", get(devices_page))
+        .route("/account/devices/{id}/rename", post(rename_device))
+        .route("/account/devices/{id}/revoke", post(revoke_device))
+        .route("/account/devices/{id}/shared", post(share_device))
+        .route("/account/sessions", get(sessions_page))
+        .route("/account/sessions/others", post(end_other_sessions))
+        .route("/account/sessions/{id}/revoke", post(end_session))
+        .route(
+            "/account/preferences",
+            get(preferences_page).post(preferences_submit),
+        )
+        .route("/account/history", get(history_page).post(delete_history))
+        .layer(from_fn(web::require_sign_in))
+        .layer(from_fn_with_state(state.clone(), web::load_sign_in))
+        .layer(from_fn_with_state(state.clone(), web::reject_cross_site))
+        .with_state(state)
+}
+
+#[derive(Template)]
+#[template(path = "account/overview.html")]
+struct OverviewPage {
+    shell: Shell,
+    libraries: Vec<String>,
+    devices: usize,
+    sessions: usize,
+}
+
+async fn overview(State(state): State<AppState>, user: SignedIn) -> Response {
+    let found = tokio::try_join!(
+        async {
+            state
+                .libraries()
+                .accessible(user.user.user_id)
+                .await
+                .map_err(HttpError::from)
+        },
+        async {
+            state
+                .auth()
+                .devices(user.user.user_id)
+                .await
+                .map_err(HttpError::from)
+        },
+        async {
+            state
+                .auth()
+                .web_sign_ins(user.user.user_id)
+                .await
+                .map_err(HttpError::from)
+        },
+    );
+    let (libraries, devices, sessions) = match found {
+        Ok(found) => found,
+        Err(err) => return err.into_response(),
+    };
+    render(
+        StatusCode::OK,
+        &OverviewPage {
+            shell: Shell::account(&user, "overview"),
+            libraries: libraries.into_iter().map(|library| library.name).collect(),
+            devices: devices.len(),
+            sessions: sessions.len(),
+        },
+    )
+}
+
+#[derive(Template)]
+#[template(path = "account/password.html")]
+struct PasswordPage {
+    shell: Shell,
+    min_password_chars: usize,
+    error: Option<String>,
+    changed: bool,
+}
+
+#[derive(Deserialize)]
+struct PasswordForm {
+    #[serde(default)]
+    current_password: String,
+    #[serde(default)]
+    new_password: String,
+}
+
+async fn password_page(
+    State(state): State<AppState>,
+    user: SignedIn,
+    Query(query): Query<ChangedQuery>,
+) -> Response {
+    render(
+        StatusCode::OK,
+        &PasswordPage {
+            shell: Shell::account(&user, "password"),
+            min_password_chars: state.auth().min_password_chars(),
+            error: None,
+            changed: query.changed,
+        },
+    )
+}
+
+async fn password_submit(
+    State(state): State<AppState>,
+    user: SignedIn,
+    Form(form): Form<PasswordForm>,
+) -> Response {
+    let result = state
+        .auth()
+        .change_password(
+            user.user.user_id,
+            &user.user.username,
+            &form.current_password,
+            &form.new_password,
+            Keep::WebSignIn(user.user.sign_in_id),
+        )
+        .await;
+    match result {
+        Ok(()) => Redirect::to("/account/password?changed=true").into_response(),
+        Err(err @ (AuthError::WrongCredentials | AuthError::PasswordTooShort(_))) => {
+            let message = match err {
+                AuthError::WrongCredentials => "The current password does not match.".to_owned(),
+                err => capitalize(&err.to_string()),
+            };
+            render(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                &PasswordPage {
+                    shell: Shell::account(&user, "password"),
+                    min_password_chars: state.auth().min_password_chars(),
+                    error: Some(message),
+                    changed: false,
+                },
+            )
+        }
+        Err(err) => HttpError::from(err).into_response(),
+    }
+}
+
+struct DeviceRow {
+    id: i64,
+    name: String,
+    shared: bool,
+    created: String,
+    last_seen: String,
+}
+
+#[derive(Template)]
+#[template(path = "account/devices.html")]
+struct DevicesPage {
+    shell: Shell,
+    devices: Vec<DeviceRow>,
+}
+
+async fn devices_page(State(state): State<AppState>, user: SignedIn) -> Response {
+    match state.auth().devices(user.user.user_id).await {
+        Ok(devices) => render(
+            StatusCode::OK,
+            &DevicesPage {
+                shell: Shell::account(&user, "devices"),
+                devices: devices
+                    .into_iter()
+                    .map(|device| DeviceRow {
+                        id: device.id,
+                        name: device.name,
+                        shared: device.shared,
+                        created: format_utc(device.created_at),
+                        last_seen: device
+                            .last_seen_at
+                            .map_or_else(|| "never".to_owned(), format_utc),
+                    })
+                    .collect(),
+            },
+        ),
+        Err(err) => HttpError::from(err).into_response(),
+    }
+}
+
+#[derive(Deserialize)]
+struct RenameForm {
+    #[serde(default)]
+    name: String,
+}
+
+async fn rename_device(
+    State(state): State<AppState>,
+    user: SignedIn,
+    Path(device_id): Path<i64>,
+    Form(form): Form<RenameForm>,
+) -> Response {
+    match state
+        .auth()
+        .rename_device(user.user.user_id, device_id, &form.name)
+        .await
+    {
+        Ok(Some(_)) => Redirect::to("/account/devices").into_response(),
+        Ok(None) => HttpError::not_found("Device not found").into_response(),
+        Err(err @ AuthError::InvalidDeviceName) => HttpError::new(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "invalid_device_name",
+            capitalize(&err.to_string()),
+        )
+        .into_response(),
+        Err(err) => HttpError::from(err).into_response(),
+    }
+}
+
+async fn revoke_device(
+    State(state): State<AppState>,
+    user: SignedIn,
+    Path(device_id): Path<i64>,
+) -> Response {
+    match state
+        .auth()
+        .revoke_device(user.user.user_id, device_id)
+        .await
+    {
+        Ok(true) => Redirect::to("/account/devices").into_response(),
+        Ok(false) => HttpError::not_found("Device not found").into_response(),
+        Err(err) => HttpError::from(err).into_response(),
+    }
+}
+
+#[derive(Deserialize)]
+struct SharedForm {
+    shared: bool,
+}
+
+async fn share_device(
+    State(state): State<AppState>,
+    user: SignedIn,
+    Path(device_id): Path<i64>,
+    Form(form): Form<SharedForm>,
+) -> Response {
+    match state
+        .auth()
+        .set_shared(user.user.user_id, device_id, form.shared)
+        .await
+    {
+        Ok(true) => {
+            state.connect().set_shared(device_id, form.shared);
+            Redirect::to("/account/devices").into_response()
+        }
+        Ok(false) => HttpError::not_found("Device not found").into_response(),
+        Err(err) => HttpError::from(err).into_response(),
+    }
+}
+
+struct SessionRow {
+    id: i64,
+    created: String,
+    expires: String,
+    current: bool,
+}
+
+#[derive(Template)]
+#[template(path = "account/sessions.html")]
+struct SessionsPage {
+    shell: Shell,
+    sessions: Vec<SessionRow>,
+}
+
+async fn sessions_page(State(state): State<AppState>, user: SignedIn) -> Response {
+    match state.auth().web_sign_ins(user.user.user_id).await {
+        Ok(sessions) => render(
+            StatusCode::OK,
+            &SessionsPage {
+                shell: Shell::account(&user, "sessions"),
+                sessions: sessions
+                    .into_iter()
+                    .map(|session| SessionRow {
+                        id: session.id,
+                        created: format_utc(session.created_at),
+                        expires: format_utc(session.expires_at),
+                        current: session.id == user.user.sign_in_id,
+                    })
+                    .collect(),
+            },
+        ),
+        Err(err) => HttpError::from(err).into_response(),
+    }
+}
+
+async fn end_session(
+    State(state): State<AppState>,
+    user: SignedIn,
+    Path(session_id): Path<i64>,
+) -> Response {
+    match state
+        .auth()
+        .end_web_sign_in_by_id(user.user.user_id, session_id)
+        .await
+    {
+        Ok(true) if session_id == user.user.sign_in_id => Redirect::to("/sign-in").into_response(),
+        Ok(true) => Redirect::to("/account/sessions").into_response(),
+        Ok(false) => HttpError::not_found("Session not found").into_response(),
+        Err(err) => HttpError::from(err).into_response(),
+    }
+}
+
+async fn end_other_sessions(State(state): State<AppState>, user: SignedIn) -> Response {
+    match state
+        .auth()
+        .end_other_web_sign_ins(user.user.user_id, Some(user.user.sign_in_id))
+        .await
+    {
+        Ok(_) => Redirect::to("/account/sessions").into_response(),
+        Err(err) => HttpError::from(err).into_response(),
+    }
+}
+
+#[derive(Deserialize)]
+struct SavedQuery {
+    #[serde(default)]
+    saved: bool,
+}
+
+#[derive(Deserialize)]
+struct ChangedQuery {
+    #[serde(default)]
+    changed: bool,
+}
+
+#[derive(Template)]
+#[template(path = "account/preferences.html")]
+struct PreferencesPage {
+    shell: Shell,
+    theme: &'static str,
+    saved: bool,
+}
+
+async fn preferences_page(user: SignedIn, Query(query): Query<SavedQuery>) -> Response {
+    render(
+        StatusCode::OK,
+        &PreferencesPage {
+            shell: Shell::account(&user, "preferences"),
+            theme: crate::web::theme::resolve(user.user.theme.as_deref()),
+            saved: query.saved,
+        },
+    )
+}
+
+#[derive(Deserialize)]
+struct PreferencesForm {
+    theme: String,
+}
+
+/// The shell menu posts here too, so it answers a plain form with a redirect.
+async fn preferences_submit(
+    State(state): State<AppState>,
+    user: SignedIn,
+    Form(form): Form<PreferencesForm>,
+) -> Response {
+    let Some(theme) = crate::web::theme::find(&form.theme) else {
+        return HttpError::new(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "unknown_theme",
+            "Unknown theme",
+        )
+        .into_response();
+    };
+    let stored = (theme.id != crate::web::theme::DEFAULT).then_some(theme.id);
+    match state
+        .auth()
+        .set_preferences(user.user.user_id, stored)
+        .await
+    {
+        Ok(()) => Redirect::to("/account/preferences?saved=true").into_response(),
+        Err(err) => HttpError::from(err).into_response(),
+    }
+}
+
+#[derive(Deserialize)]
+struct HistoryQuery {
+    #[serde(default)]
+    deleted: Option<i64>,
+}
+
+#[derive(Template)]
+#[template(path = "account/history.html")]
+struct HistoryPage {
+    shell: Shell,
+    entries: i64,
+    retention_days: u32,
+    deleted: Option<String>,
+}
+
+async fn history_page(
+    State(state): State<AppState>,
+    user: SignedIn,
+    Query(query): Query<HistoryQuery>,
+) -> Response {
+    let entries = match state.history().count_own(user.user.user_id).await {
+        Ok(entries) => entries,
+        Err(err) => return HttpError::from(err).into_response(),
+    };
+    render(
+        StatusCode::OK,
+        &HistoryPage {
+            shell: Shell::account(&user, "history"),
+            entries,
+            retention_days: state.settings().current().history.retention_days,
+            deleted: query.deleted.map(|deleted| {
+                format!(
+                    "Deleted {deleted} entr{}.",
+                    if deleted == 1 { "y" } else { "ies" }
+                )
+            }),
+        },
+    )
+}
+
+#[derive(Deserialize)]
+struct DeleteHistoryForm {
+    #[serde(default)]
+    before: String,
+}
+
+async fn delete_history(
+    State(state): State<AppState>,
+    user: SignedIn,
+    Form(form): Form<DeleteHistoryForm>,
+) -> Response {
+    let before = if form.before.trim().is_empty() {
+        None
+    } else {
+        match parse_day(form.before.trim()) {
+            Some(before) => Some(before),
+            None => {
+                return HttpError::new(
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                    "invalid_date",
+                    "Enter a date like 2026-12-05",
+                )
+                .into_response();
+            }
+        }
+    };
+    match state.history().delete_own(user.user.user_id, before).await {
+        Ok(deleted) => {
+            let deleted = i64::try_from(deleted).unwrap_or(i64::MAX);
+            Redirect::to(&format!("/account/history?deleted={deleted}")).into_response()
+        }
+        Err(err) => HttpError::from(err).into_response(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::Config;
+    use crate::web::tests::{get_with, location, post_form, send, signed_in};
+
+    #[tokio::test]
+    async fn pages_render_for_a_signed_in_user() {
+        let (app, _, cookie) = signed_in(Config::default()).await;
+        let me = Some(cookie.as_str());
+        for page in [
+            "/account",
+            "/account/devices",
+            "/account/sessions",
+            "/account/preferences",
+            "/account/history",
+            "/account/password",
+        ] {
+            let (status, _, html) = send(&app, get_with(page, me)).await;
+            assert_eq!(status, StatusCode::OK, "{page}");
+            assert!(html.contains("root"), "{page}");
+        }
+        let (status, _, _) = send(&app, get_with("/account", None)).await;
+        assert_eq!(status, StatusCode::SEE_OTHER);
+    }
+
+    #[tokio::test]
+    async fn a_password_change_keeps_this_browser_signed_in() {
+        let (app, state, cookie) = signed_in(Config::default()).await;
+        let me = Some(cookie.as_str());
+        let other = state
+            .auth()
+            .start_web_sign_in(state.auth().list_users().await.unwrap()[0].id)
+            .await
+            .unwrap();
+        let other = format!("claveso_web={other}");
+
+        let body = "current_password=wrong&new_password=password2";
+        let (status, _, html) = send(&app, post_form("/account/password", body, me)).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+        assert!(html.contains("does not match"), "{html}");
+
+        let body = "current_password=password1&new_password=password2";
+        let (status, headers, _) = send(&app, post_form("/account/password", body, me)).await;
+        assert_eq!(status, StatusCode::SEE_OTHER);
+        assert_eq!(location(&headers), "/account/password?changed=true");
+        let (status, _, _) = send(&app, get_with("/account", me)).await;
+        assert_eq!(status, StatusCode::OK, "this browser stays");
+        let (status, _, _) = send(&app, get_with("/account", Some(&other))).await;
+        assert_eq!(status, StatusCode::SEE_OTHER, "other browsers are out");
+    }
+
+    #[tokio::test]
+    async fn history_can_be_deleted_all_or_before_a_day() {
+        let (app, state, cookie) = signed_in(Config::default()).await;
+        let me = Some(cookie.as_str());
+        let root = state.auth().list_users().await.unwrap()[0].id;
+        for (id, day) in [(1_i64, "2026-01-01"), (2, "2026-06-01")] {
+            let started_at = parse_day(day).unwrap();
+            sqlx::query(
+                "INSERT INTO history_entries
+                   (id, client_id, user_id, kind, started_at, listened_ms, created_at)
+                 VALUES (?1, randomblob(16), ?2, 'play', ?3, 1000, ?3)",
+            )
+            .bind(id)
+            .bind(root)
+            .bind(started_at)
+            .execute(state.db().pool())
+            .await
+            .unwrap();
+        }
+
+        let (_, headers, _) =
+            send(&app, post_form("/account/history", "before=2026-03-01", me)).await;
+        assert_eq!(location(&headers), "/account/history?deleted=1");
+        let (_, _, html) = send(&app, get_with("/account/history", me)).await;
+        assert!(html.contains("1 entry"), "{html}");
+
+        let (status, _, _) = send(&app, post_form("/account/history", "before=soon", me)).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+        let (_, headers, _) = send(&app, post_form("/account/history", "before=", me)).await;
+        assert_eq!(location(&headers), "/account/history?deleted=1");
+        let (_, _, html) = send(&app, get_with("/account/history", me)).await;
+        assert!(html.contains("No listening history yet"), "{html}");
+    }
+
+    #[tokio::test]
+    async fn the_preferences_form_needs_a_session() {
+        let (app, _, _) = signed_in(Config::default()).await;
+        let (status, headers, _) = send(
+            &app,
+            post_form("/account/preferences", "theme=terminal", None),
+        )
+        .await;
+        assert_eq!(status, StatusCode::SEE_OTHER);
+        assert_eq!(location(&headers), "/sign-in?next=%2Faccount%2Fpreferences");
+    }
+
+    #[tokio::test]
+    async fn devices_and_sessions_can_be_managed_from_the_account() {
+        let (app, state, cookie) = signed_in(Config::default()).await;
+        let me = Some(cookie.as_str());
+        let root = state.auth().list_users().await.unwrap()[0].id;
+        let (_, device) = state
+            .auth()
+            .sign_in("root", "password1", "kitchen")
+            .await
+            .unwrap();
+        let device_id = device.device_id;
+
+        let (status, headers, _) = send(
+            &app,
+            post_form(
+                &format!("/account/devices/{device_id}/rename"),
+                "name=Living%20room",
+                me,
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::SEE_OTHER);
+        assert_eq!(location(&headers), "/account/devices");
+        assert_eq!(
+            state.auth().devices(root).await.unwrap()[0].name,
+            "Living room"
+        );
+
+        let (status, _, _) = send(
+            &app,
+            post_form(
+                &format!("/account/devices/{device_id}/shared"),
+                "shared=true",
+                me,
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::SEE_OTHER);
+        assert!(state.auth().devices(root).await.unwrap()[0].shared);
+
+        let other = state.auth().start_web_sign_in(root).await.unwrap();
+        let (status, headers, _) = send(&app, post_form("/account/sessions/others", "", me)).await;
+        assert_eq!(status, StatusCode::SEE_OTHER);
+        assert_eq!(location(&headers), "/account/sessions");
+        let other_cookie = format!("claveso_web={other}");
+        let (status, _, _) = send(&app, get_with("/account", Some(&other_cookie))).await;
+        assert_eq!(status, StatusCode::SEE_OTHER, "the other browser is out");
+        let (status, _, _) = send(&app, get_with("/account", me)).await;
+        assert_eq!(status, StatusCode::OK, "this browser stays");
+
+        let last = state.auth().start_web_sign_in(root).await.unwrap();
+        let last_id = state
+            .auth()
+            .authenticate_web_sign_in(&last)
+            .await
+            .unwrap()
+            .sign_in_id;
+        let (status, headers, _) = send(
+            &app,
+            post_form(&format!("/account/sessions/{last_id}/revoke"), "", me),
+        )
+        .await;
+        assert_eq!(status, StatusCode::SEE_OTHER);
+        assert_eq!(location(&headers), "/account/sessions");
+        assert!(state.auth().authenticate_web_sign_in(&last).await.is_err());
+
+        let (status, _, _) = send(
+            &app,
+            post_form(&format!("/account/devices/{device_id}/revoke"), "", me),
+        )
+        .await;
+        assert_eq!(status, StatusCode::SEE_OTHER);
+        assert_eq!(state.auth().devices(root).await.unwrap().len(), 0);
+    }
+
+    #[tokio::test]
+    async fn preferences_are_the_ones_the_shell_shows() {
+        let (app, _, cookie) = signed_in(Config::default()).await;
+        let me = Some(cookie.as_str());
+        let (_, _, html) = send(&app, get_with("/account/preferences", me)).await;
+        assert!(html.contains(r#"data-theme="terminal""#), "{html}");
+
+        send(
+            &app,
+            post_form("/account/preferences", "theme=terminal-dark", me),
+        )
+        .await;
+        let (_, _, html) = send(&app, get_with("/account/preferences", me)).await;
+        assert!(html.contains(r#"data-theme="terminal-dark""#), "{html}");
+    }
+}

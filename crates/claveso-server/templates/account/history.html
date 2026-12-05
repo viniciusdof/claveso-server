@@ -1,0 +1,28 @@
+{% extends "web/base.html" %}
+{% block title %}History{% endblock %}
+{% block content %}
+<nav aria-label="Breadcrumb" class="mono mb-2 text-xs text-faint"><a href="/account" class="text-faint">Account</a> /</nav>
+<header class="border-b border-line pb-4">
+  <h1>History</h1>
+</header>
+
+{% if let Some(deleted) = deleted %}<p class="mono mt-6 text-sm text-ok" role="status">{{ deleted }}</p>{% endif %}
+
+<p class="mt-6 text-sm">{% if entries == 0 %}No listening history yet.{% else %}{{ entries }} entr{% if entries == 1 %}y{% else %}ies{% endif %}.{% endif %}</p>
+<p class="hint">{% if retention_days == 0 %}Nothing is deleted automatically; it stays until you delete it.{% else %}History older than {{ retention_days }} days is deleted automatically.{% endif %}</p>
+
+<section class="mt-8 max-w-md space-y-4 rounded-ui border border-warn/30 p-4">
+  <h2 class="text-base">Delete history</h2>
+  <form method="post" action="/account/history" class="flex flex-wrap items-end gap-2" x-data @submit.prevent="$store.confirm.ask($el, 'Delete every history entry before this day?', 'Delete')">
+    <div class="min-w-0 flex-1">
+      <label class="label-f" for="before">Before this day (UTC)</label>
+      <input id="before" class="field mono mt-0" name="before" type="date" required>
+    </div>
+    <button type="submit" class="btn btn-danger">Delete older entries</button>
+  </form>
+  <form method="post" action="/account/history" x-data @submit.prevent="$store.confirm.ask($el, 'Delete your whole listening history? This cannot be undone.', 'Delete all history')">
+    <input type="hidden" name="before" value="">
+    <button type="submit" class="btn btn-danger">Delete all history</button>
+  </form>
+</section>
+{% endblock %}

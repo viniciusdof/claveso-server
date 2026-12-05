@@ -1,4 +1,4 @@
-{% extends "admin/layout/base.html" %}
+{% extends "web/base.html" %}
 {% block title %}Change history{% endblock %}
 {% block content %}
 <header class="border-b border-line pb-4">
@@ -8,7 +8,6 @@
   <a href="/admin/settings" class="mono text-xs text-soft no-underline hover:text-fg">← Settings</a>
   {% endif %}
   <h1 class="mt-2">Change history</h1>
-  <p class="mt-2 max-w-[62ch] text-soft">{% if let Some((_, label)) = section %}Changes to {{ label }}, newest first. <a href="/admin/settings/history">Show every setting</a>{% else %}Every settings change, newest first.{% endif %}</p>
 </header>
 <div class="mt-6">
   {% if entries.is_empty() %}

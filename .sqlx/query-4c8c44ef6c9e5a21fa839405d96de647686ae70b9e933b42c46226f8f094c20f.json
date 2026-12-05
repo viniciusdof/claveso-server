@@ -1,6 +1,6 @@
 {
   "db_name": "SQLite",
-  "query": "SELECT s.id AS \"session_id!\", u.id AS \"user_id!\", u.username AS \"username!\",\n                      u.admin_theme, u.admin_shortcuts AS \"admin_shortcuts!: bool\"\n               FROM admin_sign_ins s\n               JOIN users u ON u.id = s.user_id\n               WHERE s.token_hash = ?1 AND s.expires_at > ?2 AND s.created_at + ?3 > ?2\n                 AND u.is_admin = 1",
+  "query": "SELECT s.id AS \"session_id!\", u.id AS \"user_id!\", u.username AS \"username!\",\n                      u.is_admin AS \"is_admin!: bool\", u.theme\n               FROM web_sign_ins s\n               JOIN users u ON u.id = s.user_id\n               WHERE s.token_hash = ?1 AND s.expires_at > ?2 AND s.created_at + ?3 > ?2",
   "describe": {
     "columns": [
       {
@@ -9,7 +9,7 @@
         "type_info": "Integer",
         "origin": {
           "Table": {
-            "table": "admin_sign_ins",
+            "table": "web_sign_ins",
             "name": "id"
           }
         }
@@ -37,24 +37,24 @@
         }
       },
       {
-        "name": "admin_theme",
+        "name": "is_admin!: bool",
         "ordinal": 3,
-        "type_info": "Text",
-        "origin": {
-          "Table": {
-            "table": "users",
-            "name": "admin_theme"
-          }
-        }
-      },
-      {
-        "name": "admin_shortcuts!: bool",
-        "ordinal": 4,
         "type_info": "Integer",
         "origin": {
           "Table": {
             "table": "users",
-            "name": "admin_shortcuts"
+            "name": "is_admin"
+          }
+        }
+      },
+      {
+        "name": "theme",
+        "ordinal": 4,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "users",
+            "name": "theme"
           }
         }
       }
@@ -66,9 +66,9 @@
       false,
       false,
       false,
-      true,
-      false
+      false,
+      true
     ]
   },
-  "hash": "1876292b1138cacfec5e735601b7fb85b456f0c04cc461e84defa16e6e92aec2"
+  "hash": "4c8c44ef6c9e5a21fa839405d96de647686ae70b9e933b42c46226f8f094c20f"
 }

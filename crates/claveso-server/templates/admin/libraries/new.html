@@ -1,9 +1,8 @@
-{% extends "admin/layout/base.html" %}
+{% extends "web/base.html" %}
 {% block title %}Add a library{% endblock %}
 {% block content %}
 <nav aria-label="Breadcrumb" class="mono mb-2 text-xs text-faint"><a href="/admin/libraries" class="text-faint">Libraries</a> /</nav>
 <h1>Add a library</h1>
-<p class="mt-2 max-w-[62ch] text-soft">A folder of music on this server. Claveso only reads it: nothing is moved or edited.</p>
 {% if let Some(error) = error %}<p class="alert-error" role="alert" tabindex="-1">{{ error }}</p>{% endif %}
 <form method="post" action="/admin/libraries" class="mt-8 max-w-2xl space-y-5" x-data="folderPicker({{ path_json }})">
   <label class="label-f">Name

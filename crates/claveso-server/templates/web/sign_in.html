@@ -1,11 +1,11 @@
-{% extends "admin/layout/base.html" %}
+{% extends "web/base.html" %}
 {% block title %}Sign in{% endblock %}
 {% block content %}
 <p class="mono mb-8 font-semibold tracking-tight">claveso</p>
 <h1>Sign in</h1>
-<p class="hint">to manage this server.</p>
 {% if let Some(error) = error %}<p class="alert-error" role="alert" tabindex="-1">{{ error }}</p>{% endif %}
-<form method="post" action="/admin/sign-in" class="mt-7 space-y-5" x-data="{ shown: false }">
+<form method="post" action="/sign-in" class="mt-7 space-y-5" x-data="{ shown: false }">
+  <input type="hidden" name="next" value="{{ next }}">
   <label class="label-f">Username
     <input class="field mono" name="username" value="{{ username }}" autocomplete="username" spellcheck="false" autocapitalize="none" required{% if error.is_none() %} autofocus{% endif %}>
   </label>

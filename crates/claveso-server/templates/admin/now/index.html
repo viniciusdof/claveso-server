@@ -1,11 +1,10 @@
-{% extends "admin/layout/base.html" %}
+{% extends "web/base.html" %}
 {% import "admin/components/ui.html" as ui %}
 {% block title %}Now{% endblock %}
 {% block content %}
 <header class="flex flex-wrap items-end justify-between gap-3 border-b border-line pb-4">
   <div>
     <h1>Now</h1>
-    <p class="mt-2 max-w-[62ch] text-soft">{{ today }}. {% if listening.is_empty() %}Nobody is listening.{% else %}{{ listening.len() }} listening.{% endif %} {{ tracks }} track{% if tracks != 1 %}s{% endif %} in {{ albums }} album{% if albums != 1 %}s{% endif %}.</p>
   </div>
 </header>
 

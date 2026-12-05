@@ -6,19 +6,19 @@
   },
   "fmt": {
     "include": [
-      "crates/claveso-server/static/admin.js",
+      "crates/claveso-server/static/web.js",
       "crates/claveso-server/static/split.js",
       "crates/claveso-server/static/components.js",
-      "crates/claveso-server/tests/admin/"
+      "crates/claveso-server/tests/web/"
     ],
     "lineWidth": 100
   },
   "lint": {
     "include": [
-      "crates/claveso-server/static/admin.js",
+      "crates/claveso-server/static/web.js",
       "crates/claveso-server/static/split.js",
       "crates/claveso-server/static/components.js",
-      "crates/claveso-server/tests/admin/"
+      "crates/claveso-server/tests/web/"
     ]
   }
 }

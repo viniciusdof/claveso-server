@@ -49,7 +49,7 @@ impl HttpError {
             ..Self::new(
                 StatusCode::TOO_MANY_REQUESTS,
                 "rate_limited",
-                "Too many attempts; retry later",
+                "Too many attempts. Try again later.",
             )
         }
     }

@@ -12,7 +12,7 @@ use crate::state::AppState;
 
 /// Shown under the wordmark; the base layout reads it too.
 #[must_use]
-pub(super) fn version() -> &'static str {
+pub(crate) fn version() -> &'static str {
     env!("CARGO_PKG_VERSION")
 }
 
@@ -20,7 +20,6 @@ pub(super) fn version() -> &'static str {
 #[template(path = "admin/now/index.html")]
 struct NowPage {
     shell: Shell,
-    today: String,
     tracks: i64,
     albums: i64,
     libraries: usize,
@@ -225,8 +224,7 @@ pub(super) async fn page(State(state): State<AppState>, admin: AdminSignIn) -> R
     render(
         StatusCode::OK,
         &NowPage {
-            shell: Shell::of(&admin, "dashboard"),
-            today: weekday(crate::db::now_ms()),
+            shell: Shell::admin(&admin, "dashboard"),
             tracks: totals.tracks,
             albums: totals.albums,
             libraries: libraries.len(),
@@ -365,21 +363,6 @@ pub(super) fn ago(at: i64, now: i64) -> String {
         1_440..=2_879 => "yesterday".to_owned(),
         _ => format!("{} days ago", minutes / 1_440),
     }
-}
-
-/// `Thursday evening`, as the overview opens.
-fn weekday(now: i64) -> String {
-    // 1970-01-01 was a Thursday.
-    let names = [
-        "Thursday",
-        "Friday",
-        "Saturday",
-        "Sunday",
-        "Monday",
-        "Tuesday",
-        "Wednesday",
-    ];
-    names[usize::try_from(now.div_euclid(86_400_000).rem_euclid(7)).unwrap_or(0)].to_owned()
 }
 
 pub(super) async fn listening_fragment(State(state): State<AppState>, _: AdminSignIn) -> Response {

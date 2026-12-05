@@ -1,4 +1,4 @@
-{% extends "admin/layout/base.html" %}
+{% extends "web/base.html" %}
 {% import "admin/components/ui.html" as ui %}
 {% block title %}Users{% endblock %}
 {% block content %}
@@ -6,7 +6,6 @@
 <header class="flex flex-wrap items-end justify-between gap-3 border-b border-line pb-4">
   <div>
     <h1>Users</h1>
-    <p class="mt-2 max-w-[62ch] text-soft">Who can sign in, what they can listen to, and where they are listening.</p>
   </div>
   <button type="button" class="btn btn-primary" @click="open = !open" :aria-expanded="open" aria-controls="add-user">Add user</button>
 </header>
@@ -45,7 +44,7 @@
           </label>
           {% endfor %}
         </div>
-        <p class="hint">They can change nothing here; just listen.</p>
+        <p class="hint">They can listen, but cannot change anything here.</p>
         {% endif %}
       </div>
     </div>
@@ -57,7 +56,7 @@
 </section>
 
 {% if users.is_empty() %}
-<p class="mt-6 text-soft">No users besides you.</p>
+<p class="mt-6 text-soft">Just you so far.</p>
 {% else %}
 <div class="mt-6 overflow-x-auto">
 <table class="tbl">

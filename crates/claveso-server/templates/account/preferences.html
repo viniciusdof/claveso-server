@@ -1,0 +1,25 @@
+{% extends "web/base.html" %}
+{% block title %}Preferences{% endblock %}
+{% block content %}
+<nav aria-label="Breadcrumb" class="mono mb-2 text-xs text-faint"><a href="/account" class="text-faint">Account</a> /</nav>
+<header class="border-b border-line pb-4">
+  <h1>Preferences</h1>
+</header>
+
+{% if saved %}<p class="mono mt-6 text-sm text-ok" role="status">Saved.</p>{% endif %}
+
+<form method="post" action="/account/preferences" class="mt-7 max-w-md space-y-6">
+  <fieldset>
+    <legend class="label-f">Theme</legend>
+    <div class="mt-2 grid gap-2">
+      {% for option in crate::web::theme::THEMES %}
+      <label class="check-card">
+        <input type="radio" name="theme" value="{{ option.id }}"{% if option.id == theme %} checked{% endif %}>
+        <span>{{ option.label }}</span>
+      </label>
+      {% endfor %}
+    </div>
+  </fieldset>
+  <button type="submit" class="btn btn-primary">Save preferences</button>
+</form>
+{% endblock %}

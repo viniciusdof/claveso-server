@@ -74,6 +74,8 @@ pub fn build_router(state: AppState) -> Result<Router, ServerError> {
     let openapi_enabled = state.config().openapi.enabled;
     let public_url = state.config().server.public_url.clone();
     let admin = crate::admin::router(state.clone());
+    let account = crate::account::router(state.clone());
+    let web = crate::web::router(state.clone());
     let observe = middleware::from_fn_with_state(state.clone(), observe::observe);
 
     let (router, api) = OpenApiRouter::with_openapi(ApiDoc::openapi())
@@ -86,6 +88,13 @@ pub fn build_router(state: AppState) -> Result<Router, ServerError> {
         .routes(routes!(auth::change_password))
         .routes(routes!(auth::list_devices))
         .routes(routes!(auth::revoke_device))
+        .routes(routes!(auth::rename_device))
+        .routes(routes!(auth::get_preferences, auth::set_preferences))
+        .routes(routes!(
+            auth::list_web_sessions,
+            auth::revoke_other_web_sessions
+        ))
+        .routes(routes!(auth::revoke_web_session))
         .routes(routes!(libraries::list))
         .routes(routes!(libraries::start_scan, libraries::scan_status))
         .routes(routes!(catalog::list_artists))
@@ -105,14 +114,14 @@ pub fn build_router(state: AppState) -> Result<Router, ServerError> {
         .routes(routes!(session::remove_member))
         .routes(routes!(session::end))
         .routes(routes!(session::leave))
-        .routes(routes!(history::record, history::list))
+        .routes(routes!(history::record, history::list, history::delete))
         .routes(routes!(catalog::search))
         .routes(routes!(playlists::list, playlists::create))
         .routes(routes!(playlists::get, playlists::patch, playlists::delete))
         .with_state(state)
         .split_for_parts();
 
-    let router = router.merge(admin);
+    let router = router.merge(admin).merge(account).merge(web);
     let mut api = api;
     if let Some(url) = &public_url {
         api.servers = Some(vec![utoipa::openapi::Server::new(url)]);

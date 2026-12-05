@@ -1,4 +1,4 @@
-{% extends "admin/layout/base.html" %}
+{% extends "web/base.html" %}
 {% import "admin/components/ui.html" as ui %}
 {% import "admin/components/access_switch.html" as access %}
 {% block title %}{{ user.username }}{% endblock %}
@@ -68,21 +68,19 @@
       {% endfor %}
     </ul>
 
-    {% if user.is_admin %}
-    <h2 class="mt-8 mb-3">Admin sign-ins <span class="text-faint">{{ sign_ins.len() }}</span></h2>
+    <h2 class="mt-8 mb-3">Web sessions <span class="text-faint">{{ sign_ins.len() }}</span></h2>
     <ul class="rows">
       {% for (id, started, expires) in sign_ins %}
       <li class="flex items-center gap-3 py-3">
-        <div class="min-w-0 flex-1"><span class="block text-sm">Started {{ started }}</span><span class="block text-xs text-soft">expires unless used by {{ expires }}</span></div>
-        <form method="post" action="/admin/users/{{ user.id }}/sign-ins/{{ id }}/revoke" x-data @submit.prevent="$store.confirm.ask($el, 'Sign this browser out of the admin? It will need to sign in again.', 'Sign out')">
+        <div class="min-w-0 flex-1"><span class="block text-sm">Started {{ started }}</span><span class="block text-xs text-soft">signs out after {{ expires }} unless used</span></div>
+        <form method="post" action="/admin/users/{{ user.id }}/sign-ins/{{ id }}/revoke" x-data @submit.prevent="$store.confirm.ask($el, 'Sign this browser out? It will need to sign in again.', 'Sign out')">
           <button type="submit" class="btn btn-sm">Sign out</button>
         </form>
       </li>
       {% else %}
-      <li class="py-3 text-soft">No admin sign-ins.</li>
+      <li class="py-3 text-soft">No web sessions.</li>
       {% endfor %}
     </ul>
-    {% endif %}
   </section>
 </div>
 

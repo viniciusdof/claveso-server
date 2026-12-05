@@ -12,7 +12,7 @@ setup:
     deno eval -A 'import { launch } from "@astral/astral"; (await launch()).close()'
     cp -n .env.example .env || true
 
-# Format Rust, TOML and admin JS sources.
+# Format Rust, TOML and web JS sources.
 fmt:
     cargo fmt --all
     taplo fmt
@@ -29,18 +29,18 @@ lint:
     cargo clippy --all-targets --all-features -- -D warnings
     deno lint
 
-# Compile the admin stylesheet with the Tailwind standalone CLI.
+# Compile the web stylesheet with the Tailwind standalone CLI.
 css *args:
-    tailwindcss -i crates/claveso-server/styles/admin.css -o crates/claveso-server/static/admin.css --minify {{args}}
+    tailwindcss -i crates/claveso-server/styles/web.css -o crates/claveso-server/static/web.css --minify {{args}}
 
-# Fail if the compiled admin stylesheet is out of date with its sources.
+# Fail if the compiled web stylesheet is out of date with its sources.
 css-check:
     #!/usr/bin/env bash
     set -euo pipefail
-    out="{{justfile_directory()}}/target/admin.css"
+    out="{{justfile_directory()}}/target/web.css"
     mkdir -p "$(dirname "$out")"
-    tailwindcss -i crates/claveso-server/styles/admin.css -o "$out" --minify 2>/dev/null
-    cmp -s "$out" crates/claveso-server/static/admin.css || { echo "static/admin.css is stale: run just css" >&2; exit 1; }
+    tailwindcss -i crates/claveso-server/styles/web.css -o "$out" --minify 2>/dev/null
+    cmp -s "$out" crates/claveso-server/static/web.css || { echo "static/web.css is stale: run just css" >&2; exit 1; }
 
 # Spell-check sources, comments, and identifiers.
 spell:
@@ -67,16 +67,16 @@ _sqlx-prepare flags:
     sqlx migrate run --source crates/claveso-server/migrations
     cargo sqlx prepare --workspace {{flags}} -- --all-targets --all-features
 
-# Run nextest, doctests, and admin JS unit tests.
+# Run nextest, doctests, and web JS unit tests.
 test:
     cargo nextest run --all-targets --all-features
     cargo test --doc --all-features
-    deno test crates/claveso-server/tests/admin/split_test.js crates/claveso-server/tests/admin/components_test.js
+    deno test crates/claveso-server/tests/web/split_test.js crates/claveso-server/tests/web/components_test.js
 
-# Run Astral browser tests for the admin UI against the compiled server.
+# Run Astral browser tests for the web UI against the compiled server.
 test-browser:
     cargo build -p claveso-server
-    deno test -A crates/claveso-server/tests/admin/browser_test.js
+    deno test -A crates/claveso-server/tests/web/browser_test.js
 
 # Coverage via cargo-llvm-cov; `min` enforces line percentage.
 cov min="0":

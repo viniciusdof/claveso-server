@@ -1,4 +1,4 @@
-{% extends "admin/layout/base.html" %}
+{% extends "web/base.html" %}
 {% import "admin/components/ui.html" as ui %}
 {% block title %}Users{% endblock %}
 {% block content %}
@@ -9,7 +9,6 @@
   {% endfor %}
 </ol>
 <h1>Who else listens?</h1>
-<p class="mt-2 max-w-[62ch] text-soft">Add a user for everyone else in your home. They sign in from their own app; you choose what they can listen to.</p>
 {% if let Some(name) = created %}<p class="mono mt-4 text-sm text-ok" role="status">{{ name }} is in. Add another, or finish.</p>{% endif %}
 {% if let Some(error) = error %}<p class="alert-error" role="alert" tabindex="-1">{{ error }}</p>{% endif %}
 <form method="post" action="/admin/welcome/users" class="mt-7 space-y-5" x-data="newPassword({{ min_password_chars }})">

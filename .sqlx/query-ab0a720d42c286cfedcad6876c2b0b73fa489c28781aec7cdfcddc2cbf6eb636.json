@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO web_sign_ins (id, user_id, token_hash, created_at, expires_at)\n             SELECT ?1, id, ?2, ?3, ?4 FROM users\n             WHERE id = ?5 AND (?6 IS NULL OR password_hash = ?6)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 6
+    },
+    "nullable": []
+  },
+  "hash": "ab0a720d42c286cfedcad6876c2b0b73fa489c28781aec7cdfcddc2cbf6eb636"
+}

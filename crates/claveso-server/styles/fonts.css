@@ -1,6 +1,6 @@
 @font-face {
   font-family: "Martian Mono";
-  src: url("/admin/static/vendor/martian-mono-5.3.0-latin-wdth.woff2") format("woff2");
+  src: url("/static/vendor/martian-mono-5.3.0-latin-wdth.woff2") format("woff2");
   font-weight: 100 800;
   font-stretch: 75% 112.5%;
   font-display: swap;
@@ -8,7 +8,7 @@
 
 @font-face {
   font-family: "Instrument Sans";
-  src: url("/admin/static/vendor/instrument-sans-5.3.0-latin-wght.woff2") format("woff2");
+  src: url("/static/vendor/instrument-sans-5.3.0-latin-wght.woff2") format("woff2");
   font-weight: 400 700;
   font-display: swap;
 }

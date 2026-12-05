@@ -15,7 +15,8 @@ pub mod playlist;
 use serde::{Deserialize, Serialize};
 
 pub use auth::{
-    ChangePasswordRequest, CurrentUser, Device, SignInRequest, SignInResponse, UpdateProfileRequest,
+    ChangePasswordRequest, CurrentUser, Device, Preferences, RenameDeviceRequest, SignInRequest,
+    SignInResponse, UpdateProfileRequest, WebSession,
 };
 pub use catalog::{
     Album, AlbumDetail, AlbumRef, Artist, ArtistDetail, ArtistListQuery, ArtistRef, CoverQuery,
@@ -29,7 +30,8 @@ pub use connect::{
 };
 pub use error::{ApiError, ApiErrorResponse, FieldError};
 pub use history::{
-    HistoryEntry, HistoryKind, HistoryReceipt, NewHistoryEntry, RecordHistoryRequest,
+    DeleteHistoryQuery, HistoryDeletion, HistoryEntry, HistoryKind, HistoryReceipt,
+    NewHistoryEntry, RecordHistoryRequest,
 };
 pub use id::Id;
 pub use info::{HealthResponse, HealthStatus, ServerFeatures, ServerInfo, TranscodeProfile};

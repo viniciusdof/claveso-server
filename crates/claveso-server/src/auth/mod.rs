@@ -1,16 +1,16 @@
-mod admin;
 pub mod password;
 pub mod token;
 mod users;
+mod web;
 
-pub use admin::{AdminSignInLimits, AdminSignInSummary, AdminUser};
-pub use users::{NewDevice, UserSummary};
+pub use users::{Keep, NewDevice, UserSummary};
+pub use web::{NewWebSignIn, Preferences, WebSignInLimits, WebSignInSummary, WebUser};
 
 use std::num::NonZeroUsize;
 use std::sync::Arc;
 use std::time::Duration;
 
-use claveso_protocol::limits::MAX_USERNAME_CHARS;
+use claveso_protocol::limits::{MAX_DEVICE_NAME_CHARS, MAX_USERNAME_CHARS};
 use thiserror::Error;
 use tokio::sync::Semaphore;
 use uuid::Uuid;
@@ -33,13 +33,16 @@ pub enum AuthError {
     #[error("username must be 1 to {MAX_USERNAME_CHARS} characters")]
     InvalidUsername,
 
+    #[error("device name must be 1 to {MAX_DEVICE_NAME_CHARS} characters")]
+    InvalidDeviceName,
+
     #[error("password must be at least {0} characters")]
     PasswordTooShort(usize),
 
     #[error("setup is already complete")]
     SetupComplete,
 
-    #[error("wrong setup code; copy it from the server log")]
+    #[error("wrong setup code. Copy it from the server log.")]
     InvalidSetupCode,
 
     #[error("you cannot delete or demote yourself")]
@@ -51,7 +54,7 @@ pub enum AuthError {
     #[error("user not found")]
     UserNotFound,
 
-    #[error("username {0:?} is already taken; choose another")]
+    #[error("username {0:?} is taken. Choose another.")]
     UsernameTaken(String),
 
     #[error("database error: {0}")]
@@ -85,6 +88,14 @@ pub struct DeviceSummary {
     pub shared: bool,
     pub created_at: i64,
     pub last_seen_at: Option<i64>,
+}
+
+fn valid_device_name(name: &str) -> Result<&str, AuthError> {
+    let name = name.trim();
+    if name.is_empty() || name.chars().count() > MAX_DEVICE_NAME_CHARS {
+        return Err(AuthError::InvalidDeviceName);
+    }
+    Ok(name)
 }
 
 fn valid_username(username: &str) -> Result<&str, AuthError> {
@@ -130,8 +141,8 @@ impl AuthService {
     }
 
     #[must_use]
-    pub fn admin_sign_in_limits(&self) -> AdminSignInLimits {
-        self.settings.current().auth.admin_sign_in_limits()
+    pub fn web_sign_in_limits(&self) -> WebSignInLimits {
+        self.settings.current().auth.web_sign_in_limits()
     }
 
     #[tracing::instrument(skip(self, password), err(level = "info"))]

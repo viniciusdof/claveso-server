@@ -8,13 +8,13 @@ use crate::catalog::ScanReport;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SignInChannel {
     Api,
-    Admin,
+    Web,
     Setup,
     PasswordChange,
 }
 
 impl SignInChannel {
-    pub const ALL: [Self; 4] = [Self::Api, Self::Admin, Self::Setup, Self::PasswordChange];
+    pub const ALL: [Self; 4] = [Self::Api, Self::Web, Self::Setup, Self::PasswordChange];
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -395,7 +395,7 @@ impl Metrics {
 
         let channel = match channel {
             SignInChannel::Api => "api",
-            SignInChannel::Admin => "admin",
+            SignInChannel::Web => "web",
             SignInChannel::Setup => "setup",
             SignInChannel::PasswordChange => "password_change",
         };

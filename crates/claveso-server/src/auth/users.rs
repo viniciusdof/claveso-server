@@ -1,6 +1,14 @@
-use super::{AuthError, AuthService, AuthUser, valid_username};
+use super::{AuthError, AuthService, valid_device_name, valid_username};
 use crate::db::now_ms;
 use sqlx_otel::QueryAnnotateExt as _;
+
+/// What a password change leaves signed in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Keep {
+    Nothing,
+    Device(i64),
+    WebSignIn(i64),
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UserSummary {
@@ -117,14 +125,19 @@ impl AuthService {
         Ok(())
     }
 
-    /// Signs the user out everywhere except `keep_device`.
+    /// Signs the user out everywhere except what `keep` names.
     #[tracing::instrument(skip(self, password), err(level = "info"))]
     pub async fn set_password(
         &self,
         user_id: i64,
         password: &str,
-        keep_device: Option<i64>,
+        keep: Keep,
     ) -> Result<(), AuthError> {
+        let (keep_device, keep_sign_in) = match keep {
+            Keep::Nothing => (None, None),
+            Keep::Device(id) => (Some(id), None),
+            Keep::WebSignIn(id) => (None, Some(id)),
+        };
         let password_hash = self.hash_new_password(password).await?;
         let now = now_ms();
         let mut tx = self.db.begin_write().await?;
@@ -151,25 +164,55 @@ impl AuthService {
         .with_operation("UPDATE", "devices")
         .execute(&mut tx)
         .await?;
-        sqlx::query!("DELETE FROM admin_sign_ins WHERE user_id = ?", user_id)
-            .with_operation("DELETE", "admin_sign_ins")
-            .execute(&mut tx)
-            .await?;
+        sqlx::query!(
+            "DELETE FROM web_sign_ins WHERE user_id = ? AND id IS NOT ?",
+            user_id,
+            keep_sign_in,
+        )
+        .with_operation("DELETE", "web_sign_ins")
+        .execute(&mut tx)
+        .await?;
         tx.commit().await?;
         tracing::info!(%user_id, "password changed");
         Ok(())
     }
 
+    /// `username` is checked against `current`, so it must be the user's own.
     #[tracing::instrument(skip(self, current, new), err(level = "info"))]
     pub async fn change_password(
         &self,
-        user: &AuthUser,
+        user_id: i64,
+        username: &str,
         current: &str,
         new: &str,
+        keep: Keep,
     ) -> Result<(), AuthError> {
-        self.verify_credentials(&user.username, current).await?;
-        self.set_password(user.user_id, new, Some(user.device_id))
-            .await
+        let verified = self.verify_credentials(username, current).await?;
+        if verified.id != user_id {
+            return Err(AuthError::WrongCredentials);
+        }
+        self.set_password(user_id, new, keep).await
+    }
+
+    #[tracing::instrument(skip(self), err(level = "info"))]
+    pub async fn rename_device(
+        &self,
+        user_id: i64,
+        device_id: i64,
+        name: &str,
+    ) -> Result<Option<String>, AuthError> {
+        let name = valid_device_name(name)?;
+        let renamed = sqlx::query!(
+            "UPDATE devices SET name = ? WHERE id = ? AND user_id = ? AND revoked_at IS NULL",
+            name,
+            device_id,
+            user_id,
+        )
+        .with_operation("UPDATE", "devices")
+        .execute(self.db.pool())
+        .await?
+        .rows_affected();
+        Ok((renamed == 1).then(|| name.to_owned()))
     }
 
     #[tracing::instrument(skip(self), err(level = "info"))]
@@ -300,19 +343,20 @@ mod tests {
         let root = auth.create_user("root", "password", true).await.unwrap();
         let (_, phone) = auth.sign_in("root", "password", "phone").await.unwrap();
         let (laptop_token, _) = auth.sign_in("root", "password", "laptop").await.unwrap();
-        let admin = auth.admin_sign_in("root", "password").await.unwrap();
+        let admin = auth.web_sign_in("root", "password").await.unwrap();
+        let change = |current: &'static str, new: &'static str| {
+            auth.change_password(root, "root", current, new, Keep::Device(phone.device_id))
+        };
 
         assert!(matches!(
-            auth.change_password(&phone, "wrong", "new-password").await,
+            change("wrong", "new-password").await,
             Err(AuthError::WrongCredentials)
         ));
         assert!(matches!(
-            auth.change_password(&phone, "password", "short").await,
+            change("password", "short").await,
             Err(AuthError::PasswordTooShort(_))
         ));
-        auth.change_password(&phone, "password", "new-password")
-            .await
-            .unwrap();
+        change("password", "new-password").await.unwrap();
 
         let devices = auth.devices(root).await.unwrap();
         assert_eq!(
@@ -320,17 +364,71 @@ mod tests {
             ["phone"]
         );
         assert!(auth.authenticate(&laptop_token).await.is_err());
-        assert!(auth.authenticate_admin_sign_in(&admin.0).await.is_err());
+        assert!(auth.authenticate_web_sign_in(&admin.token).await.is_err());
         assert!(auth.sign_in("root", "password", "x").await.is_err());
         auth.sign_in("root", "new-password", "x").await.unwrap();
 
-        auth.set_password(root, "reset-by-admin", None)
+        auth.set_password(root, "reset-by-admin", Keep::Nothing)
             .await
             .unwrap();
         assert_eq!(auth.devices(root).await.unwrap().len(), 0);
         assert!(matches!(
-            auth.set_password(0, "whatever1", None).await,
+            auth.set_password(0, "whatever1", Keep::Nothing).await,
             Err(AuthError::UserNotFound)
+        ));
+    }
+
+    #[tokio::test]
+    async fn a_web_password_change_keeps_only_that_browser() {
+        let auth = service().await;
+        let alice = auth.create_user("alice", "password", false).await.unwrap();
+        auth.create_user("bob", "password", false).await.unwrap();
+        auth.sign_in("alice", "password", "phone").await.unwrap();
+        let here = auth.start_web_sign_in(alice).await.unwrap();
+        let there = auth.start_web_sign_in(alice).await.unwrap();
+        let current = auth.authenticate_web_sign_in(&here).await.unwrap();
+
+        assert!(matches!(
+            auth.change_password(alice, "bob", "password", "new-password", Keep::Nothing)
+                .await,
+            Err(AuthError::WrongCredentials)
+        ));
+        auth.change_password(
+            alice,
+            "alice",
+            "password",
+            "new-password",
+            Keep::WebSignIn(current.sign_in_id),
+        )
+        .await
+        .unwrap();
+        assert!(auth.authenticate_web_sign_in(&here).await.is_ok());
+        assert!(auth.authenticate_web_sign_in(&there).await.is_err());
+        assert_eq!(auth.devices(alice).await.unwrap().len(), 0);
+    }
+
+    #[tokio::test]
+    async fn devices_are_renamed_only_by_their_owner() {
+        let auth = service().await;
+        let alice = auth.create_user("alice", "password", false).await.unwrap();
+        let bob = auth.create_user("bob", "password", false).await.unwrap();
+        let (_, phone) = auth.sign_in("alice", "password", "phone").await.unwrap();
+
+        let renamed = auth
+            .rename_device(alice, phone.device_id, " kitchen ")
+            .await
+            .unwrap();
+        assert_eq!(renamed.as_deref(), Some("kitchen"));
+        assert_eq!(auth.devices(alice).await.unwrap()[0].name, "kitchen");
+        assert_eq!(
+            auth.rename_device(bob, phone.device_id, "mine")
+                .await
+                .unwrap(),
+            None
+        );
+        assert!(matches!(
+            auth.rename_device(alice, phone.device_id, "  ").await,
+            Err(AuthError::InvalidDeviceName)
         ));
     }
 

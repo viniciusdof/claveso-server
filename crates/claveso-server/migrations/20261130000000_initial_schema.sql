@@ -3,8 +3,7 @@ CREATE TABLE users (
     username        TEXT    NOT NULL COLLATE NOCASE UNIQUE,
     password_hash   TEXT    NOT NULL,
     is_admin        INTEGER NOT NULL DEFAULT 0 CHECK (is_admin IN (0, 1)),
-    admin_theme     TEXT,
-    admin_shortcuts INTEGER NOT NULL DEFAULT 1 CHECK (admin_shortcuts IN (0, 1)),
+    theme     TEXT,
     created_at      INTEGER NOT NULL,
     updated_at      INTEGER NOT NULL
 ) STRICT;
@@ -22,7 +21,7 @@ CREATE TABLE devices (
 
 CREATE INDEX devices_user_id_idx ON devices (user_id);
 
-CREATE TABLE admin_sign_ins (
+CREATE TABLE web_sign_ins (
     id         INTEGER PRIMARY KEY,
     user_id    INTEGER NOT NULL REFERENCES users (id) ON DELETE CASCADE,
     token_hash BLOB    NOT NULL UNIQUE CHECK (length(token_hash) = 32),
@@ -30,8 +29,8 @@ CREATE TABLE admin_sign_ins (
     expires_at INTEGER NOT NULL
 ) STRICT;
 
-CREATE INDEX admin_sign_ins_user_id_idx ON admin_sign_ins (user_id);
-CREATE INDEX admin_sign_ins_expires_at_idx ON admin_sign_ins (expires_at);
+CREATE INDEX web_sign_ins_user_id_idx ON web_sign_ins (user_id);
+CREATE INDEX web_sign_ins_expires_at_idx ON web_sign_ins (expires_at);
 
 CREATE TABLE libraries (
     id         INTEGER PRIMARY KEY,

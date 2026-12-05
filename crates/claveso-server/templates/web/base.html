@@ -1,0 +1,74 @@
+<!doctype html>
+<html lang="en" data-theme="{{ shell.theme }}">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <meta name="theme-color" content="#fafafa" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#0e0e0e" media="(prefers-color-scheme: dark)">
+  <title>{% block title %}{% endblock %} · Claveso</title>
+  <link rel="preload" href="{{ crate::web::MONO_FONT_PATH }}" as="font" type="font/woff2" crossorigin>
+  <link rel="preload" href="{{ crate::web::UI_FONT_PATH }}" as="font" type="font/woff2" crossorigin>
+  <link rel="stylesheet" href="{{ crate::web::WEB_CSS_PATH }}">
+  <script src="{{ crate::web::HTMX_PATH }}" defer></script>
+  <script type="module" src="{{ crate::web::WEB_JS_PATH }}"></script>
+  <script src="{{ crate::web::ALPINE_PATH }}" defer></script>
+</head>
+<body>
+  <a href="#main" class="sr-only rounded-ui bg-fg px-3 py-2 text-bg no-underline focus:not-sr-only focus:fixed focus:top-3 focus:left-3 focus:z-50">Skip to content</a>
+  <div class="{% if shell.sidebar %}lg:grid lg:grid-cols-[236px_1fr]{% endif %}">
+    {% if shell.sidebar %}
+    <aside class="sticky top-0 z-20 flex flex-wrap items-center gap-x-3 gap-y-2 border-b border-line bg-bg px-5 pt-3 sm:px-8 lg:h-dvh lg:flex-col lg:flex-nowrap lg:items-stretch lg:gap-8 lg:border-r lg:border-b-0 lg:px-6 lg:py-6">
+      <a href="{{ shell.home() }}" class="mono mr-auto font-semibold tracking-tight no-underline lg:mr-0">claveso</a>
+      <nav aria-label="Main" class="order-last -mx-2 flex w-[calc(100%+1rem)] gap-1 overflow-x-auto pb-2 lg:order-none lg:mx-0 lg:w-auto lg:flex-col lg:gap-0.5 lg:overflow-visible lg:pb-0">
+        {% for entry in shell.entries() %}
+        <a href="{{ entry.href }}"{% if shell.nav_is(entry.id) %} aria-current="page"{% endif %} class="mono shrink-0 rounded-ui px-2 py-1.5 text-[0.8125rem] text-soft no-underline hover:text-fg aria-[current=page]:bg-well aria-[current=page]:text-fg">{{ entry.label }}</a>
+        {% endfor %}
+      </nav>
+      <div class="lg:mt-auto lg:flex lg:flex-col lg:gap-3">
+        {% if shell.shows_status() %}
+        <div id="sidebar-status" class="mono hidden text-[0.75rem] text-soft lg:flex lg:flex-col lg:gap-1.5" hx-get="/admin/status" hx-trigger="load, every 10s" hx-swap="outerHTML">
+          <span>v{{ crate::admin::now::version() }}</span>
+        </div>
+        {% endif %}
+        <details class="relative" data-menu>
+          <summary class="mono flex cursor-pointer list-none items-center gap-2 rounded-ui border border-line px-2.5 py-1.5 text-[0.8125rem] text-soft hover:text-fg">{{ shell.username }}<span class="ml-auto text-faint" aria-hidden="true">▾</span></summary>
+          <div class="absolute top-full right-0 z-30 mt-2 w-60 rounded-ui border border-fg bg-panel p-3 text-sm shadow-[0_20px_40px_-20px_rgb(0_0_0/0.4)] lg:top-auto lg:right-auto lg:bottom-full lg:left-0 lg:mt-0 lg:mb-2" x-data="prefs('{{ shell.theme }}')">
+            <p class="mono mb-2 text-[0.6875rem] text-faint">Theme</p>
+            <div class="grid gap-1">
+              {% for theme in crate::web::theme::THEMES %}
+              <button type="button" class="btn btn-bare justify-start px-2 py-1 text-left text-[0.8125rem]" :aria-pressed="theme === '{{ theme.id }}'" @click="setTheme('{{ theme.id }}')" data-theme-option="{{ theme.id }}">{{ theme.label }}</button>
+              {% endfor %}
+            </div>
+            {% if let Some(area) = shell.other_area() %}
+            <a href="{{ area.href }}" class="mt-3 block border-t border-line pt-3 text-[0.8125rem] text-soft no-underline hover:text-fg">{{ area.label }} →</a>
+            {% endif %}
+            <form method="post" action="/sign-out" class="mt-3 border-t border-line pt-3">
+              <button type="submit" class="btn btn-bare mono text-[0.8125rem] text-soft hover:text-fg">Sign out</button>
+            </form>
+          </div>
+        </details>
+      </div>
+    </aside>
+    {% endif %}
+    <main id="main" tabindex="-1" class="{% if shell.sidebar %}px-5 pt-6 pb-20 outline-none sm:px-8 lg:pt-8 lg:pr-10{% else %}grid min-h-dvh place-items-center px-5 py-12{% endif %}">
+      <div class="{% if shell.sidebar %}mx-auto w-full max-w-6xl{% else %}w-full max-w-md{% endif %}">
+        {% block content %}{% endblock %}
+      </div>
+    </main>
+  </div>
+
+  <dialog id="confirm" aria-labelledby="confirm-message" x-data>
+    <div class="p-6">
+      <p id="confirm-message" class="text-lg" x-text="$store.confirm.message"></p>
+      <div class="mt-6 flex justify-end gap-2">
+        <button type="button" class="btn" @click="$el.closest('dialog').close()">Cancel</button>
+        <button type="button" class="btn btn-danger" @click="$store.confirm.accept()" x-text="$store.confirm.action">Confirm</button>
+      </div>
+    </div>
+  </dialog>
+
+  {% if shell.sidebar %}
+  {% endif %}
+</body>
+</html>

@@ -11,13 +11,13 @@ use axum::http::request::Parts;
 use axum::http::{HeaderMap, StatusCode, header};
 use claveso_protocol::limits::{MAX_DEVICE_NAME_CHARS, MAX_USERNAME_CHARS};
 use claveso_protocol::{
-    ApiErrorResponse, ApiResponse, ChangePasswordRequest, CurrentUser, Device, Id, SignInRequest,
-    SignInResponse, UpdateProfileRequest,
+    ApiErrorResponse, ApiResponse, ChangePasswordRequest, CurrentUser, Device, Id, Preferences,
+    RenameDeviceRequest, SignInRequest, SignInResponse, UpdateProfileRequest, WebSession,
 };
 use governor::clock::Clock as _;
 use governor::{DefaultKeyedRateLimiter, Quota, RateLimiter};
 
-use crate::auth::{AuthError, AuthUser};
+use crate::auth::{AuthError, AuthUser, Keep};
 use crate::db::now_ms;
 use crate::http::client_ip::client_ip;
 use crate::http::error::{HttpError, field_error};
@@ -139,6 +139,9 @@ impl From<AuthError> for HttpError {
             }
             AuthError::InvalidToken => {
                 Self::unauthorized("unauthorized", "Missing, invalid or revoked Bearer token")
+            }
+            AuthError::InvalidDeviceName => {
+                Self::validation(vec![field_error("name", "invalid", &err.to_string())])
             }
             AuthError::InvalidUsername => Self::validation(vec![field_error(
                 "username",
@@ -289,6 +292,7 @@ pub async fn list_devices(
                 current: device.id == user.device_id,
                 id: device.id.into(),
                 name: device.name,
+                shared: device.shared,
                 created_at: device.created_at,
                 last_seen_at: device.last_seen_at,
             })
@@ -323,6 +327,197 @@ pub async fn revoke_device(
     } else {
         Err(HttpError::not_found("Device not found"))
     }
+}
+
+#[utoipa::path(
+    patch,
+    path = "/api/v1/devices/{id}",
+    operation_id = "renameDevice",
+    summary = "Rename one of the user's devices",
+    tag = "auth",
+    security(("bearer_auth" = [])),
+    params(("id" = Id, Path, description = "Device id")),
+    request_body = RenameDeviceRequest,
+    responses(
+        (status = 200, description = "Renamed device", body = ApiResponse<Device>),
+        (status = 400, description = "Malformed id", body = ApiErrorResponse),
+        (status = 401, description = "Missing, invalid or revoked token", body = ApiErrorResponse),
+        (status = 404, description = "No such active device for this user", body = ApiErrorResponse),
+        (status = 422, description = "Empty or too long name", body = ApiErrorResponse)
+    )
+)]
+pub async fn rename_device(
+    State(state): State<AppState>,
+    user: AuthUser,
+    id: Result<Path<Id>, PathRejection>,
+    body: Result<Json<RenameDeviceRequest>, JsonRejection>,
+) -> Result<Json<ApiResponse<Device>>, HttpError> {
+    let Json(request) = body?;
+    let id = id?.0.get();
+    let Some(name) = state
+        .auth()
+        .rename_device(user.user_id, id, &request.name)
+        .await
+        .map_err(|err| match err {
+            AuthError::InvalidDeviceName => {
+                HttpError::validation(vec![field_error("name", "invalid", &err.to_string())])
+            }
+            err => HttpError::from(err),
+        })?
+    else {
+        return Err(HttpError::not_found("Device not found"));
+    };
+    let device = state
+        .auth()
+        .devices(user.user_id)
+        .await?
+        .into_iter()
+        .find(|device| device.id == id)
+        .ok_or_else(|| HttpError::not_found("Device not found"))?;
+    Ok(Json(ApiResponse::new(Device {
+        current: id == user.device_id,
+        id: device.id.into(),
+        name,
+        shared: device.shared,
+        created_at: device.created_at,
+        last_seen_at: device.last_seen_at,
+    })))
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/v1/me/preferences",
+    operation_id = "getPreferences",
+    summary = "Get the user's theme preference",
+    tag = "auth",
+    security(("bearer_auth" = [])),
+    responses(
+        (status = 200, description = "Stored preferences", body = ApiResponse<Preferences>),
+        (status = 401, description = "Missing, invalid or revoked token", body = ApiErrorResponse)
+    )
+)]
+pub async fn get_preferences(
+    State(state): State<AppState>,
+    user: AuthUser,
+) -> Result<Json<ApiResponse<Preferences>>, HttpError> {
+    let stored = state.auth().preferences(user.user_id).await?;
+    Ok(Json(ApiResponse::new(Preferences {
+        theme: crate::web::theme::resolve(stored.theme.as_deref()).to_owned(),
+    })))
+}
+
+#[utoipa::path(
+    put,
+    path = "/api/v1/me/preferences",
+    operation_id = "setPreferences",
+    summary = "Replace the user's theme preference",
+    tag = "auth",
+    security(("bearer_auth" = [])),
+    request_body = Preferences,
+    responses(
+        (status = 204, description = "Preferences saved"),
+        (status = 401, description = "Missing, invalid or revoked token", body = ApiErrorResponse),
+        (status = 422, description = "Unknown theme", body = ApiErrorResponse)
+    )
+)]
+pub async fn set_preferences(
+    State(state): State<AppState>,
+    user: AuthUser,
+    body: Result<Json<Preferences>, JsonRejection>,
+) -> Result<StatusCode, HttpError> {
+    let Json(request) = body?;
+    let Some(theme) = crate::web::theme::find(&request.theme) else {
+        return Err(HttpError::validation(vec![field_error(
+            "theme",
+            "unknown",
+            "No such theme",
+        )]));
+    };
+    let stored = (theme.id != crate::web::theme::DEFAULT).then_some(theme.id);
+    state.auth().set_preferences(user.user_id, stored).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/v1/me/web-sessions",
+    operation_id = "listWebSessions",
+    summary = "List the user's web sessions",
+    description = "Browsers signed in to the web areas, newest first.",
+    tag = "auth",
+    security(("bearer_auth" = [])),
+    responses(
+        (status = 200, description = "Active web sessions", body = ApiResponse<Vec<WebSession>>),
+        (status = 401, description = "Missing, invalid or revoked token", body = ApiErrorResponse)
+    )
+)]
+pub async fn list_web_sessions(
+    State(state): State<AppState>,
+    user: AuthUser,
+) -> Result<Json<ApiResponse<Vec<WebSession>>>, HttpError> {
+    let sessions = state.auth().web_sign_ins(user.user_id).await?;
+    Ok(Json(ApiResponse::new(
+        sessions
+            .into_iter()
+            .map(|session| WebSession {
+                id: session.id.into(),
+                created_at: session.created_at,
+                expires_at: session.expires_at,
+            })
+            .collect(),
+    )))
+}
+
+#[utoipa::path(
+    delete,
+    path = "/api/v1/me/web-sessions/{id}",
+    operation_id = "revokeWebSession",
+    summary = "End one of the user's web sessions",
+    tag = "auth",
+    security(("bearer_auth" = [])),
+    params(("id" = Id, Path, description = "Web session id")),
+    responses(
+        (status = 204, description = "Session ended"),
+        (status = 400, description = "Malformed id", body = ApiErrorResponse),
+        (status = 401, description = "Missing, invalid or revoked token", body = ApiErrorResponse),
+        (status = 404, description = "No such session for this user", body = ApiErrorResponse)
+    )
+)]
+pub async fn revoke_web_session(
+    State(state): State<AppState>,
+    user: AuthUser,
+    id: Result<Path<Id>, PathRejection>,
+) -> Result<StatusCode, HttpError> {
+    let id = id?.0.get();
+    if state.auth().end_web_sign_in_by_id(user.user_id, id).await? {
+        Ok(StatusCode::NO_CONTENT)
+    } else {
+        Err(HttpError::not_found("Session not found"))
+    }
+}
+
+#[utoipa::path(
+    delete,
+    path = "/api/v1/me/web-sessions",
+    operation_id = "revokeOtherWebSessions",
+    summary = "End all of the user's web sessions",
+    description = "Every web session ends; the caller keeps its device token.",
+    tag = "auth",
+    security(("bearer_auth" = [])),
+    responses(
+        (status = 204, description = "Sessions ended"),
+        (status = 401, description = "Missing, invalid or revoked token", body = ApiErrorResponse)
+    )
+)]
+pub async fn revoke_other_web_sessions(
+    State(state): State<AppState>,
+    user: AuthUser,
+) -> Result<StatusCode, HttpError> {
+    state
+        .auth()
+        .end_other_web_sign_ins(user.user_id, None)
+        .await?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 #[utoipa::path(
@@ -401,7 +596,7 @@ pub async fn update_profile(
     path = "/api/v1/me/password",
     operation_id = "changePassword",
     summary = "Change the authenticated user's password",
-    description = "Revokes every other device and admin sign-in of the user; this device stays signed in.",
+    description = "Revokes every other device and web session of the user; this device stays signed in.",
     tag = "auth",
     security(("bearer_auth" = [])),
     request_body = ChangePasswordRequest,
@@ -432,7 +627,13 @@ pub async fn change_password(
     let Json(request) = body?;
     match state
         .auth()
-        .change_password(&user, &request.current_password, &request.new_password)
+        .change_password(
+            user.user_id,
+            &user.username,
+            &request.current_password,
+            &request.new_password,
+            Keep::Device(user.device_id),
+        )
         .await
     {
         Ok(()) => Ok(StatusCode::NO_CONTENT),
@@ -546,7 +747,7 @@ mod tests {
         }
         assert!(limiters.check(SignInChannel::Api, ip).is_err());
         for channel in [
-            SignInChannel::Admin,
+            SignInChannel::Web,
             SignInChannel::Setup,
             SignInChannel::PasswordChange,
         ] {
@@ -689,6 +890,109 @@ mod tests {
         assert_eq!(own.0, StatusCode::NO_CONTENT);
         let (status, _) = send(&app, with_token(Request::get("/api/v1/devices"), &phone)).await;
         assert_eq!(status, StatusCode::UNAUTHORIZED);
+    }
+
+    #[tokio::test]
+    async fn devices_are_renamed_and_carry_their_shared_flag() {
+        let (app, state) = app().await;
+        let (phone, phone_user) = state
+            .auth()
+            .sign_in("alice", "s3cret!!", "phone")
+            .await
+            .unwrap();
+
+        let request = Request::patch(format!("/api/v1/devices/{}", phone_user.device_id))
+            .header(header::AUTHORIZATION, format!("Bearer {phone}"))
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(json!({ "name": " kitchen " }).to_string()))
+            .unwrap();
+        let (status, body) = send(&app, request).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["data"]["name"], "kitchen");
+        assert_eq!(body["data"]["current"], true);
+        assert_eq!(body["data"]["shared"], false);
+
+        let bad = Request::patch(format!("/api/v1/devices/{}", phone_user.device_id))
+            .header(header::AUTHORIZATION, format!("Bearer {phone}"))
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(json!({ "name": " " }).to_string()))
+            .unwrap();
+        let (status, body) = send(&app, bad).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(body["error"]["details"][0]["field"], "name");
+        let missing = Request::patch("/api/v1/devices/42")
+            .header(header::AUTHORIZATION, format!("Bearer {phone}"))
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(json!({ "name": "x" }).to_string()))
+            .unwrap();
+        assert_eq!(send(&app, missing).await.0, StatusCode::NOT_FOUND);
+    }
+
+    #[tokio::test]
+    async fn preferences_and_web_sessions_are_the_users_own() {
+        let (app, state) = app().await;
+        let alice = state.auth().list_users().await.unwrap()[0].id;
+        let (phone, _) = state
+            .auth()
+            .sign_in("alice", "s3cret!!", "phone")
+            .await
+            .unwrap();
+        let other = state.auth().start_web_sign_in(alice).await.unwrap();
+
+        let (status, body) = send(
+            &app,
+            with_token(Request::get("/api/v1/me/preferences"), &phone),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["data"], json!({ "theme": "terminal" }));
+
+        let put = |body: Value| {
+            Request::put("/api/v1/me/preferences")
+                .header(header::AUTHORIZATION, format!("Bearer {phone}"))
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(body.to_string()))
+                .unwrap()
+        };
+        let (status, _) = send(&app, put(json!({ "theme": "terminal-dark" }))).await;
+        assert_eq!(status, StatusCode::NO_CONTENT);
+        let (_, body) = send(
+            &app,
+            with_token(Request::get("/api/v1/me/preferences"), &phone),
+        )
+        .await;
+        assert_eq!(body["data"], json!({ "theme": "terminal-dark" }));
+        let (status, _) = send(&app, put(json!({ "theme": "gone" }))).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+
+        let (status, body) = send(
+            &app,
+            with_token(Request::get("/api/v1/me/web-sessions"), &phone),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        let sessions = body["data"].as_array().unwrap();
+        assert_eq!(sessions.len(), 1);
+
+        let revoke = |id: &str| {
+            Request::delete(format!("/api/v1/me/web-sessions/{id}"))
+                .header(header::AUTHORIZATION, format!("Bearer {phone}"))
+                .body(Body::empty())
+                .unwrap()
+        };
+        let (status, _) = send(&app, revoke("42")).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        let stored = state.auth().web_sign_ins(alice).await.unwrap();
+        let (status, _) = send(&app, revoke(&stored[0].id.to_string())).await;
+        assert_eq!(status, StatusCode::NO_CONTENT);
+        assert!(state.auth().authenticate_web_sign_in(&other).await.is_err());
+
+        let (status, _) = send(
+            &app,
+            with_token(Request::delete("/api/v1/me/web-sessions"), &phone),
+        )
+        .await;
+        assert_eq!(status, StatusCode::NO_CONTENT);
     }
 
     fn json_with_token(method: &str, uri: &str, token: &str, body: &Value) -> Request<Body> {

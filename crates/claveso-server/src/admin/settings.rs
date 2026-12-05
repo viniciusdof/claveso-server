@@ -29,8 +29,8 @@ fn keys(section: &str) -> &'static [SettingKey] {
         "security" => &[
             SettingKey::MinPasswordChars,
             SettingKey::SignInAttemptsPerMinute,
-            SettingKey::AdminSignInIdleMinutes,
-            SettingKey::AdminSignInMaxHours,
+            SettingKey::WebSignInIdleMinutes,
+            SettingKey::WebSignInMaxHours,
             SettingKey::DeviceTokenIdleDays,
         ],
         "scanning" => &[SettingKey::ScanIntervalMinutes],
@@ -71,15 +71,15 @@ const fn describe(key: SettingKey) -> (&'static str, &'static str) {
         ),
         SettingKey::SignInAttemptsPerMinute => (
             "Sign-in attempts per minute",
-            "Per client address, counted separately for app sign-ins, admin sign-ins, setup and password changes.",
+            "Per client address, counted separately for app sign-ins, web sign-ins, setup and password changes.",
         ),
-        SettingKey::AdminSignInIdleMinutes => (
-            "Admin idle timeout (minutes)",
-            "Signs an admin out after this long without activity.",
+        SettingKey::WebSignInIdleMinutes => (
+            "Web idle timeout (minutes)",
+            "Signs a browser out after this long without activity.",
         ),
-        SettingKey::AdminSignInMaxHours => (
-            "Admin sign-in lifetime (hours)",
-            "Signs an admin out this long after signing in, even when active.",
+        SettingKey::WebSignInMaxHours => (
+            "Web sign-in lifetime (hours)",
+            "Signs a browser out this long after signing in, even when active.",
         ),
         SettingKey::DeviceTokenIdleDays => (
             "Device sign-in expiry (days)",
@@ -133,8 +133,8 @@ const fn minimum(key: SettingKey) -> u32 {
     match key {
         SettingKey::MinPasswordChars
         | SettingKey::SignInAttemptsPerMinute
-        | SettingKey::AdminSignInIdleMinutes
-        | SettingKey::AdminSignInMaxHours
+        | SettingKey::WebSignInIdleMinutes
+        | SettingKey::WebSignInMaxHours
         | SettingKey::MaxConcurrentTranscodes => 1,
         _ => 0,
     }
@@ -174,7 +174,6 @@ struct SettingsPage {
     sections: Vec<SectionLink>,
     active: &'static str,
     title: &'static str,
-    lede: &'static str,
     numbers: Vec<NumberField>,
     lists: Vec<ListField>,
     saved: bool,
@@ -200,23 +199,6 @@ struct ListField {
     key: &'static str,
     label: &'static str,
     help: &'static str,
-}
-
-fn lede(section: &str) -> &'static str {
-    match section {
-        "security" => "How long passwords, admin sign-ins and devices stay valid.",
-        "scanning" => "How often Claveso walks your folders for new or changed files.",
-        "tags" => {
-            "When one tag holds several names, Claveso splits it so each artist gets their own page."
-        }
-        "connect" => "How sessions behave when a device drops off the network.",
-        "streaming" => "Limits for on-demand transcoding.",
-        "analysis" => {
-            "Loudness for volume normalization and waveforms for seek bars, measured with FFmpeg after each scan."
-        }
-        "storage" => "How much space caches and history may use.",
-        _ => "",
-    }
 }
 
 #[derive(Template)]
@@ -318,7 +300,6 @@ fn settings_page(
             .iter()
             .find(|(id, _)| *id == active)
             .map_or("Settings", |(_, label)| *label),
-        lede: lede(active),
         numbers,
         lists,
         saved: false,
@@ -379,7 +360,7 @@ pub(super) async fn page(
         Err(err) => return HttpError::internal(&err).into_response(),
     };
     let mut page = settings_page(
-        Shell::of(&admin, "settings"),
+        Shell::admin(&admin, "settings"),
         active,
         &state.settings().current(),
         None,
@@ -445,7 +426,7 @@ pub(super) async fn save(
                 Err(err) => return err.into_response(),
             };
             let mut page = settings_page(
-                Shell::of(&admin, "settings"),
+                Shell::admin(&admin, "settings"),
                 active,
                 &current,
                 Some(&form),
@@ -479,7 +460,7 @@ async fn history_page(state: &AppState, admin: &AdminSignIn, query: &PageQuery) 
         Ok((entries, total)) => render(
             StatusCode::OK,
             &HistoryPage {
-                shell: Shell::of(admin, "settings"),
+                shell: Shell::admin(admin, "settings"),
                 section,
                 entries: entries
                     .into_iter()
@@ -498,7 +479,7 @@ async fn server_page(State(state): State<AppState>, admin: AdminSignIn) -> Respo
         Ok(view) => render(
             StatusCode::OK,
             &ServerPage {
-                shell: Shell::of(&admin, "settings"),
+                shell: Shell::admin(&admin, "settings"),
                 sections: links("server"),
                 start_notes: view.start_notes,
                 warnings: view.warnings,

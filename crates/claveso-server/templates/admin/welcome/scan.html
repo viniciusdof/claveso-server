@@ -1,4 +1,4 @@
-{% extends "admin/layout/base.html" %}
+{% extends "web/base.html" %}
 {% block title %}First scan{% endblock %}
 {% block content %}
 <p class="mono mb-8 font-semibold tracking-tight">claveso</p>
@@ -8,7 +8,7 @@
   {% endfor %}
 </ol>
 <h1>Scanning {{ library_name }}</h1>
-<p class="mt-2 text-soft">Albums show up here and in the app as soon as they are read.</p>
+<p class="mt-2 text-soft">Albums appear here and in the app as soon as they are read.</p>
 <div class="mt-6" aria-live="polite">
   {% include "admin/libraries/scan_status.html" %}
 </div>

@@ -3,6 +3,7 @@
     reason = "internal crate; error types are self-describing"
 )]
 
+pub mod account;
 pub mod admin;
 pub mod analysis;
 pub mod auth;
@@ -25,6 +26,7 @@ pub mod streaming;
 pub mod telemetry;
 #[cfg(test)]
 mod testing;
+pub mod web;
 
 use std::future::IntoFuture as _;
 use std::time::Duration;
@@ -85,7 +87,7 @@ async fn serve(addr: std::net::SocketAddr, state: AppState) -> Result<(), Server
     match state.auth().has_users().await {
         Ok(false) => tracing::warn!(
             setup_code = state.auth().setup_code(),
-            "no users yet: open /admin/setup and enter this code"
+            "no users yet: open /setup and enter this code"
         ),
         Ok(true) => {}
         Err(err) => tracing::error!(error = %err, "failed to check for users"),

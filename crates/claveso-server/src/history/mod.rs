@@ -100,6 +100,31 @@ impl HistoryService {
         )
     }
 
+    /// Everything with no `before`; returns how many were deleted.
+    #[tracing::instrument(skip(self), err(level = "info"))]
+    pub async fn delete_own(&self, user_id: i64, before: Option<i64>) -> Result<u64, HistoryError> {
+        Ok(sqlx::query!(
+            "DELETE FROM history_entries WHERE user_id = ?1 AND (?2 IS NULL OR started_at < ?2)",
+            user_id,
+            before,
+        )
+        .with_operation("DELETE", "history_entries")
+        .execute(self.db.pool())
+        .await?
+        .rows_affected())
+    }
+
+    #[tracing::instrument(skip(self), err(level = "info"))]
+    pub async fn count_own(&self, user_id: i64) -> Result<i64, HistoryError> {
+        Ok(sqlx::query_scalar!(
+            r#"SELECT COUNT(*) AS "n!: i64" FROM history_entries WHERE user_id = ?"#,
+            user_id,
+        )
+        .with_operation("SELECT", "history_entries")
+        .fetch_one(self.db.pool())
+        .await?)
+    }
+
     #[tracing::instrument(skip(self), err(level = "info"))]
     pub async fn last_played(&self) -> Result<std::collections::HashMap<i64, i64>, HistoryError> {
         Ok(sqlx::query!(
@@ -119,13 +144,7 @@ impl HistoryService {
         user_id: i64,
         page: PageRequest,
     ) -> Result<Page<HistoryEntry>, HistoryError> {
-        let total = sqlx::query_scalar!(
-            r#"SELECT COUNT(*) AS "n!: i64" FROM history_entries WHERE user_id = ?"#,
-            user_id,
-        )
-        .with_operation("SELECT", "history_entries")
-        .fetch_one(self.db.pool())
-        .await?;
+        let total = self.count_own(user_id).await?;
         let rows = sqlx::query!(
             r#"SELECT track_id, device_id, kind, started_at, listened_ms
                FROM history_entries WHERE user_id = ?
@@ -192,5 +211,45 @@ mod tests {
             limit: 10,
         };
         assert_eq!(history.list(1, page).await.unwrap().total, 2);
+    }
+
+    #[tokio::test]
+    async fn users_delete_their_own_history_all_or_before_a_date() {
+        let db = Database::open_in_memory().await.unwrap();
+        sqlx::query(
+            "INSERT INTO users (id, username, password_hash, created_at, updated_at)
+             VALUES (1, 'alice', 'hash', 0, 0), (2, 'bob', 'hash', 0, 0)",
+        )
+        .execute(db.pool())
+        .await
+        .unwrap();
+        for (id, user, started_at) in [(1_i64, 1_i64, 100_i64), (2, 1, 300), (3, 2, 100)] {
+            sqlx::query(
+                "INSERT INTO history_entries
+                   (id, client_id, user_id, kind, started_at, listened_ms, created_at)
+                 VALUES (?1, randomblob(16), ?2, 'play', ?3, 1000, ?3)",
+            )
+            .bind(id)
+            .bind(user)
+            .bind(started_at)
+            .execute(db.pool())
+            .await
+            .unwrap();
+        }
+        let history = HistoryService::new(db);
+        let page = PageRequest {
+            offset: 0,
+            limit: 10,
+        };
+
+        assert_eq!(history.delete_own(1, Some(200)).await.unwrap(), 1);
+        assert_eq!(history.list(1, page).await.unwrap().total, 1);
+        assert_eq!(history.delete_own(1, None).await.unwrap(), 1);
+        assert_eq!(history.list(1, page).await.unwrap().total, 0);
+        assert_eq!(
+            history.list(2, page).await.unwrap().total,
+            1,
+            "other users keep theirs"
+        );
     }
 }

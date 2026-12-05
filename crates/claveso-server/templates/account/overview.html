@@ -1,0 +1,41 @@
+{% extends "web/base.html" %}
+{% block title %}Your account{% endblock %}
+{% block content %}
+<header class="border-b border-line pb-4">
+  <h1>Your account</h1>
+</header>
+
+<div class="mt-8 grid gap-10 lg:grid-cols-2">
+  <section>
+    <h2 class="mb-3">You</h2>
+    <dl class="grid grid-cols-[auto_1fr] items-baseline gap-x-6 gap-y-2 text-sm">
+      <dt class="mono text-faint">username</dt><dd class="mono">{{ shell.username }}</dd>
+      <dt class="mono text-faint">role</dt><dd>{% if shell.is_admin %}Admin{% else %}Listener{% endif %}</dd>
+      <dt class="mono text-faint">devices</dt><dd>{{ devices }} signed in · <a href="/account/devices">manage</a></dd>
+      <dt class="mono text-faint">sessions</dt><dd>{{ sessions }} signed in · <a href="/account/sessions">manage</a></dd>
+    </dl>
+    {% if shell.is_admin %}
+    <p class="mt-6"><a href="/admin" class="btn">Server administration</a></p>
+    {% endif %}
+  </section>
+
+  <section>
+    <h2 class="mb-3">Can listen to</h2>
+    {% if libraries.is_empty() %}
+    <p class="text-soft">No libraries yet. An admin can grant access.</p>
+    {% else %}
+    <ul class="rows">
+      {% for name in libraries %}
+      <li class="py-2.5 text-sm">{{ name }}</li>
+      {% endfor %}
+    </ul>
+    {% endif %}
+  </section>
+</div>
+
+<div class="mt-10 grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+  <a href="/account/password" class="rounded-ui border border-line bg-panel p-4 no-underline hover:border-fg"><b>Password</b><span class="block text-sm text-soft">Change your password. Other browsers and devices sign out.</span></a>
+  <a href="/account/preferences" class="rounded-ui border border-line bg-panel p-4 no-underline hover:border-fg"><b>Preferences</b><span class="block text-sm text-soft">Theme, across both areas.</span></a>
+  <a href="/account/history" class="rounded-ui border border-line bg-panel p-4 no-underline hover:border-fg"><b>History</b><span class="block text-sm text-soft">What you played, and how long it is kept.</span></a>
+</div>
+{% endblock %}

@@ -1,9 +1,8 @@
-{% extends "admin/layout/base.html" %}
+{% extends "web/base.html" %}
 {% block title %}Server{% endblock %}
 {% block content %}
 <header class="border-b border-line pb-4">
   <h1>Settings</h1>
-  <p class="mt-2 max-w-[62ch] text-soft">How Claveso scans, splits tags, streams and keeps users signed in.</p>
 </header>
 <div class="mt-6 grid gap-8 lg:grid-cols-[190px_1fr] lg:gap-12">
   <nav aria-label="Settings sections" class="flex flex-wrap gap-x-5 gap-y-1 lg:flex-col lg:gap-0.5">
@@ -13,7 +12,6 @@
   </nav>
   <div>
     <h2 class="mb-1 text-lg font-semibold">Server</h2>
-    <p class="mb-6 max-w-[62ch] text-soft">Set in the config file or environment. Changes need a restart; policies you can change live live under the other settings.</p>
     {% for warning in warnings %}<p class="alert-error" role="alert">{{ warning }}</p>{% endfor %}
     <dl class="rows">
       {% for (name, value) in start_notes %}<div class="flex flex-wrap items-baseline gap-4 py-2.5 text-sm"><dt class="min-w-40 flex-1 text-soft">{{ name }}</dt><dd class="mono">{{ value }}</dd></div>{% endfor %}

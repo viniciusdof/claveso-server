@@ -1,0 +1,31 @@
+{% extends "web/base.html" %}
+{% block title %}Web sessions{% endblock %}
+{% block content %}
+<nav aria-label="Breadcrumb" class="mono mb-2 text-xs text-faint"><a href="/account" class="text-faint">Account</a> /</nav>
+<header class="flex flex-wrap items-end justify-between gap-3 border-b border-line pb-4">
+  <div>
+    <h1>Web sessions</h1>
+  </div>
+  {% if sessions.len() > 1 %}
+  <form method="post" action="/account/sessions/others" x-data @submit.prevent="$store.confirm.ask($el, 'Sign out every other browser?', 'Sign them out')">
+    <button type="submit" class="btn">Sign out other browsers</button>
+  </form>
+  {% endif %}
+</header>
+
+<ul class="rows mt-4">
+  {% for session in sessions %}
+  <li class="flex items-center gap-3 py-3">
+    <div class="min-w-0 flex-1">
+      <b class="font-medium">Started {{ session.created }}</b>{% if session.current %} <span class="badge badge-accent">this browser</span>{% endif %}
+      <span class="block text-xs text-soft">signs out after {{ session.expires }} unless used</span>
+    </div>
+    <form method="post" action="/account/sessions/{{ session.id }}/revoke" x-data @submit.prevent="$store.confirm.ask($el, 'Sign this browser out? It will need to sign in again.', 'Sign out')">
+      <button type="submit" class="btn btn-sm">Sign out</button>
+    </form>
+  </li>
+  {% else %}
+  <li class="py-3 text-soft">No web sessions.</li>
+  {% endfor %}
+</ul>
+{% endblock %}

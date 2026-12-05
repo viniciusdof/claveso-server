@@ -3,8 +3,8 @@ use axum::extract::rejection::{JsonRejection, QueryRejection};
 use axum::extract::{Query, State};
 use claveso_protocol::limits::MAX_HISTORY_BATCH;
 use claveso_protocol::{
-    ApiErrorResponse, ApiResponse, HistoryEntry, HistoryReceipt, Page, PageQuery,
-    RecordHistoryRequest,
+    ApiErrorResponse, ApiResponse, DeleteHistoryQuery, HistoryDeletion, HistoryEntry,
+    HistoryReceipt, Page, PageQuery, RecordHistoryRequest,
 };
 use uuid::Uuid;
 
@@ -114,6 +114,34 @@ pub async fn list(
     Ok(Json(ApiResponse::new(
         state.history().list(user.user_id, page).await?,
     )))
+}
+
+#[utoipa::path(
+    delete,
+    path = "/api/v1/history",
+    operation_id = "deleteHistory",
+    summary = "Delete the user's listening history",
+    description = "Everything, or only the entries started before `before`.",
+    tag = "history",
+    security(("bearer_auth" = [])),
+    params(DeleteHistoryQuery),
+    responses(
+        (status = 200, description = "How many entries were deleted", body = ApiResponse<HistoryDeletion>),
+        (status = 400, description = "Malformed query string", body = ApiErrorResponse),
+        (status = 401, description = "Missing, invalid or revoked token", body = ApiErrorResponse)
+    )
+)]
+pub async fn delete(
+    State(state): State<AppState>,
+    user: AuthUser,
+    query: Result<Query<DeleteHistoryQuery>, QueryRejection>,
+) -> Result<Json<ApiResponse<HistoryDeletion>>, HttpError> {
+    let Query(query) = query?;
+    let deleted = state
+        .history()
+        .delete_own(user.user_id, query.before)
+        .await?;
+    Ok(Json(ApiResponse::new(HistoryDeletion { deleted })))
 }
 
 #[cfg(test)]
@@ -262,5 +290,30 @@ mod tests {
             call(&app, Method::POST, &alice_token, Some(empty)).await.0,
             StatusCode::UNPROCESSABLE_ENTITY
         );
+
+        deletion_checks(&app, &alice_token, &bob_token).await;
+    }
+
+    async fn deletion_checks(app: &axum::Router, alice: &str, bob: &str) {
+        let delete = async |uri: String, token: &str| {
+            let request = Request::delete(uri)
+                .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                .body(Body::empty())
+                .unwrap();
+            let response = app.clone().oneshot(request).await.unwrap();
+            let status = response.status();
+            let bytes = response.into_body().collect().await.unwrap().to_bytes();
+            (status, serde_json::from_slice::<Value>(&bytes).unwrap())
+        };
+        let (status, body) = delete("/api/v1/history?before=1500".to_owned(), alice).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["data"]["deleted"], 1, "only the older entry");
+        let (_, body) = call(app, Method::GET, alice, None).await;
+        assert_eq!(body["data"]["total"], 1);
+
+        let (_, body) = delete("/api/v1/history".to_owned(), alice).await;
+        assert_eq!(body["data"]["deleted"], 1);
+        let (_, body) = delete("/api/v1/history".to_owned(), bob).await;
+        assert_eq!(body["data"]["deleted"], 0, "only your own history");
     }
 }

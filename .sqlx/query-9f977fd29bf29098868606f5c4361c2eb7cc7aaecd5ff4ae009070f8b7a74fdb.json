@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "DELETE FROM web_sign_ins WHERE user_id = ? AND id IS NOT ?",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": []
+  },
+  "hash": "9f977fd29bf29098868606f5c4361c2eb7cc7aaecd5ff4ae009070f8b7a74fdb"
+}

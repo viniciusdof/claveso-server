@@ -8,7 +8,7 @@ use axum::response::{IntoResponse, Redirect, Response};
 use serde::Deserialize;
 
 use super::{AdminSignIn, Fields, Shell, capitalize, format_utc, render};
-use crate::auth::{AuthError, UserSummary};
+use crate::auth::{AuthError, Keep, UserSummary};
 use crate::catalog::{LibraryTotals, PageRequest};
 use crate::http::error::HttpError;
 use crate::library::LibrarySummary;
@@ -52,7 +52,7 @@ struct UserPage {
     me: bool,
     libraries: Vec<LibraryChoice>,
     devices: Vec<DeviceRow>,
-    /// Admin sign-ins; only listed for admins.
+    /// Browsers signed in to the web areas.
     sign_ins: Vec<(i64, String, String)>,
     recent: Vec<Played>,
     min_password_chars: usize,
@@ -206,10 +206,10 @@ pub(super) async fn set_password(
 ) -> Response {
     match state
         .auth()
-        .set_password(user_id, &form.password, None)
+        .set_password(user_id, &form.password, Keep::Nothing)
         .await
     {
-        Ok(()) if user_id == admin.user.user_id => Redirect::to("/admin/sign-in").into_response(),
+        Ok(()) if user_id == admin.user.user_id => Redirect::to("/sign-in").into_response(),
         Ok(()) => Redirect::to("/admin/users").into_response(),
         Err(err) => failed(&state, &admin, err, String::new(), None).await,
     }
@@ -330,7 +330,7 @@ async fn page(
     render(
         status,
         &UsersPage {
-            shell: Shell::of(admin, "users"),
+            shell: Shell::admin(admin, "users"),
             me: admin.user.user_id,
             users: rows,
             libraries,
@@ -358,7 +358,7 @@ pub(super) async fn show(
     let found = tokio::try_join!(
         async { auth.list_users().await.map_err(HttpError::from) },
         async { auth.devices(user_id).await.map_err(HttpError::from) },
-        async { auth.admin_sign_ins(user_id).await.map_err(HttpError::from) },
+        async { auth.web_sign_ins(user_id).await.map_err(HttpError::from) },
         async { state.libraries().list().await.map_err(HttpError::from) },
         async { choices(&state, user_id).await },
         async { recent_plays(&state, user_id).await },
@@ -387,7 +387,7 @@ pub(super) async fn show(
     render(
         StatusCode::OK,
         &UserPage {
-            shell: Shell::of(&admin, "users"),
+            shell: Shell::admin(&admin, "users"),
             initial: initial(&user.username),
             me: user.id == admin.user.user_id,
             devices: devices
@@ -529,7 +529,7 @@ pub(super) async fn end_sign_in(
 ) -> Response {
     match state
         .auth()
-        .end_admin_sign_in_by_id(user_id, session_id)
+        .end_web_sign_in_by_id(user_id, session_id)
         .await
     {
         Ok(true) => Redirect::to(&format!("/admin/users/{user_id}")).into_response(),

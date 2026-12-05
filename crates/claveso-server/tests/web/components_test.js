@@ -4,7 +4,6 @@ import {
     newPassword,
     preferencesBody,
     sectionSettings,
-    shortcut,
 } from "../../static/components.js";
 
 Deno.test("newPassword counts characters, not bytes", () => {
@@ -24,30 +23,9 @@ Deno.test("browseUrl starts at the root and escapes the path", () => {
     );
 });
 
-Deno.test("preferencesBody sends shortcuts only when on", () => {
-    assertEquals(
-        preferencesBody("terminal-dark", true).toString(),
-        "theme=terminal-dark&shortcuts=on",
-    );
-    assertEquals(preferencesBody("terminal", false).toString(), "theme=terminal");
-});
-
-Deno.test("shortcuts map keys to actions only when they may", () => {
-    const free = { enabled: true, dialogOpen: false, typing: false };
-    assertEquals(shortcut({ key: "/" }, free), { palette: true });
-    assertEquals(shortcut({ key: "?" }, free), { help: true });
-    assertEquals(shortcut({ key: "/", shiftKey: true }, free), { help: true });
-    assertEquals(shortcut({ key: "2" }, free), { href: "/admin/users" });
-    assertEquals(shortcut({ key: "4" }, free), { href: "/admin/settings" });
-    assertEquals(shortcut({ key: "5" }, free), null);
-    assertEquals(shortcut({ key: "Escape" }, free), null);
-
-    assertEquals(shortcut({ key: "2" }, { ...free, enabled: false }), null, "turned off");
-    assertEquals(shortcut({ key: "2" }, { ...free, typing: true }), null, "typing in a field");
-    assertEquals(shortcut({ key: "2", ctrlKey: true }, free), null, "browser shortcuts win");
-    const dialog = { ...free, dialogOpen: true };
-    assertEquals(shortcut({ key: "Escape" }, dialog), { close: true });
-    assertEquals(shortcut({ key: "/" }, dialog), null, "nothing behind an open dialog");
+Deno.test("preferencesBody sends only the theme", () => {
+    assertEquals(preferencesBody("terminal-dark").toString(), "theme=terminal-dark");
+    assertEquals(preferencesBody("terminal").toString(), "theme=terminal");
 });
 
 function tagsSection(onDiscard = () => {}) {

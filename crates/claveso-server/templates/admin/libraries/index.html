@@ -1,4 +1,4 @@
-{% extends "admin/layout/base.html" %}
+{% extends "web/base.html" %}
 {% import "admin/components/ui.html" as ui %}
 {% block title %}Libraries{% endblock %}
 {% block content %}
@@ -6,7 +6,6 @@
 <header class="flex flex-wrap items-end justify-between gap-3 border-b border-line pb-4">
   <div>
     <h1>Libraries</h1>
-    <p class="mt-2 max-w-[62ch] text-soft">{{ totals.tracks }} track{% if totals.tracks != 1 %}s{% endif %} in {{ totals.albums }} album{% if totals.albums != 1 %}s{% endif %}, across {{ libraries.len() }} folder{% if libraries.len() != 1 %}s{% endif %} on this server.</p>
   </div>
   <div class="flex gap-2">
     <form method="post" action="/admin/libraries/scan" hx-post="/admin/libraries/scan" hx-swap="none">
@@ -19,7 +18,7 @@
 {% if libraries.is_empty() %}
 <div class="mt-8 rounded-ui border border-dashed border-faint p-8 text-center">
   <p class="font-semibold">No libraries yet</p>
-  <p class="mt-1 text-soft">Point Claveso at a folder of music and it will index it.</p>
+  <p class="mt-1 text-soft">Add a folder of music and Claveso indexes it.</p>
   <a href="/admin/libraries/new" class="btn btn-primary mt-4 inline-flex">Add the first library</a>
 </div>
 {% else %}

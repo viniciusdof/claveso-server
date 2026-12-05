@@ -17,7 +17,6 @@ const PROBLEMS_SHOWN: i64 = 24;
 struct LibrariesPage {
     shell: Shell,
     libraries: Vec<LibraryRow>,
-    totals: LibraryStats,
     error: Option<String>,
 }
 
@@ -336,7 +335,7 @@ pub(super) async fn show(
     render(
         StatusCode::OK,
         &LibraryPage {
-            shell: Shell::of(&admin, "libraries"),
+            shell: Shell::admin(&admin, "libraries"),
             library,
             scan,
             coverless: problem_counts.coverless.items.clone(),
@@ -443,14 +442,11 @@ async fn list_page(
         Ok(found) => found,
         Err(err) => return err.into_response(),
     };
-    let mut sum = LibraryStats::default();
     let rows = libraries
         .iter()
         .map(|library| {
             let total = totals.get(&library.id).copied().unwrap_or_default();
             let counts = problems.get(&library.id).copied().unwrap_or_default();
-            sum.tracks += total.tracks;
-            sum.albums += total.albums;
             LibraryRow {
                 library: library.clone(),
                 albums: total.albums,
@@ -469,9 +465,8 @@ async fn list_page(
     render(
         status,
         &LibrariesPage {
-            shell: Shell::of(admin, "libraries"),
+            shell: Shell::admin(admin, "libraries"),
             libraries: rows,
-            totals: sum,
             error,
         },
     )
@@ -486,7 +481,7 @@ fn new_page(
     render(
         status,
         &NewLibraryPage {
-            shell: Shell::of(admin, "libraries"),
+            shell: Shell::admin(admin, "libraries"),
             error,
             name,
             path_json: serde_json::Value::from("").to_string(),

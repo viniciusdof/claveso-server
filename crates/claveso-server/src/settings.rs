@@ -8,7 +8,7 @@ use sqlx_otel::QueryAnnotateExt as _;
 use thiserror::Error;
 use tokio::sync::{Mutex, watch};
 
-use crate::auth::AdminSignInLimits;
+use crate::auth::WebSignInLimits;
 use crate::db::{ClockMovedBack, Database, now_ms};
 use crate::metrics::Metrics;
 
@@ -174,8 +174,8 @@ impl Default for TagRules {
 pub struct AuthSettings {
     /// Burst per client address (IPv6: per /64), refilled over a minute.
     pub sign_in_attempts_per_minute: NonZeroU32,
-    pub admin_sign_in_idle_minutes: NonZeroU32,
-    pub admin_sign_in_max_hours: NonZeroU32,
+    pub web_sign_in_idle_minutes: NonZeroU32,
+    pub web_sign_in_max_hours: NonZeroU32,
     pub min_password_chars: NonZeroU32,
     /// 0 keeps unused device tokens forever.
     pub device_token_idle_days: u32,
@@ -185,8 +185,8 @@ impl Default for AuthSettings {
     fn default() -> Self {
         Self {
             sign_in_attempts_per_minute: NonZeroU32::new(5).unwrap_or(NonZeroU32::MIN),
-            admin_sign_in_idle_minutes: NonZeroU32::new(30).unwrap_or(NonZeroU32::MIN),
-            admin_sign_in_max_hours: NonZeroU32::new(12).unwrap_or(NonZeroU32::MIN),
+            web_sign_in_idle_minutes: NonZeroU32::new(30).unwrap_or(NonZeroU32::MIN),
+            web_sign_in_max_hours: NonZeroU32::new(12).unwrap_or(NonZeroU32::MIN),
             min_password_chars: NonZeroU32::new(8).unwrap_or(NonZeroU32::MIN),
             device_token_idle_days: 90,
         }
@@ -201,10 +201,10 @@ impl AuthSettings {
     }
 
     #[must_use]
-    pub fn admin_sign_in_limits(&self) -> AdminSignInLimits {
-        AdminSignInLimits {
-            idle: Duration::from_mins(u64::from(self.admin_sign_in_idle_minutes.get())),
-            max: Duration::from_hours(u64::from(self.admin_sign_in_max_hours.get())),
+    pub fn web_sign_in_limits(&self) -> WebSignInLimits {
+        WebSignInLimits {
+            idle: Duration::from_mins(u64::from(self.web_sign_in_idle_minutes.get())),
+            max: Duration::from_hours(u64::from(self.web_sign_in_max_hours.get())),
         }
     }
 }
@@ -213,8 +213,8 @@ impl AuthSettings {
 pub enum SettingKey {
     MinPasswordChars,
     SignInAttemptsPerMinute,
-    AdminSignInIdleMinutes,
-    AdminSignInMaxHours,
+    WebSignInIdleMinutes,
+    WebSignInMaxHours,
     DeviceTokenIdleDays,
     PresenceGraceSecs,
     MaxConcurrentTranscodes,
@@ -233,8 +233,8 @@ impl SettingKey {
     pub const ALL: [Self; 16] = [
         Self::MinPasswordChars,
         Self::SignInAttemptsPerMinute,
-        Self::AdminSignInIdleMinutes,
-        Self::AdminSignInMaxHours,
+        Self::WebSignInIdleMinutes,
+        Self::WebSignInMaxHours,
         Self::DeviceTokenIdleDays,
         Self::PresenceGraceSecs,
         Self::MaxConcurrentTranscodes,
@@ -255,8 +255,8 @@ impl SettingKey {
         match self {
             Self::MinPasswordChars => "auth.min_password_chars",
             Self::SignInAttemptsPerMinute => "auth.sign_in_attempts_per_minute",
-            Self::AdminSignInIdleMinutes => "auth.admin_sign_in_idle_minutes",
-            Self::AdminSignInMaxHours => "auth.admin_sign_in_max_hours",
+            Self::WebSignInIdleMinutes => "auth.web_sign_in_idle_minutes",
+            Self::WebSignInMaxHours => "auth.web_sign_in_max_hours",
             Self::DeviceTokenIdleDays => "auth.device_token_idle_days",
             Self::PresenceGraceSecs => "connect.presence_grace_secs",
             Self::MaxConcurrentTranscodes => "streaming.max_concurrent_transcodes",
@@ -291,8 +291,8 @@ impl SettingKey {
         match self {
             Self::MinPasswordChars => auth.min_password_chars.get().into(),
             Self::SignInAttemptsPerMinute => auth.sign_in_attempts_per_minute.get().into(),
-            Self::AdminSignInIdleMinutes => auth.admin_sign_in_idle_minutes.get().into(),
-            Self::AdminSignInMaxHours => auth.admin_sign_in_max_hours.get().into(),
+            Self::WebSignInIdleMinutes => auth.web_sign_in_idle_minutes.get().into(),
+            Self::WebSignInMaxHours => auth.web_sign_in_max_hours.get().into(),
             Self::DeviceTokenIdleDays => auth.device_token_idle_days.into(),
             Self::PresenceGraceSecs => settings.connect.presence_grace_secs.into(),
             Self::MaxConcurrentTranscodes => {
@@ -316,8 +316,8 @@ impl SettingKey {
         match self {
             Self::MinPasswordChars => auth.min_password_chars = parse(value)?,
             Self::SignInAttemptsPerMinute => auth.sign_in_attempts_per_minute = parse(value)?,
-            Self::AdminSignInIdleMinutes => auth.admin_sign_in_idle_minutes = parse(value)?,
-            Self::AdminSignInMaxHours => auth.admin_sign_in_max_hours = parse(value)?,
+            Self::WebSignInIdleMinutes => auth.web_sign_in_idle_minutes = parse(value)?,
+            Self::WebSignInMaxHours => auth.web_sign_in_max_hours = parse(value)?,
             Self::DeviceTokenIdleDays => auth.device_token_idle_days = parse(value)?,
             Self::PresenceGraceSecs => settings.connect.presence_grace_secs = parse(value)?,
             Self::MaxConcurrentTranscodes => {
@@ -803,8 +803,8 @@ mod tests {
         assert_eq!(settings.auth.sign_in_attempts_per_minute.get(), 5);
         assert_eq!(settings.auth.min_password_chars.get(), 8);
         assert_eq!(
-            settings.auth.admin_sign_in_limits(),
-            AdminSignInLimits {
+            settings.auth.web_sign_in_limits(),
+            WebSignInLimits {
                 idle: Duration::from_mins(30),
                 max: Duration::from_hours(12),
             }

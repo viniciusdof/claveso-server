@@ -1,12 +1,5 @@
 import { splitTag } from "./split.js";
 
-export const SECTION_KEYS = {
-    1: "/admin",
-    2: "/admin/users",
-    3: "/admin/libraries",
-    4: "/admin/settings",
-};
-
 export function newPassword(min) {
     return {
         shown: false,
@@ -22,21 +15,8 @@ export function browseUrl(path) {
     return `/admin/libraries/browse?path=${encodeURIComponent(path.trim() || "/")}`;
 }
 
-export function preferencesBody(theme, shortcuts) {
-    const body = new URLSearchParams({ theme });
-    if (shortcuts) body.set("shortcuts", "on");
-    return body;
-}
-
-/** What a key press does, or `null` to let the page have it. */
-export function shortcut(key, { enabled, dialogOpen, typing }) {
-    if (key.metaKey || key.ctrlKey || key.altKey || !enabled) return null;
-    if (key.key === "Escape") return dialogOpen ? { close: true } : null;
-    if (dialogOpen || typing) return null;
-    if (key.key === "/" && !key.shiftKey) return { palette: true };
-    if (key.key === "?" || key.key === "/") return { help: true };
-    const href = SECTION_KEYS[key.key];
-    return href ? { href } : null;
+export function preferencesBody(theme) {
+    return new URLSearchParams({ theme });
 }
 
 /** `onDiscard` leaves the page; the shell decides how. */

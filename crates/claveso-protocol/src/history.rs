@@ -63,3 +63,23 @@ pub struct HistoryEntry {
     /// Time actually listened.
     pub listened_ms: u64,
 }
+
+/// Which of the user's history entries to delete.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(
+    feature = "openapi",
+    derive(utoipa::IntoParams),
+    into_params(parameter_in = Query)
+)]
+pub struct DeleteHistoryQuery {
+    /// Only entries started before this, in Unix milliseconds; all of them when absent.
+    pub before: Option<i64>,
+}
+
+/// What a history deletion removed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct HistoryDeletion {
+    /// Entries deleted.
+    pub deleted: u64,
+}

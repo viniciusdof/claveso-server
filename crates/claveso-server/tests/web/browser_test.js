@@ -188,7 +188,7 @@ async function launchWithoutPasswordManager() {
 }
 
 // Logic lives in static/components.js with unit tests; this only checks that the pieces fit.
-Deno.test("admin pages work in Chromium", async (t) => {
+Deno.test("web pages work in Chromium", async (t) => {
     const server = await startServer();
     const { browser, profile } = await launchWithoutPasswordManager();
     const page = await browser.newPage();
@@ -203,12 +203,12 @@ Deno.test("admin pages work in Chromium", async (t) => {
 
     try {
         await t.step("setup and first run", async () => {
-            await goto(page, `${server.url}/admin/setup`);
+            await goto(page, `${server.url}/setup`);
             await setInput(page, 'input[name="setup_code"]', server.setupCode);
             await setInput(page, 'input[name="username"]', "root");
             await setInput(page, 'input[name="password"]', "password1");
             await waitForText(page, "Long enough");
-            await submitForm(page, 'form[action="/admin/setup"]');
+            await submitForm(page, 'form[action="/setup"]');
             await waitForText(page, "Where's your music?");
 
             await setInput(page, 'input[name="name"]', "Jazz");
@@ -248,6 +248,52 @@ Deno.test("admin pages work in Chromium", async (t) => {
             await waitFor(page, "the overview", () => location.pathname === "/admin");
         });
 
+        await t.step("a listener has their own account area", async () => {
+            await page.evaluate(() =>
+                document.querySelector('form[action="/sign-out"] button').click()
+            );
+            await page.waitForSelector('form[action="/sign-in"]');
+            await setInput(page, 'input[name="username"]', "alice");
+            await setInput(page, 'input[name="password"]', "password1");
+            await submitForm(page, 'form[action="/sign-in"]');
+            await waitFor(page, "the account overview", () => location.pathname === "/account");
+            for (
+                const path of [
+                    "/account/devices",
+                    "/account/sessions",
+                    "/account/preferences",
+                    "/account/history",
+                    "/account/password",
+                ]
+            ) {
+                await goto(page, `${server.url}${path}`);
+                await page.waitForSelector('[x-data^="prefs"]');
+            }
+            await goto(page, `${server.url}/admin`);
+            await waitForText(page, "Admins only");
+
+            await goto(page, `${server.url}/account`);
+            await page.evaluate(() =>
+                document.querySelector('form[action="/sign-out"] button').click()
+            );
+            await page.waitForSelector('form[action="/sign-in"]');
+            await setInput(page, 'input[name="username"]', "root");
+            await setInput(page, 'input[name="password"]', "password1");
+            await submitForm(page, 'form[action="/sign-in"]');
+            await waitFor(page, "the admin overview", () => location.pathname === "/admin");
+
+            await page.waitForSelector("details[data-menu] summary");
+            await alpineReady(page);
+            await page.evaluate(() => document.querySelector("details[data-menu] summary").click());
+            await clickElement(await elementWithText(page, "a", "Your account"));
+            await waitFor(page, "the account overview", () => location.pathname === "/account");
+            await page.waitForSelector('a[href="/admin"]');
+            await alpineReady(page);
+            await page.evaluate(() => document.querySelector("details[data-menu] summary").click());
+            await clickElement(await elementWithText(page, "a", "Server administration"));
+            await waitFor(page, "back in the admin area", () => location.pathname === "/admin");
+        });
+
         await t.step("every page starts its components", async () => {
             await goto(page, `${server.url}/admin/users`);
             const alice = await page.evaluate(() =>
@@ -281,7 +327,7 @@ Deno.test("admin pages work in Chromium", async (t) => {
             );
         });
 
-        await t.step("htmx round trips: access switch and palette search", async () => {
+        await t.step("htmx round trip: the access switch", async () => {
             await goto(page, `${server.url}/admin/users`);
             const alice = await page.evaluate(() =>
                 [...document.querySelectorAll("tbody a")].find((a) =>
@@ -299,30 +345,10 @@ Deno.test("admin pages work in Chromium", async (t) => {
                     document.querySelector(selector).getAttribute("aria-checked") === "false",
                 [toggle],
             );
-
-            await page.evaluate(() => document.querySelector("[data-palette]").click());
-            await page.waitForSelector("dialog#palette[open]");
-            await setInput(page, "#palette input", "jaz");
-            await waitFor(
-                page,
-                "a search result",
-                () =>
-                    [...document.querySelectorAll("#palette-results a")].some((a) =>
-                        a.textContent.includes("Jazz")
-                    ),
-            );
         });
 
-        await t.step("shortcuts and a remembered theme", async () => {
-            await goto(page, `${server.url}/admin`);
-            await page.evaluate(() =>
-                document.body.dispatchEvent(
-                    new KeyboardEvent("keydown", { key: "2", bubbles: true }),
-                )
-            );
-            await waitFor(page, "users by key", () => location.pathname === "/admin/users");
+        await t.step("a remembered theme", async () => {
             await goto(page, `${server.url}/admin/users`);
-
             await page.evaluate(() => document.querySelector("details[data-menu] summary").click());
             await clickElement(await page.waitForSelector('[data-theme-option="terminal-dark"]'));
             await waitForSaved(page, 'data-theme="terminal-dark"');
