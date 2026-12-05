@@ -13,8 +13,8 @@ use std::time::{Duration, Instant};
 
 use axum::http::StatusCode;
 use claveso_connector::{
-    AccountKind, Capability, ConfigFieldError, Connector, Host, HttpRequest, HttpResponse,
-    LinkedAccount, LogLevel, Manifest, Outcome, async_trait,
+    AccountKind, Capability, ConfigFieldError, ConfigFieldKind, Connector, Host, HttpRequest,
+    HttpResponse, LinkedAccount, LogLevel, Manifest, Outcome, async_trait,
 };
 use claveso_protocol::{
     Connection, ConnectionStatus, ConnectorAccountKind, ConnectorCapability as ApiCapability,
@@ -207,7 +207,15 @@ impl std::fmt::Debug for ConnectorsService {
 impl ConnectorsService {
     /// Builds the service with every built-in connector disabled until [`Self::reload`] runs.
     pub fn new(config: &crate::config::Config, db: Database, metrics: Metrics) -> Self {
-        let builtins: Vec<_> = claveso_connectors::builtins()
+        #[cfg(test)]
+        let compiled = {
+            let mut compiled = claveso_connectors::builtins();
+            compiled.push(Arc::new(claveso_connectors::fake::FakeConnector::new()));
+            compiled
+        };
+        #[cfg(not(test))]
+        let compiled = claveso_connectors::builtins();
+        let builtins: Vec<_> = compiled
             .into_iter()
             .filter(|connector| {
                 let manifest = connector.manifest();
@@ -484,8 +492,11 @@ impl ConnectorsService {
     #[tracing::instrument(skip_all, fields(connector = id))]
     pub async fn set_enabled(&self, id: &str, enabled: bool) -> Result<(), ConnectorsError> {
         let entry = self.entry(id)?;
-        if enabled && !entry.compatible() {
-            return Err(ConnectorsError::Incompatible);
+        if enabled {
+            if !entry.compatible() {
+                return Err(ConnectorsError::Incompatible);
+            }
+            validate_stored_config(&entry)?;
         }
         sqlx::query!(
             "INSERT INTO connectors (id, enabled, config, updated_at)
@@ -677,7 +688,8 @@ impl ConnectorsService {
         if !matches!(entry.manifest().account, AccountKind::Token { .. }) {
             return Err(ConnectorsError::NotTokenAccount);
         }
-        if token.trim().is_empty() {
+        let token = token.trim();
+        if token.is_empty() {
             return Err(ConnectorsError::Rejected(
                 "The token must not be empty.".to_owned(),
             ));
@@ -909,10 +921,15 @@ impl ConnectorsService {
 
     /// The host context for one capability call.
     fn host(&self, connector_id: &str, capability: &'static str) -> ConnectorHost {
+        let config = self
+            .snapshot()
+            .get(connector_id)
+            .map_or(Value::Null, |entry| entry.config().clone());
         ConnectorHost {
             service: self.clone(),
             connector_id: connector_id.to_owned(),
             capability,
+            config,
         }
     }
 
@@ -948,6 +965,7 @@ struct ConnectorHost {
     service: ConnectorsService,
     connector_id: String,
     capability: &'static str,
+    config: Value,
 }
 
 #[async_trait]
@@ -988,6 +1006,10 @@ impl Host for ConnectorHost {
         outcome
     }
 
+    fn server_config(&self) -> &Value {
+        &self.config
+    }
+
     async fn cache_get(&self, key: &str) -> Option<Vec<u8>> {
         self.service.cache_get(&self.connector_id, key)
     }
@@ -1026,6 +1048,117 @@ fn outcome_label(outcome: &Outcome<HttpResponse>) -> &'static str {
         Outcome::Unauthorized => "unauthorized",
         Outcome::Failed { .. } => "failed",
     }
+}
+
+/// Checks that a connector's stored settings can be used before enabling it.
+fn validate_stored_config(entry: &Entry) -> Result<(), ConnectorsError> {
+    let mut input = entry.config().as_object().cloned().unwrap_or_default();
+    for field in &entry.manifest().server_config.fields {
+        if field.kind == ConfigFieldKind::Secret && entry.has_secret(&field.key) {
+            input.insert(field.key.clone(), Value::String("<stored>".to_owned()));
+        }
+    }
+    entry
+        .manifest()
+        .server_config
+        .validate(&input)
+        .map_err(ConnectorsError::Invalid)?;
+    Ok(())
+}
+
+/// One connector setting rendered as a generic form input.
+pub(crate) struct ConfigFieldView {
+    pub(crate) key: String,
+    pub(crate) label: String,
+    pub(crate) help: Option<String>,
+    pub(crate) kind: &'static str,
+    pub(crate) value: String,
+    pub(crate) checked: bool,
+    pub(crate) required: bool,
+    pub(crate) min: Option<i64>,
+    pub(crate) max: Option<i64>,
+    pub(crate) options: Vec<ConfigOptionView>,
+    pub(crate) secret_stored: bool,
+}
+
+/// One option of a select setting.
+pub(crate) struct ConfigOptionView {
+    pub(crate) value: String,
+    pub(crate) label: String,
+    pub(crate) selected: bool,
+}
+
+fn config_field_kind(kind: &ConfigFieldKind) -> &'static str {
+    match kind {
+        ConfigFieldKind::Text => "text",
+        ConfigFieldKind::Secret => "secret",
+        ConfigFieldKind::Bool => "bool",
+        ConfigFieldKind::Integer { .. } => "integer",
+        ConfigFieldKind::Select { .. } => "select",
+        ConfigFieldKind::Url => "url",
+    }
+}
+
+fn config_value_text(value: Option<&Value>) -> String {
+    match value {
+        Some(Value::String(text)) => text.clone(),
+        Some(Value::Bool(flag)) => flag.to_string(),
+        Some(Value::Number(number)) => number.to_string(),
+        _ => String::new(),
+    }
+}
+
+/// Builds the generic form fields for a config schema and its stored values.
+pub(crate) fn config_field_views(
+    schema: &claveso_connector::ConfigSchema,
+    values: Option<&Value>,
+    secret_stored: impl Fn(&str) -> bool,
+) -> Vec<ConfigFieldView> {
+    schema
+        .fields
+        .iter()
+        .map(|field| {
+            let raw = values
+                .and_then(|values| values.get(&field.key))
+                .or(field.default.as_ref());
+            let (value, checked) = match &field.kind {
+                ConfigFieldKind::Bool => {
+                    (String::new(), raw.and_then(Value::as_bool).unwrap_or(false))
+                }
+                ConfigFieldKind::Secret => (String::new(), false),
+                _ => (config_value_text(raw), false),
+            };
+            let (min, max, options) = match &field.kind {
+                ConfigFieldKind::Integer { min, max } => (*min, *max, Vec::new()),
+                ConfigFieldKind::Select { options } => (
+                    None,
+                    None,
+                    options
+                        .iter()
+                        .map(|option| ConfigOptionView {
+                            value: option.value.clone(),
+                            label: option.label.clone(),
+                            selected: raw.and_then(Value::as_str) == Some(option.value.as_str()),
+                        })
+                        .collect(),
+                ),
+                _ => (None, None, Vec::new()),
+            };
+            ConfigFieldView {
+                key: field.key.clone(),
+                label: field.label.clone(),
+                help: field.help.clone(),
+                kind: config_field_kind(&field.kind),
+                value,
+                checked,
+                required: field.required,
+                min,
+                max,
+                options,
+                secret_stored: secret_stored(&field.key),
+            }
+        })
+        .collect()
 }
 
 /// Builds a settings object from raw HTML form pairs, typed by the schema.
@@ -1215,6 +1348,9 @@ mod tests {
         assert!(entry.has_secret("token"));
         assert!(!entry.secret_error());
 
+        let host = state.connectors().host("fake", "account");
+        assert_eq!(host.server_config()["limit"], serde_json::json!(5));
+
         state.connectors().reload().await.unwrap();
         assert!(
             !state
@@ -1294,6 +1430,50 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_linked_account_stays_visible_when_its_connector_is_disabled() {
+        let (app, _state, _dir, cookie) = signed_in_state().await;
+        enable(&app, &cookie).await;
+        send(
+            &app,
+            post_form(
+                "/account/connections/fake/link",
+                "token=offline",
+                Some(&cookie),
+            ),
+        )
+        .await;
+        let (status, _, _) = send(
+            &app,
+            post_form(
+                "/admin/connectors/fake/toggle",
+                "enabled=false",
+                Some(&cookie),
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::SEE_OTHER);
+
+        let (_, _, page) = send(&app, get_with("/account/connections", Some(&cookie))).await;
+        assert!(page.contains("Fake connector"), "{page}");
+        assert!(page.contains("disabled"), "{page}");
+        assert!(page.contains("/account/connections/fake/unlink"), "{page}");
+    }
+
+    #[tokio::test]
+    async fn token_linking_trims_surrounding_space() {
+        let (app, state, _dir, cookie) = signed_in_state().await;
+        let user = user_id(&state).await;
+        enable(&app, &cookie).await;
+
+        state
+            .connectors()
+            .link_token(user, "fake", " offline ")
+            .await
+            .unwrap();
+        assert_eq!(state.connectors().connections(user).await.unwrap().len(), 1);
+    }
+
+    #[tokio::test]
     async fn a_different_key_marks_linked_accounts_needing_relink() {
         let (app, state, _dir, cookie) = signed_in_state().await;
         let user = user_id(&state).await;
@@ -1357,5 +1537,91 @@ mod tests {
         assert_eq!(envelope.data.len(), 1);
         assert_eq!(envelope.data[0].id, "fake");
         assert_ne!(envelope.data[0].user_config, Vec::new());
+    }
+}
+
+#[cfg(test)]
+mod stored_config_tests {
+    use std::sync::Arc;
+
+    use claveso_connector::{ConfigField, ConfigFieldKind, ConfigSchema, NetworkPolicy};
+    use serde_json::{Map, Value};
+
+    use super::*;
+
+    struct StrictConnector {
+        manifest: Manifest,
+    }
+
+    impl Connector for StrictConnector {
+        fn manifest(&self) -> &Manifest {
+            &self.manifest
+        }
+    }
+
+    fn strict_manifest() -> Manifest {
+        Manifest {
+            id: "strict".to_owned(),
+            name: "Strict".to_owned(),
+            version: "0.1.0".to_owned(),
+            api_version: claveso_connector::CONNECTOR_API_VERSION,
+            description: String::new(),
+            homepage: None,
+            capabilities: Vec::new(),
+            network: NetworkPolicy {
+                allowed_hosts: Vec::new(),
+            },
+            server_config: ConfigSchema {
+                fields: vec![
+                    ConfigField {
+                        key: "endpoint".to_owned(),
+                        label: "Endpoint".to_owned(),
+                        help: None,
+                        kind: ConfigFieldKind::Text,
+                        required: true,
+                        default: None,
+                    },
+                    ConfigField {
+                        key: "token".to_owned(),
+                        label: "Token".to_owned(),
+                        help: None,
+                        kind: ConfigFieldKind::Secret,
+                        required: true,
+                        default: None,
+                    },
+                ],
+            },
+            user_config: ConfigSchema { fields: Vec::new() },
+            account: AccountKind::None,
+        }
+    }
+
+    fn strict_entry(config: Value, secret_keys: Vec<String>) -> Entry {
+        Entry {
+            connector: Arc::new(StrictConnector {
+                manifest: strict_manifest(),
+            }),
+            enabled: false,
+            config,
+            secret_error: false,
+            secret_keys,
+        }
+    }
+
+    #[test]
+    fn enabling_requires_required_settings() {
+        let empty = strict_entry(Value::Object(Map::new()), Vec::new());
+        assert!(validate_stored_config(&empty).is_err());
+
+        let mut public = Map::new();
+        public.insert(
+            "endpoint".to_owned(),
+            Value::String("https://example.invalid".to_owned()),
+        );
+        let missing_secret = strict_entry(Value::Object(public.clone()), Vec::new());
+        assert!(validate_stored_config(&missing_secret).is_err());
+
+        let stored_secret = strict_entry(Value::Object(public), vec!["token".to_owned()]);
+        assert!(validate_stored_config(&stored_secret).is_ok());
     }
 }

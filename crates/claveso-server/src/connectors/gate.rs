@@ -72,6 +72,7 @@ impl NetworkGate {
             .user_agent(USER_AGENT)
             .timeout(TIMEOUT)
             .https_only(true)
+            .redirect(reqwest::redirect::Policy::none())
             .build()
             .map_err(|err| tracing::error!(error = %err, "cannot build the connector HTTP client"))
             .ok();
@@ -254,7 +255,10 @@ fn host_allowed(host: &str, allowed_hosts: &[String]) -> bool {
         let entry = entry.to_ascii_lowercase();
         entry.strip_prefix("*.").map_or_else(
             || host == entry,
-            |suffix| host.len() > suffix.len() && host.ends_with(suffix),
+            |suffix| {
+                host.strip_suffix(suffix)
+                    .is_some_and(|prefix| prefix.ends_with('.'))
+            },
         )
     })
 }
@@ -390,6 +394,8 @@ mod tests {
         assert!(validate_url("https://a.music.example/v1", &hosts()).is_ok());
         assert!(validate_url("https://example.com/v1", &hosts()).is_err());
         assert!(validate_url("https://music.example/v1", &hosts()).is_err());
+        assert!(validate_url("https://notmusic.example/v1", &hosts()).is_err());
+        assert!(validate_url("https://evilexample.com/v1", &hosts()).is_err());
     }
 
     #[test]

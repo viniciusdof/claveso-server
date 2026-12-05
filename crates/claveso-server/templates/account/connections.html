@@ -25,6 +25,7 @@
       <h2 class="text-lg font-semibold">{{ connector.name }}</h2>
       {% if connector.linked %}<span class="badge badge-accent">linked</span>{% else %}<span class="badge">not linked</span>{% endif %}
       {% if connector.needs_relink %}<span class="badge badge-warn">needs relink</span>{% endif %}
+      {% if !connector.enabled %}<span class="badge badge-warn">disabled</span>{% endif %}
     </div>
     <p class="mt-1 max-w-[62ch] text-sm text-soft">{{ connector.description }}</p>
     <p class="mono mt-2 text-xs text-faint">{{ connector.capabilities }}</p>
@@ -33,6 +34,7 @@
     {% endif %}
     {% if let Some(error) = connector.last_error %}<p class="mono mt-2 text-xs text-warn">Last error: {{ error }}</p>{% endif %}
 
+    {% if connector.enabled %}
     {% if connector.account == "token" %}
     <form method="post" action="/account/connections/{{ connector.id }}/link" class="mt-4 flex flex-wrap items-end gap-2">
       <div class="min-w-64 flex-1">
@@ -47,8 +49,10 @@
       <button type="submit" class="btn btn-sm btn-primary">{% if connector.linked %}Reconnect{% else %}Connect{% endif %}</button>
     </form>
     {% endif %}
+    {% endif %}
 
     {% if connector.linked %}
+    {% if connector.enabled %}
     {% if connector.has_listens %}
     <form method="post" action="/account/connections/{{ connector.id }}/listens" class="mt-4">
       <input type="hidden" name="send_listens" value="{% if connector.send_listens %}false{% else %}true{% endif %}">
@@ -91,6 +95,7 @@
         <button type="submit" class="btn btn-sm">Save settings</button>
       </form>
     </details>
+    {% endif %}
     {% endif %}
 
     <form method="post" action="/account/connections/{{ connector.id }}/unlink" class="mt-4 border-t border-line pt-4" x-data @submit.prevent="$store.confirm.ask($el, 'Unlink {{ connector.name }}? Its queued listens are deleted too.', 'Unlink')">

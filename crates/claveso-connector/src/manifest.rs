@@ -75,7 +75,7 @@ pub struct Manifest {
 }
 
 impl Manifest {
-    /// Checks the id shape and the contract version.
+    /// Checks the id shape and the display name.
     pub fn validate(&self) -> Result<(), &'static str> {
         if self.id.is_empty()
             || self.id.len() > 64
@@ -87,9 +87,6 @@ impl Manifest {
         }
         if self.name.is_empty() {
             return Err("connector name must not be empty");
-        }
-        if self.api_version != crate::CONNECTOR_API_VERSION {
-            return Err("connector api_version does not match the host");
         }
         Ok(())
     }
@@ -147,3 +144,50 @@ pub trait Connector: Send + Sync {
 use crate::account::AccountLinker;
 use crate::types::ListenSink;
 use crate::types::LyricsSource;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::ConfigSchema;
+
+    fn manifest(api_version: u32) -> Manifest {
+        Manifest {
+            id: "test".to_owned(),
+            name: "Test".to_owned(),
+            version: "0.1.0".to_owned(),
+            api_version,
+            description: String::new(),
+            homepage: None,
+            capabilities: Vec::new(),
+            network: NetworkPolicy {
+                allowed_hosts: Vec::new(),
+            },
+            server_config: ConfigSchema { fields: Vec::new() },
+            user_config: ConfigSchema { fields: Vec::new() },
+            account: AccountKind::None,
+        }
+    }
+
+    #[test]
+    fn a_version_mismatch_is_not_a_validation_error() {
+        assert!(
+            manifest(crate::CONNECTOR_API_VERSION + 1)
+                .validate()
+                .is_ok()
+        );
+        assert_eq!(
+            manifest(crate::CONNECTOR_API_VERSION + 1).api_version,
+            crate::CONNECTOR_API_VERSION + 1
+        );
+    }
+
+    #[test]
+    fn ids_are_lowercase_and_names_are_required() {
+        let mut bad_id = manifest(crate::CONNECTOR_API_VERSION);
+        bad_id.id = "Test".to_owned();
+        assert!(bad_id.validate().is_err());
+        let mut no_name = manifest(crate::CONNECTOR_API_VERSION);
+        no_name.name.clear();
+        assert!(no_name.validate().is_err());
+    }
+}

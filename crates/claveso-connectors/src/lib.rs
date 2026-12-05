@@ -6,8 +6,8 @@ use std::sync::Arc;
 
 use claveso_connector::Connector;
 
-/// Every compiled-in connector, in registration order.
+/// Production built-ins, in registration order; tests add their own doubles.
 #[must_use]
 pub fn builtins() -> Vec<Arc<dyn Connector>> {
-    vec![Arc::new(fake::FakeConnector::new())]
+    Vec::new()
 }

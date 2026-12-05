@@ -9,6 +9,9 @@ pub trait Host: Send + Sync {
     /// Sends a request through the network gate.
     async fn http(&self, request: HttpRequest) -> Outcome<HttpResponse>;
 
+    /// The connector's validated server settings.
+    fn server_config(&self) -> &serde_json::Value;
+
     /// Reads a cached value for this connector.
     async fn cache_get(&self, key: &str) -> Option<Vec<u8>>;
 

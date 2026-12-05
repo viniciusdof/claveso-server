@@ -5,12 +5,11 @@ use axum::Form;
 use axum::extract::{Query, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Redirect, Response};
-use claveso_connector::{Capability, ConfigFieldKind};
+use claveso_connector::Capability;
 use serde::Deserialize;
-use serde_json::Value;
 
 use super::{AdminSignIn, Shell, format_utc, render};
-use crate::connectors::{ConnectorsError, config_form_values};
+use crate::connectors::{ConfigFieldView, ConnectorsError, config_field_views, config_form_values};
 use crate::db::now_ms;
 use crate::http::error::HttpError;
 use crate::state::AppState;
@@ -19,26 +18,6 @@ use crate::state::AppState;
 pub(super) struct PageQuery {
     #[serde(default)]
     saved: bool,
-}
-
-struct FieldView {
-    key: String,
-    label: String,
-    help: Option<String>,
-    kind: &'static str,
-    value: String,
-    checked: bool,
-    required: bool,
-    min: Option<i64>,
-    max: Option<i64>,
-    options: Vec<OptionView>,
-    secret_stored: bool,
-}
-
-struct OptionView {
-    value: String,
-    label: String,
-    selected: bool,
 }
 
 struct ConnectorView {
@@ -54,7 +33,7 @@ struct ConnectorView {
     last_success: Option<String>,
     last_error: Option<String>,
     cooldown_until: Option<String>,
-    fields: Vec<FieldView>,
+    fields: Vec<ConfigFieldView>,
 }
 
 struct OrderEntry {
@@ -92,17 +71,6 @@ const fn capability_label(capability: Capability) -> &'static str {
     }
 }
 
-fn field_kind(kind: &ConfigFieldKind) -> &'static str {
-    match kind {
-        ConfigFieldKind::Text => "text",
-        ConfigFieldKind::Secret => "secret",
-        ConfigFieldKind::Bool => "bool",
-        ConfigFieldKind::Integer { .. } => "integer",
-        ConfigFieldKind::Select { .. } => "select",
-        ConfigFieldKind::Url => "url",
-    }
-}
-
 fn view(
     state: &AppState,
     admin: &AdminSignIn,
@@ -117,63 +85,9 @@ fn view(
         .map(|entry| {
             let manifest = entry.manifest();
             let health = state.connectors().health(&manifest.id);
-            let fields = manifest
-                .server_config
-                .fields
-                .iter()
-                .map(|field| {
-                    let stored = entry.config().get(&field.key);
-                    let default = field.default.as_ref();
-                    let raw = stored.or(default);
-                    let (value, checked) = match &field.kind {
-                        ConfigFieldKind::Bool => {
-                            (String::new(), raw.and_then(Value::as_bool).unwrap_or(false))
-                        }
-                        ConfigFieldKind::Secret => (String::new(), false),
-                        _ => (
-                            raw.and_then(Value::as_str)
-                                .map_or_else(String::new, ToOwned::to_owned),
-                            false,
-                        ),
-                    };
-                    let value = match &field.kind {
-                        ConfigFieldKind::Integer { .. } => raw
-                            .and_then(Value::as_i64)
-                            .map_or_else(String::new, |number| number.to_string()),
-                        _ => value,
-                    };
-                    let (min, max, options) = match &field.kind {
-                        ConfigFieldKind::Integer { min, max } => (*min, *max, Vec::new()),
-                        ConfigFieldKind::Select { options } => (
-                            None,
-                            None,
-                            options
-                                .iter()
-                                .map(|option| OptionView {
-                                    value: option.value.clone(),
-                                    label: option.label.clone(),
-                                    selected: raw.and_then(Value::as_str)
-                                        == Some(option.value.as_str()),
-                                })
-                                .collect(),
-                        ),
-                        _ => (None, None, Vec::new()),
-                    };
-                    FieldView {
-                        key: field.key.clone(),
-                        label: field.label.clone(),
-                        help: field.help.clone(),
-                        kind: field_kind(&field.kind),
-                        value,
-                        checked,
-                        required: field.required,
-                        min,
-                        max,
-                        options,
-                        secret_stored: entry.has_secret(&field.key),
-                    }
-                })
-                .collect();
+            let fields = config_field_views(&manifest.server_config, Some(entry.config()), |key| {
+                entry.has_secret(key)
+            });
             ConnectorView {
                 id: manifest.id.clone(),
                 name: manifest.name.clone(),

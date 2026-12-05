@@ -11,34 +11,15 @@ use axum::Form;
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Redirect, Response};
-use claveso_connector::{AccountKind, Capability, ConfigFieldKind};
+use claveso_connector::{AccountKind, Capability};
 use claveso_protocol::{Connection, UpdateConnectionRequest};
 use serde::Deserialize;
 use serde_json::Value;
 
-use crate::connectors::{ConnectorsError, config_form_values};
+use crate::connectors::{ConfigFieldView, ConnectorsError, config_field_views, config_form_values};
 use crate::http::error::HttpError;
 use crate::state::AppState;
 use crate::web::{Shell, SignedIn, capitalize, format_utc, render};
-
-struct FieldView {
-    key: String,
-    label: String,
-    help: Option<String>,
-    kind: &'static str,
-    value: String,
-    checked: bool,
-    required: bool,
-    min: Option<i64>,
-    max: Option<i64>,
-    options: Vec<OptionView>,
-}
-
-struct OptionView {
-    value: String,
-    label: String,
-    selected: bool,
-}
 
 struct ConnectorView {
     id: String,
@@ -47,6 +28,7 @@ struct ConnectorView {
     capabilities: String,
     account: &'static str,
     token_help: Option<String>,
+    enabled: bool,
     linked: bool,
     needs_relink: bool,
     external_name: Option<String>,
@@ -55,7 +37,7 @@ struct ConnectorView {
     send_listens: bool,
     has_listens: bool,
     has_fields: bool,
-    fields: Vec<FieldView>,
+    fields: Vec<ConfigFieldView>,
 }
 
 #[derive(Template)]
@@ -66,26 +48,6 @@ struct ConnectionsPage {
     linked: bool,
     failed: bool,
     error: Option<String>,
-}
-
-fn field_kind(kind: &ConfigFieldKind) -> &'static str {
-    match kind {
-        ConfigFieldKind::Text => "text",
-        ConfigFieldKind::Secret => "secret",
-        ConfigFieldKind::Bool => "bool",
-        ConfigFieldKind::Integer { .. } => "integer",
-        ConfigFieldKind::Select { .. } => "select",
-        ConfigFieldKind::Url => "url",
-    }
-}
-
-fn text(value: Option<&Value>) -> String {
-    match value {
-        Some(Value::String(text)) => text.clone(),
-        Some(Value::Bool(flag)) => flag.to_string(),
-        Some(Value::Number(number)) => number.to_string(),
-        _ => String::new(),
-    }
 }
 
 fn view(
@@ -104,63 +66,15 @@ fn view(
     let connectors = snapshot
         .entries()
         .iter()
-        .filter(|entry| entry.enabled())
-        .filter_map(|entry| {
-            let manifest = entry.manifest();
-            match manifest.account {
-                AccountKind::None => None,
-                _ => Some(manifest),
-            }
+        .filter(|entry| {
+            !matches!(entry.manifest().account, AccountKind::None)
+                && (entry.enabled() || stored.contains_key(entry.manifest().id.as_str()))
         })
-        .map(|manifest| {
+        .map(|entry| {
+            let manifest = entry.manifest();
             let connection = stored.get(manifest.id.as_str()).copied();
             let settings = connection.map(|connection| &connection.settings);
-            let fields: Vec<FieldView> = manifest
-                .user_config
-                .fields
-                .iter()
-                .map(|field| {
-                    let raw = settings
-                        .and_then(|settings| settings.get(&field.key))
-                        .or(field.default.as_ref());
-                    let (value, checked) = match &field.kind {
-                        ConfigFieldKind::Bool => {
-                            (String::new(), raw.and_then(Value::as_bool).unwrap_or(false))
-                        }
-                        ConfigFieldKind::Secret => (String::new(), false),
-                        _ => (text(raw), false),
-                    };
-                    let (min, max, options) = match &field.kind {
-                        ConfigFieldKind::Integer { min, max } => (*min, *max, Vec::new()),
-                        ConfigFieldKind::Select { options } => (
-                            None,
-                            None,
-                            options
-                                .iter()
-                                .map(|option| OptionView {
-                                    value: option.value.clone(),
-                                    label: option.label.clone(),
-                                    selected: raw.and_then(Value::as_str)
-                                        == Some(option.value.as_str()),
-                                })
-                                .collect(),
-                        ),
-                        _ => (None, None, Vec::new()),
-                    };
-                    FieldView {
-                        key: field.key.clone(),
-                        label: field.label.clone(),
-                        help: field.help.clone(),
-                        kind: field_kind(&field.kind),
-                        value,
-                        checked,
-                        required: field.required,
-                        min,
-                        max,
-                        options,
-                    }
-                })
-                .collect();
+            let fields = config_field_views(&manifest.user_config, settings, |_| false);
             ConnectorView {
                 id: manifest.id.clone(),
                 name: manifest.name.clone(),
@@ -186,6 +100,7 @@ fn view(
                     AccountKind::Token { help } => Some(help.clone()),
                     _ => None,
                 },
+                enabled: entry.enabled(),
                 linked: connection.is_some(),
                 needs_relink: connection.is_some_and(|connection| {
                     connection.status == claveso_protocol::ConnectionStatus::NeedsRelink

@@ -113,6 +113,13 @@ impl ConfigSchema {
             }
             let supplied = input.get(&field.key);
             let value = match supplied {
+                Some(Value::String(text)) if text.is_empty() && !field.required => {
+                    if let Some(default) = &field.default {
+                        default.clone()
+                    } else {
+                        continue;
+                    }
+                }
                 Some(value) => value.clone(),
                 None => {
                     if let Some(default) = &field.default {
@@ -280,6 +287,18 @@ mod tests {
             .validate(&input(&json!({"name": "x", "token": ""})))
             .unwrap();
         assert_eq!(values.secrets, Vec::<(String, String)>::new());
+    }
+
+    #[test]
+    fn blank_optional_values_are_left_out() {
+        let values = schema()
+            .validate(&input(&json!({"name": "x", "url": ""})))
+            .unwrap();
+        assert_eq!(values.public["name"], json!("x"));
+        assert!(!values.public.contains_key("url"));
+
+        let errors = schema().validate(&input(&json!({"name": ""}))).unwrap_err();
+        assert!(errors.iter().any(|error| error.key == "name"));
     }
 
     #[test]
