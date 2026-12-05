@@ -214,7 +214,7 @@ impl NetworkGate {
         }
     }
 
-    fn cool_down(&self, connector_id: &str, after_secs: u64) {
+    pub(crate) fn cool_down(&self, connector_id: &str, after_secs: u64) {
         let mut states = self.states.lock().unwrap_or_else(PoisonError::into_inner);
         let state = states.entry(connector_id.to_owned()).or_default();
         state.cooldown_until = Some(Instant::now() + Duration::from_secs(after_secs));

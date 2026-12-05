@@ -60,7 +60,7 @@ pub fn router(state: AppState) -> Router {
             post(connections::authorize),
         )
         .route(
-            "/account/connections/{id}/callback",
+            "/account/connections/{id}/callback/{state}",
             get(connections::callback),
         )
         .layer(from_fn(web::require_sign_in))

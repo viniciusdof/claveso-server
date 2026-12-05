@@ -9,6 +9,9 @@
 {% if !outbound %}
 <p class="alert-warn mt-4" role="status">Outbound traffic is off. Set <code class="mono">connectors.outbound = true</code> in <code class="mono">claveso.toml</code> or <code class="mono">CLAVESO_CONNECTORS_OUTBOUND=true</code> to let enabled connectors reach their services. This switch cannot be changed here.</p>
 {% endif %}
+{% if oauth_without_public_url %}
+<p class="alert-warn mt-4" role="status">OAuth connectors need <code class="mono">server.public_url</code> set in <code class="mono">claveso.toml</code> or <code class="mono">CLAVESO_SERVER_PUBLIC_URL</code> before users can link them.</p>
+{% endif %}
 {% if let Some(error) = secret_error %}
 <p class="alert-error mt-4" role="alert">Credentials cannot be encrypted: {{ error }}</p>
 {% endif %}

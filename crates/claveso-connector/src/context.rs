@@ -12,6 +12,9 @@ pub trait Host: Send + Sync {
     /// The connector's validated server settings.
     fn server_config(&self) -> &serde_json::Value;
 
+    /// A decrypted server-level secret, when one is stored under `key`.
+    fn server_secret(&self, key: &str) -> Option<String>;
+
     /// Reads a cached value for this connector.
     async fn cache_get(&self, key: &str) -> Option<Vec<u8>>;
 

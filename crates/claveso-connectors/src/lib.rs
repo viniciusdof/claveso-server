@@ -1,8 +1,9 @@
 //! Built-in connectors shipped with Claveso.
 
-pub mod fake;
+pub mod lastfm;
 pub mod listenbrainz;
 pub mod lrclib;
+mod util;
 
 #[cfg(test)]
 mod testing;
@@ -17,5 +18,6 @@ pub fn builtins() -> Vec<Arc<dyn Connector>> {
     vec![
         Arc::new(listenbrainz::ListenBrainzConnector::new()),
         Arc::new(lrclib::LrclibConnector::new()),
+        Arc::new(lastfm::LastFmConnector::new()),
     ]
 }

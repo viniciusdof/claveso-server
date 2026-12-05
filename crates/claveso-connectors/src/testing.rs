@@ -11,6 +11,7 @@ pub struct ScriptedHost {
     responses: Mutex<VecDeque<Outcome<HttpResponse>>>,
     requests: Mutex<Vec<HttpRequest>>,
     cache: Mutex<HashMap<String, Vec<u8>>>,
+    secrets: HashMap<String, String>,
     config: serde_json::Value,
 }
 
@@ -21,8 +22,21 @@ impl ScriptedHost {
             responses: Mutex::new(responses.into()),
             requests: Mutex::new(Vec::new()),
             cache: Mutex::new(HashMap::new()),
+            secrets: HashMap::new(),
             config: serde_json::Value::Null,
         }
+    }
+
+    #[must_use]
+    pub fn with_config(mut self, config: serde_json::Value) -> Self {
+        self.config = config;
+        self
+    }
+
+    #[must_use]
+    pub fn with_secret(mut self, key: &str, value: &str) -> Self {
+        self.secrets.insert(key.to_owned(), value.to_owned());
+        self
     }
 
     #[must_use]
@@ -54,6 +68,10 @@ impl Host for ScriptedHost {
 
     fn server_config(&self) -> &serde_json::Value {
         &self.config
+    }
+
+    fn server_secret(&self, key: &str) -> Option<String> {
+        self.secrets.get(key).cloned()
     }
 
     async fn cache_get(&self, key: &str) -> Option<Vec<u8>> {

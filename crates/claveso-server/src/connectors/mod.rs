@@ -6,6 +6,9 @@
 mod gate;
 mod secrets;
 
+#[cfg(test)]
+mod fake;
+
 use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
 use std::sync::{Arc, Mutex, PoisonError, RwLock};
@@ -114,7 +117,7 @@ pub struct Entry {
     enabled: bool,
     config: Value,
     secret_error: bool,
-    secret_keys: Vec<String>,
+    secrets: Arc<HashMap<String, String>>,
 }
 
 impl Entry {
@@ -145,7 +148,7 @@ impl Entry {
 
     /// Whether a named server secret is stored.
     pub fn has_secret(&self, key: &str) -> bool {
-        self.secret_keys.iter().any(|stored| stored == key)
+        self.secrets.contains_key(key)
     }
 }
 
@@ -212,7 +215,8 @@ impl ConnectorsService {
         #[cfg(test)]
         let compiled = {
             let mut compiled = claveso_connectors::builtins();
-            compiled.push(Arc::new(claveso_connectors::fake::FakeConnector::new()));
+            compiled.push(Arc::new(fake::FakeConnector::new()));
+            compiled.push(Arc::new(fake::OAuthFakeConnector::new()));
             compiled
         };
         #[cfg(not(test))]
@@ -242,7 +246,7 @@ impl ConnectorsService {
                     enabled: false,
                     config: Value::Object(Map::new()),
                     secret_error: false,
-                    secret_keys: Vec::new(),
+                    secrets: Arc::new(HashMap::new()),
                 })
                 .collect(),
             order: BTreeMap::new(),
@@ -347,24 +351,30 @@ impl ConnectorsService {
                 continue;
             };
             let config = serde_json::from_str(config).unwrap_or_else(|_| Value::Object(Map::new()));
-            let (secret_error, secret_keys) = match (self.secrets(), secrets) {
+            let (secret_error, secrets) = match (self.secrets(), secrets) {
                 (Some(secrets), Some(blob)) => match secrets.decrypt(blob, &id, Owner::Server) {
-                    Ok(bytes) => (
-                        false,
-                        serde_json::from_slice::<Map<String, Value>>(&bytes)
-                            .map_or_default(|map| map.keys().cloned().collect()),
-                    ),
-                    Err(_) => (true, Vec::new()),
+                    Ok(bytes) => match serde_json::from_slice::<HashMap<String, String>>(&bytes) {
+                        Ok(secrets) => (false, Arc::new(secrets)),
+                        Err(err) => {
+                            tracing::warn!(
+                                connector = id,
+                                error = %err,
+                                "cannot read connector server secrets"
+                            );
+                            (true, Arc::new(HashMap::new()))
+                        }
+                    },
+                    Err(_) => (true, Arc::new(HashMap::new())),
                 },
-                (None, Some(_)) => (true, Vec::new()),
-                (_, None) => (false, Vec::new()),
+                (None, Some(_)) => (true, Arc::new(HashMap::new())),
+                (_, None) => (false, Arc::new(HashMap::new())),
             };
             entries.push(Entry {
                 connector: Arc::clone(&entry.connector),
                 enabled: *enabled,
                 config,
                 secret_error,
-                secret_keys,
+                secrets,
             });
         }
 
@@ -488,6 +498,13 @@ impl ConnectorsService {
                     .unwrap_or_else(|| "no secret key".to_owned()),
             )
         })
+    }
+
+    fn cool_if_throttled<T>(&self, connector_id: &str, outcome: Outcome<T>) -> Outcome<T> {
+        if let Outcome::RetryLater { after_secs } = &outcome {
+            self.0.gate.cool_down(connector_id, *after_secs);
+        }
+        outcome
     }
 
     /// Enables or disables one connector.
@@ -701,7 +718,9 @@ impl ConnectorsService {
             .account()
             .ok_or(ConnectorsError::NotTokenAccount)?;
         let cx = self.host(id, "account");
-        let remote = match linker.validate_token(&cx, token).await {
+        let outcome = linker.validate_token(&cx, token).await;
+        let outcome = self.cool_if_throttled(id, outcome);
+        let remote = match outcome {
             Outcome::Found(value) => value,
             Outcome::Unauthorized => {
                 return Err(ConnectorsError::Rejected(
@@ -943,7 +962,8 @@ impl ConnectorsService {
             connector = connector_id,
             capability = "listens"
         );
-        Ok(sink.submit(&cx, account, listens).instrument(span).await)
+        let outcome = sink.submit(&cx, account, listens).instrument(span).await;
+        Ok(self.cool_if_throttled(connector_id, outcome))
     }
 
     /// Reports one track start through the connector's [`claveso_connector::ListenSink`], best effort.
@@ -965,10 +985,11 @@ impl ConnectorsService {
             connector = connector_id,
             capability = "listens"
         );
-        Ok(sink
+        let outcome = sink
             .now_playing(&cx, account, now_playing)
             .instrument(span)
-            .await)
+            .await;
+        Ok(self.cool_if_throttled(connector_id, outcome))
     }
 
     /// Enabled lyrics sources, in the admin-configured order.
@@ -999,7 +1020,8 @@ impl ConnectorsService {
             connector = connector_id,
             capability = "lyrics"
         );
-        Ok(source.search(&cx, query).instrument(span).await)
+        let outcome = source.search(&cx, query).instrument(span).await;
+        Ok(self.cool_if_throttled(connector_id, outcome))
     }
 
     /// Fetches one lyrics candidate from a source.
@@ -1020,7 +1042,8 @@ impl ConnectorsService {
             connector = connector_id,
             capability = "lyrics"
         );
-        Ok(source.fetch(&cx, remote_id).instrument(span).await)
+        let outcome = source.fetch(&cx, remote_id).instrument(span).await;
+        Ok(self.cool_if_throttled(connector_id, outcome))
     }
 
     /// Builds the OAuth URL for a user.
@@ -1046,7 +1069,8 @@ impl ConnectorsService {
             .connector
             .account()
             .ok_or(ConnectorsError::NotOAuthAccount)?;
-        match linker.authorize_url(&state, &callback) {
+        let cx = self.host(id, "account");
+        match linker.authorize_url(&cx, &state, &callback) {
             Outcome::Found(url) => Ok(url),
             Outcome::Failed { reason } => Err(ConnectorsError::Rejected(reason)),
             _ => Err(ConnectorsError::Rejected(
@@ -1082,7 +1106,9 @@ impl ConnectorsService {
             .account()
             .ok_or(ConnectorsError::NotOAuthAccount)?;
         let cx = self.host(id, "account");
-        let remote = match linker.complete_oauth(&cx, code).await {
+        let outcome = linker.complete_oauth(&cx, code).await;
+        let outcome = self.cool_if_throttled(id, outcome);
+        let remote = match outcome {
             Outcome::Found(value) => value,
             Outcome::Unauthorized => {
                 return Err(ConnectorsError::Rejected(
@@ -1106,15 +1132,19 @@ impl ConnectorsService {
 
     /// The host context for one capability call.
     fn host(&self, connector_id: &str, capability: &'static str) -> ConnectorHost {
-        let config = self
-            .snapshot()
-            .get(connector_id)
-            .map_or(Value::Null, |entry| entry.config().clone());
+        let snapshot = self.snapshot();
+        let entry = snapshot.get(connector_id);
+        let config = entry.map_or(Value::Null, |entry| entry.config().clone());
+        let secrets = entry.map_or_else(
+            || Arc::new(HashMap::new()),
+            |entry| Arc::clone(&entry.secrets),
+        );
         ConnectorHost {
             service: self.clone(),
             connector_id: connector_id.to_owned(),
             capability,
             config,
+            secrets,
         }
     }
 
@@ -1151,6 +1181,7 @@ struct ConnectorHost {
     connector_id: String,
     capability: &'static str,
     config: Value,
+    secrets: Arc<HashMap<String, String>>,
 }
 
 #[async_trait]
@@ -1193,6 +1224,10 @@ impl Host for ConnectorHost {
 
     fn server_config(&self) -> &Value {
         &self.config
+    }
+
+    fn server_secret(&self, key: &str) -> Option<String> {
+        self.secrets.get(key).cloned()
     }
 
     async fn cache_get(&self, key: &str) -> Option<Vec<u8>> {
@@ -1454,8 +1489,11 @@ mod tests {
     use crate::web::tests::{cookie, get_with, location, post_form, send};
 
     async fn signed_in_state() -> (Router, AppState, TempDir, String) {
+        signed_in_state_with(Config::default()).await
+    }
+
+    async fn signed_in_state_with(mut config: Config) -> (Router, AppState, TempDir, String) {
         let dir = TempDir::new();
-        let mut config = Config::default();
         config.connectors.outbound = true;
         let state = AppState::new(
             config,
@@ -1473,10 +1511,14 @@ mod tests {
     }
 
     async fn enable(app: &Router, cookie: &str) {
+        enable_connector(app, cookie, "fake").await;
+    }
+
+    async fn enable_connector(app: &Router, cookie: &str, id: &str) {
         let (status, _, _) = send(
             app,
             post_form(
-                "/admin/connectors/fake/toggle",
+                &format!("/admin/connectors/{id}/toggle"),
                 "enabled=true",
                 Some(cookie),
             ),
@@ -1535,6 +1577,7 @@ mod tests {
 
         let host = state.connectors().host("fake", "account");
         assert_eq!(host.server_config()["limit"], serde_json::json!(5));
+        assert_eq!(host.server_secret("token").as_deref(), Some("shh"));
 
         state.connectors().reload().await.unwrap();
         assert!(
@@ -1723,6 +1766,94 @@ mod tests {
         assert_eq!(envelope.data[0].id, "fake");
         assert_ne!(envelope.data[0].user_config, Vec::new());
     }
+
+    #[tokio::test]
+    async fn a_connector_throttling_its_call_cools_it_down() {
+        let (app, state, _dir, cookie) = signed_in_state().await;
+        enable(&app, &cookie).await;
+        let mut config = serde_json::Map::new();
+        config.insert("listen_outcome".to_owned(), serde_json::json!("retry"));
+        state
+            .connectors()
+            .set_server_config("fake", &config)
+            .await
+            .unwrap();
+        let user = user_id(&state).await;
+        state
+            .connectors()
+            .link_token(user, "fake", "offline")
+            .await
+            .unwrap();
+        let account = state
+            .connectors()
+            .listen_account(user, "fake")
+            .await
+            .unwrap()
+            .unwrap();
+        let listen = claveso_connector::Listen {
+            track: claveso_connector::TrackRef {
+                title: "Song".to_owned(),
+                artist: "Artist".to_owned(),
+                album: None,
+                duration_ms: 200_000,
+                musicbrainz_recording_id: None,
+                isrc: None,
+                track_number: None,
+            },
+            listened_at_ms: crate::db::now_ms(),
+            listened_ms: 120_000,
+        };
+        let outcome = state
+            .connectors()
+            .submit_listens("fake", &account, &[listen])
+            .await
+            .unwrap();
+        assert!(matches!(outcome, Outcome::RetryLater { .. }));
+        assert!(
+            state
+                .connectors()
+                .health("fake")
+                .cooldown_until_ms
+                .is_some(),
+            "the connector must cool down after RetryLater"
+        );
+    }
+
+    #[tokio::test]
+    async fn an_enabled_oauth_connector_warns_about_the_missing_public_url() {
+        let (app, _state, _dir, cookie) = signed_in_state().await;
+        enable_connector(&app, &cookie, "oauth-fake").await;
+        let (_, _, page) = send(&app, get_with("/admin/connectors", Some(&cookie))).await;
+        assert!(page.contains("server.public_url"), "{page}");
+    }
+
+    #[tokio::test]
+    async fn an_enabled_oauth_connector_is_quiet_with_a_public_url() {
+        let mut config = Config::default();
+        config.server.public_url = Some("https://music.example".to_owned());
+        let (app, _state, _dir, cookie) = signed_in_state_with(config).await;
+        enable_connector(&app, &cookie, "oauth-fake").await;
+        let (_, _, page) = send(&app, get_with("/admin/connectors", Some(&cookie))).await;
+        assert!(!page.contains("server.public_url"), "{page}");
+    }
+
+    #[tokio::test]
+    async fn an_oauth_callback_accepts_a_token_instead_of_a_code() {
+        let mut config = Config::default();
+        config.server.public_url = Some("https://music.example".to_owned());
+        let (app, state, _dir, cookie) = signed_in_state_with(config).await;
+        enable_connector(&app, &cookie, "oauth-fake").await;
+        let user = user_id(&state).await;
+        let url = state.connectors().authorize(user, "oauth-fake").unwrap();
+        let state_token = url.rsplit('/').next().unwrap();
+        let callback = format!("/account/connections/oauth-fake/callback/{state_token}?token=abc");
+        let (status, headers, _) = send(&app, get_with(&callback, Some(&cookie))).await;
+        assert_eq!(status, StatusCode::SEE_OTHER);
+        assert_eq!(location(&headers), "/account/connections?linked=true");
+        let connections = state.connectors().connections(user).await.unwrap();
+        assert_eq!(connections.len(), 1);
+        assert_eq!(connections[0].connector_id, "oauth-fake");
+    }
 }
 
 #[cfg(test)]
@@ -1782,6 +1913,10 @@ mod stored_config_tests {
     }
 
     fn strict_entry(config: Value, secret_keys: Vec<String>) -> Entry {
+        let secrets = secret_keys
+            .into_iter()
+            .map(|key| (key, "secret".to_owned()))
+            .collect();
         Entry {
             connector: Arc::new(StrictConnector {
                 manifest: strict_manifest(),
@@ -1789,7 +1924,7 @@ mod stored_config_tests {
             enabled: false,
             config,
             secret_error: false,
-            secret_keys,
+            secrets: Arc::new(secrets),
         }
     }
 

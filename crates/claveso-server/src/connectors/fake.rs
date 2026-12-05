@@ -258,7 +258,7 @@ impl AccountLinker for FakeConnector {
         }
     }
 
-    fn authorize_url(&self, state: &str, callback: &str) -> Outcome<String> {
+    fn authorize_url(&self, _cx: &dyn Host, state: &str, callback: &str) -> Outcome<String> {
         Outcome::Found(format!(
             "https://example.invalid/authorize?state={state}&callback={callback}"
         ))
@@ -276,15 +276,66 @@ fn linked(credentials: &str) -> Outcome<LinkedAccount> {
     })
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
+/// OAuth-only connector used to test linking without a network.
+pub struct OAuthFakeConnector {
+    manifest: Manifest,
+}
 
-    #[test]
-    fn manifest_is_well_formed() {
-        let connector = FakeConnector::new();
-        connector.manifest().validate().unwrap();
-        assert!(connector.manifest().supports(Capability::Listens));
-        assert!(connector.manifest().supports(Capability::Lyrics));
+impl Default for OAuthFakeConnector {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl OAuthFakeConnector {
+    #[must_use]
+    pub fn new() -> Self {
+        Self {
+            manifest: Manifest {
+                id: "oauth-fake".to_owned(),
+                name: "OAuth fake".to_owned(),
+                version: "0.1.0".to_owned(),
+                api_version: CONNECTOR_API_VERSION,
+                description: "OAuth connector used by tests.".to_owned(),
+                homepage: None,
+                capabilities: Vec::new(),
+                network: NetworkPolicy {
+                    allowed_hosts: Vec::new(),
+                },
+                server_config: ConfigSchema { fields: Vec::new() },
+                user_config: ConfigSchema { fields: Vec::new() },
+                account: AccountKind::OAuth,
+            },
+        }
+    }
+}
+
+impl Connector for OAuthFakeConnector {
+    fn manifest(&self) -> &Manifest {
+        &self.manifest
+    }
+
+    fn account(&self) -> Option<&dyn AccountLinker> {
+        Some(self)
+    }
+}
+
+#[async_trait]
+impl AccountLinker for OAuthFakeConnector {
+    async fn validate_token(&self, _cx: &dyn Host, _token: &str) -> Outcome<LinkedAccount> {
+        Outcome::Failed {
+            reason: "OAuth fake links with OAuth".to_owned(),
+        }
+    }
+
+    fn authorize_url(&self, _cx: &dyn Host, state: &str, _callback: &str) -> Outcome<String> {
+        Outcome::Found(format!("https://example.invalid/authorize/{state}"))
+    }
+
+    async fn complete_oauth(&self, _cx: &dyn Host, code: &str) -> Outcome<LinkedAccount> {
+        Outcome::Found(LinkedAccount {
+            external_name: Some("oauth-fake".to_owned()),
+            credentials: format!("oauth:{code}"),
+        })
     }
 }

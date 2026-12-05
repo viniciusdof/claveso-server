@@ -6,6 +6,8 @@ use claveso_connector::{
 };
 use serde::{Deserialize, Serialize};
 
+use crate::util::percent_encode;
+
 const API: &str = "https://lrclib.net";
 const CACHE_TTL_SECS: u64 = 3600;
 
@@ -125,23 +127,6 @@ fn score(duration: Option<f64>, wanted_ms: i64, synced: bool) -> u8 {
     base + if synced { 10 } else { 0 }
 }
 
-fn encode(value: &str) -> String {
-    use std::fmt::Write as _;
-
-    let mut out = String::with_capacity(value.len());
-    for byte in value.bytes() {
-        match byte {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
-                out.push(char::from(byte));
-            }
-            _ => {
-                let _ = write!(out, "%{byte:02X}");
-            }
-        }
-    }
-    out
-}
-
 fn unexpected(status: u16) -> Outcome<Lyrics> {
     Outcome::Failed {
         reason: format!("LRCLIB answered {status}"),
@@ -153,12 +138,12 @@ impl LyricsSource for LrclibConnector {
     async fn search(&self, cx: &dyn Host, query: LyricsQuery) -> Outcome<Vec<LyricsCandidate>> {
         let mut url = format!(
             "{API}/api/search?track_name={}&artist_name={}",
-            encode(&query.title),
-            encode(&query.artist)
+            percent_encode(&query.title),
+            percent_encode(&query.artist)
         );
         if let Some(album) = &query.album {
             url.push_str("&album_name=");
-            url.push_str(&encode(album));
+            url.push_str(&percent_encode(album));
         }
         let outcome = cx.http(HttpRequest::get(url)).await;
         let records: Vec<Record> = match outcome {
@@ -221,7 +206,7 @@ impl LyricsSource for LrclibConnector {
                 synced: cached.synced,
             });
         }
-        let url = format!("{API}/api/get/{}", encode(remote_id));
+        let url = format!("{API}/api/get/{}", percent_encode(remote_id));
         match cx.http(HttpRequest::get(url)).await {
             Outcome::Found(response) if response.status == 200 => {
                 let record: Record = match response

@@ -263,9 +263,9 @@ pub(super) async fn authorize(
 #[derive(Deserialize)]
 pub(super) struct CallbackQuery {
     #[serde(default)]
-    state: String,
-    #[serde(default)]
     code: String,
+    #[serde(default)]
+    token: String,
     #[serde(default)]
     error: Option<String>,
 }
@@ -273,15 +273,20 @@ pub(super) struct CallbackQuery {
 pub(super) async fn callback(
     State(state): State<AppState>,
     user: SignedIn,
-    Path(id): Path<String>,
+    Path((id, state_token)): Path<(String, String)>,
     Query(query): Query<CallbackQuery>,
 ) -> Response {
-    if query.error.is_some() || query.state.is_empty() || query.code.is_empty() {
+    let code = if query.code.is_empty() {
+        query.token
+    } else {
+        query.code
+    };
+    if query.error.is_some() || state_token.is_empty() || code.is_empty() {
         return Redirect::to("/account/connections?failed=true").into_response();
     }
     match state
         .connectors()
-        .complete_oauth(user.user.user_id, &id, &query.state, &query.code)
+        .complete_oauth(user.user.user_id, &id, &state_token, &code)
         .await
     {
         Ok(()) => Redirect::to("/account/connections?linked=true").into_response(),

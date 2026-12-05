@@ -55,6 +55,7 @@ struct OrderView {
 struct ConnectorsPage {
     shell: Shell,
     outbound: bool,
+    oauth_without_public_url: bool,
     secret_error: Option<String>,
     connectors: Vec<ConnectorView>,
     orders: Vec<OrderView>,
@@ -81,6 +82,10 @@ async fn view(
     let snapshot = state.connectors().snapshot();
     let now = now_ms();
     let depths = state.listens().queue_depths().await.unwrap_or_default();
+    let oauth_without_public_url = state.config().server.public_url.is_none()
+        && snapshot.entries().iter().any(|entry| {
+            entry.enabled() && entry.manifest().account == claveso_connector::AccountKind::OAuth
+        });
     let connectors = snapshot
         .entries()
         .iter()
@@ -147,6 +152,7 @@ async fn view(
     ConnectorsPage {
         shell: Shell::admin(admin, "connectors"),
         outbound: state.connectors().outbound(),
+        oauth_without_public_url,
         secret_error: state.connectors().secret_error(),
         connectors,
         orders,

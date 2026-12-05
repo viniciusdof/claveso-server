@@ -260,7 +260,7 @@ impl AccountLinker for ListenBrainzConnector {
         }
     }
 
-    fn authorize_url(&self, _state: &str, _callback: &str) -> Outcome<String> {
+    fn authorize_url(&self, _cx: &dyn Host, _state: &str, _callback: &str) -> Outcome<String> {
         Outcome::Failed {
             reason: "ListenBrainz links with a token".to_owned(),
         }
