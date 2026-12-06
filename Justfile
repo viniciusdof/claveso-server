@@ -42,6 +42,20 @@ css-check:
     tailwindcss -i crates/claveso-server/styles/web.css -o "$out" --minify 2>/dev/null
     cmp -s "$out" crates/claveso-server/static/web.css || { echo "static/web.css is stale: run just css" >&2; exit 1; }
 
+# Fail if the image's rust version drifts from mise.toml.
+toolchain-check:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    pinned="$(sed -n 's/^rust = { version = "\([^"]*\)".*/\1/p' mise.toml)"
+    if [ -z "$pinned" ]; then
+        echo "could not read the rust version from mise.toml" >&2
+        exit 1
+    fi
+    grep -q "rust:${pinned}-bookworm" Dockerfile || {
+        echo "Dockerfile must build with rust $pinned" >&2
+        exit 1
+    }
+
 # Spell-check sources, comments, and identifiers.
 spell:
     typos
@@ -94,6 +108,14 @@ build:
 run *args:
     cargo run -p claveso-server -- {{args}}
 
+# Build the container image from the working tree.
+image:
+    podman build -t claveso .
+
+# Smoke-test a built image: health, non-root user, ffmpeg and license.
+image-smoke image="claveso":
+    RUNTIME=podman scripts/image-smoke.sh {{image}}
+
 # Start a local Grafana + Tempo + Prometheus stack.
 otel-up:
     podman compose -f compose.yaml up -d
@@ -116,7 +138,7 @@ audit:
 pre-commit: fmt-check lint spell
 
 # Required gate, run by pre-push.
-ci: fmt-check lint spell css-check unused-deps db-check test build test-browser doc audit
+ci: fmt-check lint spell css-check toolchain-check unused-deps db-check test build test-browser doc audit
 
 # Preview unreleased changelog notes.
 changelog:
