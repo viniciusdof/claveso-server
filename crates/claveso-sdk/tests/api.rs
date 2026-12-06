@@ -94,8 +94,14 @@ async fn edits_playlists() {
 
     let created = client.create_playlist("Mix", &[track]).await.unwrap();
     let id = created.playlist.id;
-    client.rename_playlist(id, "Road trip").await.unwrap();
-    let grown = client.add_to_playlist(id, &[track, track]).await.unwrap();
+    client
+        .rename_playlist(id, created.playlist.revision, "Road trip")
+        .await
+        .unwrap();
+    let grown = client
+        .add_to_playlist(id, created.playlist.revision + 1, &[track, track])
+        .await
+        .unwrap();
     assert_eq!(grown.playlist.revision, 2);
     assert_eq!(grown.entries.len(), 3);
     let moved = client.move_in_playlist(id, 2, 0, 2).await.unwrap();
@@ -144,6 +150,7 @@ async fn keeps_smart_playlists_in_sync_with_their_rules() {
     let all = client
         .set_playlist_rules(
             none.playlist.id,
+            none.playlist.revision,
             &rules(NumberMatch::GreaterThan { value: -1 }),
         )
         .await
@@ -152,9 +159,13 @@ async fn keeps_smart_playlists_in_sync_with_their_rules() {
     assert_eq!(all.playlist.revision, 1);
     assert!(matches!(
         client
-            .add_to_playlist(all.playlist.id, &[all.entries[0].track_id])
+            .add_to_playlist(
+                all.playlist.id,
+                all.playlist.revision,
+                &[all.entries[0].track_id],
+            )
             .await,
-        Err(SdkError::Validation(error)) if error.code == "invalid_patch"
+        Err(SdkError::Validation(error)) if error.code == "invalid_edit"
     ));
 }
 

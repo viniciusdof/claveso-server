@@ -4,9 +4,8 @@ use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use claveso_protocol::{
     ApiErrorResponse, ApiResponse, CreatePlaylistRequest, Id, Page, PageQuery, Playlist,
-    PlaylistDetail,
+    PlaylistDetail, PlaylistPatch,
 };
-use json_patch::Patch;
 
 use super::catalog::{found, page_request};
 use crate::auth::AuthUser;
@@ -22,8 +21,8 @@ impl From<PlaylistError> for HttpError {
             PlaylistError::Conflict => {
                 Self::new(StatusCode::CONFLICT, "revision_conflict", message)
             }
-            PlaylistError::InvalidPatch(_) => {
-                Self::new(StatusCode::UNPROCESSABLE_ENTITY, "invalid_patch", message)
+            PlaylistError::InvalidEdit(_) => {
+                Self::new(StatusCode::UNPROCESSABLE_ENTITY, "invalid_edit", message)
             }
             PlaylistError::InvalidName => {
                 Self::validation(vec![field_error("name", "invalid", &message)])
@@ -137,22 +136,18 @@ pub async fn get(
     patch,
     path = "/api/v1/playlists/{id}",
     operation_id = "patchPlaylist",
-    summary = "Edit a playlist with a JSON Patch",
-    description = "An RFC 6902 JSON Patch on the document `{\"name\": \"…\", \"revision\": 7, \"tracks\": [\"<track id>\", …]}`, or `{\"name\", \"revision\", \"rules\"}` for a smart playlist, applied atomically; a playlist cannot switch between the two. `/tracks/N` is the entry at `position` N. Any operation other than `add` at `/tracks/-` or `replace` at `/name` or `/rules` must follow a leading `{\"op\": \"test\", \"path\": \"/revision\", \"value\": <current revision>}`; a failing `test` changes nothing and returns 409. Tracks new to the playlist must be accessible; unavailable entries can still be moved or removed. At most 10000 operations and 10000 tracks.",
+    summary = "Edit a playlist",
+    description = "Applies `ops` in order to the playlist as it was at `revision`; any other revision changes nothing and returns 409. Operations are `append { tracks }`, `insert { index, tracks }`, `remove { index }`, `move { from, to }` (`to` is the index once the entry is out of the list), `rename { name }` and `set_rules { rules }`. The entry count bounds `index`. A smart playlist takes `set_rules` and no tracks; a plain one the reverse. Tracks new to the playlist must be accessible; unavailable entries can still be moved or removed. At most 1000 operations and 10000 entries; every operation is validated before any applies.",
     tag = "playlists",
     security(("bearer_auth" = [])),
     params(("id" = Id, Path, description = "Playlist id")),
-    request_body(
-        content = Vec<serde_json::Value>,
-        content_type = "application/json-patch+json",
-        description = "RFC 6902 operations"
-    ),
+    request_body = PlaylistPatch,
     responses(
         (status = 200, description = "The edited playlist", body = ApiResponse<PlaylistDetail>),
         (status = 400, description = "Malformed id or body", body = ApiErrorResponse),
         (status = 401, description = "Missing, invalid or revoked token", body = ApiErrorResponse),
         (status = 404, description = "No such playlist of this user", body = ApiErrorResponse),
-        (status = 409, description = "The playlist changed since the tested revision", body = ApiErrorResponse),
+        (status = 409, description = "The playlist changed since `revision`", body = ApiErrorResponse),
         (status = 415, description = "Not a JSON body", body = ApiErrorResponse),
         (status = 422, description = "Invalid operation or result", body = ApiErrorResponse)
     )
@@ -161,7 +156,7 @@ pub async fn patch(
     State(state): State<AppState>,
     user: AuthUser,
     id: Result<Path<Id>, PathRejection>,
-    body: Result<Json<Patch>, JsonRejection>,
+    body: Result<Json<PlaylistPatch>, JsonRejection>,
 ) -> Result<Json<ApiResponse<PlaylistDetail>>, HttpError> {
     let id = id?.0.get();
     let Json(patch) = body?;
@@ -223,8 +218,6 @@ mod tests {
     use crate::settings::Settings;
     use crate::state::AppState;
     use crate::testing::{TempDir, put, scan};
-
-    const PATCH: &str = "application/json-patch+json";
 
     struct Fixture {
         _dir: TempDir,
@@ -350,11 +343,11 @@ mod tests {
             &uri,
             &f.alice,
             Some((
-                PATCH,
-                json!([
-                    { "op": "replace", "path": "/name", "value": "Road trip" },
-                    { "op": "add", "path": "/tracks/-", "value": f.track },
-                ]),
+                "application/json",
+                json!({ "revision": 0, "ops": [
+                    { "op": "rename", "name": "Road trip" },
+                    { "op": "append", "tracks": [f.track] },
+                ]}),
             )),
         )
         .await;
@@ -363,36 +356,18 @@ mod tests {
         assert_eq!(edited["data"]["playlist"]["revision"], 1);
         assert_eq!(edited["data"]["entries"].as_array().unwrap().len(), 2);
 
-        let remove = |revision: i64| {
-            json!([
-                { "op": "test", "path": "/revision", "value": revision },
-                { "op": "remove", "path": "/tracks/0" },
-            ])
-        };
+        let remove = |revision: i64| json!({ "revision": revision, "ops": [{ "op": "remove", "index": 0 }] });
         let (status, body) = call(
             &f.app,
             Method::PATCH,
             &uri,
             &f.alice,
-            Some((PATCH, remove(0))),
+            Some(("application/json", remove(0))),
         )
         .await;
         assert_eq!(
             (status, &body["error"]["code"]),
             (StatusCode::CONFLICT, &json!("revision_conflict"))
-        );
-        let unguarded = json!([{ "op": "remove", "path": "/tracks/0" }]);
-        let (status, body) = call(
-            &f.app,
-            Method::PATCH,
-            &uri,
-            &f.alice,
-            Some((PATCH, unguarded)),
-        )
-        .await;
-        assert_eq!(
-            (status, &body["error"]["code"]),
-            (StatusCode::UNPROCESSABLE_ENTITY, &json!("invalid_patch"))
         );
         let (status, _) = call(
             &f.app,
@@ -408,7 +383,7 @@ mod tests {
             Method::PATCH,
             &uri,
             &f.alice,
-            Some((PATCH, remove(1))),
+            Some(("application/json", remove(1))),
         )
         .await;
         assert_eq!(status, StatusCode::OK, "{body}");
@@ -427,6 +402,66 @@ mod tests {
         assert_eq!(status, StatusCode::NO_CONTENT);
         let (status, _) = call(&f.app, Method::GET, &uri, &f.alice, None).await;
         assert_eq!(status, StatusCode::NOT_FOUND);
+    }
+
+    #[tokio::test]
+    async fn an_edit_is_a_closed_set_of_operations() {
+        let f = fixture().await;
+        let (_, created) = call(
+            &f.app,
+            Method::POST,
+            "/api/v1/playlists",
+            &f.alice,
+            Some(("application/json", json!({ "name": "Mix" }))),
+        )
+        .await;
+        let uri = format!(
+            "/api/v1/playlists/{}",
+            created["data"]["playlist"]["id"].as_str().unwrap()
+        );
+        for body in [
+            json!({ "revision": 0, "ops": [{ "op": "copy", "from": 0, "to": 1 }] }),
+            json!({ "revision": 0, "ops": [{ "op": "remove", "path": "/tracks/0" }] }),
+        ] {
+            let (status, reply) = call(
+                &f.app,
+                Method::PATCH,
+                &uri,
+                &f.alice,
+                Some(("application/json", body)),
+            )
+            .await;
+            assert_eq!(
+                (status, &reply["error"]["code"]),
+                (StatusCode::UNPROCESSABLE_ENTITY, &json!("invalid_body"))
+            );
+        }
+        let many = json!({
+            "revision": 0,
+            "ops": (0..1001).map(|_| json!({ "op": "remove", "index": 0 })).collect::<Vec<_>>(),
+        });
+        let (status, reply) = call(
+            &f.app,
+            Method::PATCH,
+            &uri,
+            &f.alice,
+            Some(("application/json", many)),
+        )
+        .await;
+        assert_eq!(
+            (status, &reply["error"]["code"]),
+            (StatusCode::UNPROCESSABLE_ENTITY, &json!("invalid_edit"))
+        );
+        let out_of_range = json!({ "revision": 0, "ops": [{ "op": "remove", "index": 0 }] });
+        let (status, reply) = call(
+            &f.app,
+            Method::PATCH,
+            &uri,
+            &f.alice,
+            Some(("application/json", out_of_range)),
+        )
+        .await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{reply}");
     }
 
     #[tokio::test]
@@ -498,7 +533,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn concurrent_appends_both_land() {
+    async fn a_concurrent_edit_loses_to_the_first() {
         let f = fixture().await;
         let (_, created) = call(
             &f.app,
@@ -514,17 +549,31 @@ mod tests {
         );
         let append = || {
             Some((
-                PATCH,
-                json!([{ "op": "add", "path": "/tracks/-", "value": f.track }]),
+                "application/json",
+                json!({ "revision": 0, "ops": [{ "op": "append", "tracks": [f.track] }] }),
             ))
         };
         let (first, second) = tokio::join!(
             call(&f.app, Method::PATCH, &uri, &f.alice, append()),
             call(&f.app, Method::PATCH, &uri, &f.alice, append()),
         );
-        assert_eq!((first.0, second.0), (StatusCode::OK, StatusCode::OK));
+        let statuses = [first.0, second.0];
+        assert_eq!(
+            statuses
+                .iter()
+                .filter(|status| **status == StatusCode::OK)
+                .count(),
+            1
+        );
+        assert_eq!(
+            statuses
+                .iter()
+                .filter(|status| **status == StatusCode::CONFLICT)
+                .count(),
+            1
+        );
         let (_, detail) = call(&f.app, Method::GET, &uri, &f.alice, None).await;
-        assert_eq!(detail["data"]["entries"].as_array().unwrap().len(), 2);
-        assert_eq!(detail["data"]["playlist"]["revision"], 2);
+        assert_eq!(detail["data"]["entries"].as_array().unwrap().len(), 1);
+        assert_eq!(detail["data"]["playlist"]["revision"], 1);
     }
 }

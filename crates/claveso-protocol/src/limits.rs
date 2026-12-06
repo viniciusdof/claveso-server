@@ -33,6 +33,9 @@ pub const MAX_QUEUE_LEN: usize = 10_000;
 /// Most entries a playlist may hold.
 pub const MAX_PLAYLIST_LEN: usize = 10_000;
 
+/// Most operations one playlist edit may hold.
+pub const MAX_PLAYLIST_OPS: usize = 1_000;
+
 /// Longest playlist name, in characters.
 pub const MAX_PLAYLIST_NAME_CHARS: usize = 100;
 

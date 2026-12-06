@@ -46,7 +46,8 @@ pub use library::{Library, ScanReport, ScanStatus};
 pub use listen::{ListenRule, SetListenRule, UserListenRule};
 pub use playlist::{
     Condition, CreatePlaylistRequest, DateMatch, IdMatch, NumberMatch, Playlist, PlaylistDetail,
-    PlaylistEntry, Rule, SmartLimit, SmartRules, SortBy, SortKey, TextMatch, TextOp,
+    PlaylistEntry, PlaylistOp, PlaylistPatch, Rule, SmartLimit, SmartRules, SortBy, SortKey,
+    TextMatch, TextOp,
 };
 
 /// HTTP API version segment.

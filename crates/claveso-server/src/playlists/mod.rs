@@ -1,9 +1,9 @@
 use std::collections::{HashMap, HashSet};
 
-use claveso_protocol::limits::{MAX_PLAYLIST_LEN, MAX_PLAYLIST_NAME_CHARS};
-use claveso_protocol::{Id, Page, Playlist, PlaylistDetail, PlaylistEntry, SmartRules};
-use json_patch::{PatchErrorKind, PatchOperation};
-use serde::{Deserialize, Serialize};
+use claveso_protocol::limits::{MAX_PLAYLIST_LEN, MAX_PLAYLIST_NAME_CHARS, MAX_PLAYLIST_OPS};
+use claveso_protocol::{
+    Id, Page, Playlist, PlaylistDetail, PlaylistEntry, PlaylistOp, PlaylistPatch, SmartRules,
+};
 use sqlx::types::Json;
 use sqlx_otel::QueryAnnotateExt as _;
 use thiserror::Error;
@@ -22,7 +22,7 @@ pub enum PlaylistError {
     Conflict,
 
     #[error("{0}")]
-    InvalidPatch(String),
+    InvalidEdit(String),
 
     #[error("name must be 1 to {MAX_PLAYLIST_NAME_CHARS} characters")]
     InvalidName,
@@ -43,14 +43,10 @@ pub enum PlaylistError {
     Clock(#[from] ClockMovedBack),
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 struct Editable {
     name: String,
-    revision: i64,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     tracks: Option<Vec<Id>>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     rules: Option<SmartRules>,
 }
 
@@ -219,24 +215,14 @@ impl PlaylistService {
         self.get(user_id, id).await?.ok_or(PlaylistError::NotFound)
     }
 
-    #[tracing::instrument(skip(self, ops), fields(ops = ops.len()), err(level = "info"))]
+    #[tracing::instrument(skip(self, patch), fields(ops = patch.ops.len()), err(level = "info"))]
     pub async fn patch(
         &self,
         user_id: i64,
         playlist_id: i64,
-        ops: &[PatchOperation],
+        patch: &PlaylistPatch,
     ) -> Result<PlaylistDetail, PlaylistError> {
-        check_ops(ops)?;
-        // Without a `test`, nothing depends on position, so a lost race is safe to replay.
-        let guarded = ops.iter().any(|op| matches!(op, PatchOperation::Test(_)));
-        let mut attempts = if guarded { 1 } else { 3 };
-        loop {
-            attempts -= 1;
-            match self.apply_once(user_id, playlist_id, ops).await {
-                Err(PlaylistError::Conflict) if attempts > 0 => {}
-                result => break result?,
-            }
-        }
+        self.apply_once(user_id, playlist_id, patch).await?;
         self.get(user_id, playlist_id)
             .await?
             .ok_or(PlaylistError::NotFound)
@@ -246,20 +232,22 @@ impl PlaylistService {
         &self,
         user_id: i64,
         playlist_id: i64,
-        ops: &[PatchOperation],
+        patch: &PlaylistPatch,
     ) -> Result<(), PlaylistError> {
         let (stored, tracks) = self
             .fetch(user_id, playlist_id)
             .await?
             .ok_or(PlaylistError::NotFound)?;
+        if stored.revision != patch.revision {
+            return Err(PlaylistError::Conflict);
+        }
         let smart = stored.rules.is_some();
         let before = Editable {
             name: stored.name,
-            revision: stored.revision,
             tracks: (!smart).then(|| tracks.into_iter().map(Id::from).collect()),
             rules: stored.rules.map(|rules| rules.0),
         };
-        let after = apply(&before, ops)?;
+        let after = apply(&before, &patch.ops)?;
         let added: Vec<i64> = new_tracks(&before, &after).map(Id::get).collect();
         if !added.is_empty() && !self.catalog.can_play_all(user_id, &added).await? {
             return Err(PlaylistError::UnknownTrack);
@@ -277,7 +265,7 @@ impl PlaylistService {
             after.rules.as_ref().map(Json),
             now,
             playlist_id,
-            before.revision
+            patch.revision
         )
         .with_operation("UPDATE", "playlists")
         .execute(&mut tx)
@@ -382,50 +370,50 @@ fn valid_name(name: &str) -> Result<&str, PlaylistError> {
     Ok(name)
 }
 
-/// Edits by position need a leading `test` of the revision, so they never hit the wrong entry.
-fn check_ops(ops: &[PatchOperation]) -> Result<(), PlaylistError> {
-    if ops.len() > MAX_PLAYLIST_LEN {
-        return Err(PlaylistError::InvalidPatch(format!(
-            "a patch holds at most {MAX_PLAYLIST_LEN} operations"
+fn apply(before: &Editable, ops: &[PlaylistOp]) -> Result<Editable, PlaylistError> {
+    if ops.len() > MAX_PLAYLIST_OPS {
+        return Err(PlaylistError::InvalidEdit(format!(
+            "an edit holds at most {MAX_PLAYLIST_OPS} operations"
         )));
     }
-    let positional = ops.iter().any(|op| match op {
-        PatchOperation::Test(_) => false,
-        PatchOperation::Add(add) => add.path.as_str() != "/tracks/-",
-        PatchOperation::Replace(replace) => !matches!(replace.path.as_str(), "/name" | "/rules"),
-        _ => true,
-    });
-    let tested = matches!(ops.first(), Some(PatchOperation::Test(test)) if test.path.as_str() == "/revision");
-    if positional && !tested {
-        return Err(PlaylistError::InvalidPatch(
-            "edits by position must start with a test of /revision".to_owned(),
-        ));
+    let mut after = before.clone();
+    for op in ops {
+        match op {
+            PlaylistOp::Append { tracks } => tracks_mut(&mut after)?.extend(tracks),
+            PlaylistOp::Insert { index, tracks } => {
+                let list = tracks_mut(&mut after)?;
+                if *index > list.len() {
+                    return Err(out_of_range(*index, list.len()));
+                }
+                list.splice(*index..*index, tracks.iter().copied());
+            }
+            PlaylistOp::Remove { index } => {
+                let list = tracks_mut(&mut after)?;
+                if *index >= list.len() {
+                    return Err(out_of_range(*index, list.len()));
+                }
+                list.remove(*index);
+            }
+            PlaylistOp::Move { from, to } => {
+                let list = tracks_mut(&mut after)?;
+                if let Some(bad) = [*from, *to].into_iter().find(|index| *index >= list.len()) {
+                    return Err(out_of_range(bad, list.len()));
+                }
+                let entry = list.remove(*from);
+                list.insert(*to, entry);
+            }
+            PlaylistOp::Rename { name } => valid_name(name)?.clone_into(&mut after.name),
+            PlaylistOp::SetRules { rules } => {
+                if after.rules.is_none() {
+                    return Err(PlaylistError::InvalidEdit(
+                        "only a smart playlist takes rules".to_owned(),
+                    ));
+                }
+                smart::validate(rules).map_err(PlaylistError::InvalidRules)?;
+                after.rules = Some(rules.clone());
+            }
+        }
     }
-    Ok(())
-}
-
-fn apply(before: &Editable, ops: &[PatchOperation]) -> Result<Editable, PlaylistError> {
-    let mut doc =
-        serde_json::to_value(before).map_err(|err| PlaylistError::InvalidPatch(err.to_string()))?;
-    json_patch::patch(&mut doc, ops).map_err(|err| match err.kind {
-        PatchErrorKind::TestFailed => PlaylistError::Conflict,
-        _ => PlaylistError::InvalidPatch(err.to_string()),
-    })?;
-    let mut after: Editable =
-        serde_json::from_value(doc).map_err(|err| PlaylistError::InvalidPatch(err.to_string()))?;
-    if after.revision != before.revision {
-        return Err(PlaylistError::InvalidPatch(
-            "the revision cannot be changed".to_owned(),
-        ));
-    }
-    if after.tracks.is_some() != before.tracks.is_some()
-        || after.rules.is_some() != before.rules.is_some()
-    {
-        return Err(PlaylistError::InvalidPatch(
-            "a playlist cannot switch between plain and smart".to_owned(),
-        ));
-    }
-    after.name = valid_name(&after.name)?.to_owned();
     if after
         .tracks
         .as_ref()
@@ -433,10 +421,17 @@ fn apply(before: &Editable, ops: &[PatchOperation]) -> Result<Editable, Playlist
     {
         return Err(PlaylistError::TooLong);
     }
-    if let Some(rules) = after.rules.as_ref().filter(|_| after.rules != before.rules) {
-        smart::validate(rules).map_err(PlaylistError::InvalidRules)?;
-    }
     Ok(after)
+}
+
+fn tracks_mut(editable: &mut Editable) -> Result<&mut Vec<Id>, PlaylistError> {
+    editable.tracks.as_mut().ok_or_else(|| {
+        PlaylistError::InvalidEdit("a smart playlist takes rules, not tracks".to_owned())
+    })
+}
+
+fn out_of_range(index: usize, len: usize) -> PlaylistError {
+    PlaylistError::InvalidEdit(format!("no entry at {index} in a playlist of {len}"))
 }
 
 fn new_tracks<'a>(before: &Editable, after: &'a Editable) -> impl Iterator<Item = Id> + 'a {
@@ -456,97 +451,106 @@ mod tests {
     use crate::testing::{TempDir, put, scan, user};
     use lofty::prelude::ItemKey;
 
-    fn ops(json: &str) -> Vec<PatchOperation> {
+    fn ops(json: &str) -> Vec<PlaylistOp> {
         serde_json::from_str(json).unwrap()
+    }
+
+    fn patch(revision: i64, json: &str) -> PlaylistPatch {
+        PlaylistPatch {
+            revision,
+            ops: ops(json),
+        }
     }
 
     fn editable(tracks: &[i64]) -> Editable {
         Editable {
             name: "Mix".to_owned(),
-            revision: 3,
             tracks: Some(tracks.iter().copied().map(Id::from).collect()),
             rules: None,
         }
     }
 
     #[test]
-    fn patches_have_a_size_limit() {
-        let append = r#"{"op":"add","path":"/tracks/-","value":"1"}"#;
-        let many = format!("[{}]", vec![append; MAX_PLAYLIST_LEN + 1].join(","));
+    fn an_edit_has_a_size_limit() {
+        let many = vec![r#"{"op":"append","tracks":[]}"#; MAX_PLAYLIST_OPS + 1].join(",");
         assert!(matches!(
-            check_ops(&ops(&many)),
-            Err(PlaylistError::InvalidPatch(_))
+            apply(&editable(&[1]), &ops(&format!("[{many}]"))),
+            Err(PlaylistError::InvalidEdit(_))
         ));
     }
 
     #[test]
-    fn edits_by_position_must_test_the_revision_first() {
-        assert!(check_ops(&ops(r#"[{"op":"add","path":"/tracks/-","value":"1"}]"#)).is_ok());
-        assert!(check_ops(&ops(r#"[{"op":"replace","path":"/name","value":"x"}]"#)).is_ok());
-        for unguarded in [
-            r#"[{"op":"remove","path":"/tracks/0"}]"#,
-            r#"[{"op":"move","from":"/tracks/0","path":"/tracks/1"}]"#,
-            r#"[{"op":"add","path":"/tracks/0","value":"1"}]"#,
-            r#"[{"op":"add","path":"/tracks/-","value":"1"},{"op":"test","path":"/revision","value":3},{"op":"remove","path":"/tracks/0"}]"#,
-        ] {
-            assert!(
-                matches!(
-                    check_ops(&ops(unguarded)),
-                    Err(PlaylistError::InvalidPatch(_))
-                ),
-                "{unguarded}"
-            );
-        }
-        assert!(
-            check_ops(&ops(
-                r#"[{"op":"test","path":"/revision","value":3},{"op":"remove","path":"/tracks/0"}]"#
-            ))
-            .is_ok()
-        );
-    }
-
-    #[test]
-    fn patches_apply_in_order_and_keep_the_document_shape() {
+    fn each_operation_moves_entries_as_documented() {
         let before = editable(&[1, 2, 3]);
         let after = apply(
             &before,
-            &ops(r#"[{"op":"test","path":"/revision","value":3},
-                    {"op":"remove","path":"/tracks/0"},
-                    {"op":"move","from":"/tracks/1","path":"/tracks/0"},
-                    {"op":"add","path":"/tracks/-","value":"9"},
-                    {"op":"replace","path":"/name","value":"  Road trip "}]"#),
+            &ops(r#"[{"op":"remove","index":0},
+                    {"op":"move","from":1,"to":0},
+                    {"op":"append","tracks":["9"]},
+                    {"op":"insert","index":0,"tracks":["7","8"]},
+                    {"op":"rename","name":"  Road trip "}]"#),
         )
         .unwrap();
-        assert_eq!(after.tracks, Some([3, 2, 9].map(Id::from).to_vec()));
+        assert_eq!(after.tracks, Some([7, 8, 3, 2, 9].map(Id::from).to_vec()));
         assert_eq!(after.name, "Road trip");
 
-        let stale = ops(
-            r#"[{"op":"test","path":"/revision","value":2},{"op":"remove","path":"/tracks/0"}]"#,
-        );
-        assert!(matches!(
-            apply(&before, &stale),
-            Err(PlaylistError::Conflict)
-        ));
+        let moved = apply(
+            &editable(&[1, 2, 3]),
+            &ops(r#"[{"op":"move","from":0,"to":2}]"#),
+        )
+        .unwrap();
+        assert_eq!(moved.tracks, Some([2, 3, 1].map(Id::from).to_vec()));
+        let appended = apply(
+            &editable(&[1]),
+            &ops(r#"[{"op":"insert","index":1,"tracks":["2"]}]"#),
+        )
+        .unwrap();
+        assert_eq!(appended.tracks, Some([1, 2].map(Id::from).to_vec()));
+    }
+
+    #[test]
+    fn a_bad_operation_changes_nothing() {
+        let before = editable(&[1, 2, 3]);
         for invalid in [
-            r#"[{"op":"replace","path":"/revision","value":4}]"#,
-            r#"[{"op":"add","path":"/owner","value":"me"}]"#,
-            r#"[{"op":"add","path":"/tracks/-","value":"not an id"}]"#,
-            r#"[{"op":"remove","path":"/tracks/7"}]"#,
+            r#"[{"op":"remove","index":3}]"#,
+            r#"[{"op":"insert","index":4,"tracks":["9"]}]"#,
+            r#"[{"op":"move","from":3,"to":0}]"#,
+            r#"[{"op":"move","from":0,"to":3}]"#,
+            r#"[{"op":"remove","index":0},{"op":"remove","index":2}]"#,
+            r#"[{"op":"rename","name":" "}]"#,
+            r#"[{"op":"set_rules","rules":{"match":{"all":[]}}}]"#,
         ] {
             assert!(
                 matches!(
                     apply(&before, &ops(invalid)),
-                    Err(PlaylistError::InvalidPatch(_))
+                    Err(PlaylistError::InvalidEdit(_) | PlaylistError::InvalidName)
                 ),
                 "{invalid}"
             );
         }
+        assert_eq!(before, editable(&[1, 2, 3]));
+        assert!(matches!(
+            apply(&before, &ops(r#"[{"op":"move","from":0,"to":3}]"#)),
+            Err(PlaylistError::InvalidEdit(message)) if message == "no entry at 3 in a playlist of 3"
+        ));
+    }
+
+    #[test]
+    fn an_edit_cannot_grow_past_the_limit() {
+        let before = editable(&[1, 2]);
+        let fits: Vec<Id> = (0..MAX_PLAYLIST_LEN - 2).map(|_| Id::from(9)).collect();
+        let full = apply(&before, &[PlaylistOp::Append { tracks: fits }]).unwrap();
+        assert_eq!(full.tracks.as_ref().map(Vec::len), Some(MAX_PLAYLIST_LEN));
+
+        let one_too_many = vec![Id::from(9)];
         assert!(matches!(
             apply(
-                &before,
-                &ops(r#"[{"op":"replace","path":"/name","value":" "}]"#)
+                &full,
+                &[PlaylistOp::Append {
+                    tracks: one_too_many
+                }]
             ),
-            Err(PlaylistError::InvalidName)
+            Err(PlaylistError::TooLong)
         ));
     }
 
@@ -625,11 +629,7 @@ mod tests {
         assert!(f.service.get(f.bob, id).await.unwrap().is_none());
         assert!(matches!(
             f.service
-                .patch(
-                    f.bob,
-                    id,
-                    &ops(r#"[{"op":"replace","path":"/name","value":"x"}]"#)
-                )
+                .patch(f.bob, id, &patch(0, r#"[{"op":"rename","name":"x"}]"#))
                 .await,
             Err(PlaylistError::NotFound)
         ));
@@ -713,11 +713,7 @@ mod tests {
 
         let moved = f
             .service
-            .patch(
-                f.alice,
-                id,
-                &ops(r#"[{"op":"test","path":"/revision","value":0},{"op":"move","from":"/tracks/1","path":"/tracks/0"}]"#),
-            )
+            .patch(f.alice, id, &patch(0, r#"[{"op":"move","from":1,"to":0}]"#))
             .await
             .unwrap();
         assert_eq!(
@@ -725,12 +721,19 @@ mod tests {
             "a hidden entry can still be moved"
         );
         assert_eq!(moved.playlist.revision, 1);
-        let add_hidden = format!(
-            r#"[{{"op":"add","path":"/tracks/-","value":"{}"}}]"#,
-            f.jazz_track
-        );
         assert!(matches!(
-            f.service.patch(f.alice, other, &ops(&add_hidden)).await,
+            f.service
+                .patch(
+                    f.alice,
+                    other,
+                    &PlaylistPatch {
+                        revision: 0,
+                        ops: vec![PlaylistOp::Append {
+                            tracks: vec![f.jazz_track]
+                        }],
+                    },
+                )
+                .await,
             Err(PlaylistError::UnknownTrack)
         ));
 
@@ -750,15 +753,32 @@ mod tests {
             .playlist
             .id
             .get();
-        let broken = ops(r#"[{"op":"test","path":"/revision","value":0},
-                {"op":"remove","path":"/tracks/0"},
-                {"op":"remove","path":"/tracks/0"}]"#);
-        assert!(f.service.patch(f.alice, id, &broken).await.is_err());
-        let stale = ops(
-            r#"[{"op":"test","path":"/revision","value":5},{"op":"remove","path":"/tracks/0"}]"#,
+        let broken = ops(r#"[{"op":"remove","index":0},{"op":"remove","index":0}]"#);
+        assert!(
+            f.service
+                .patch(
+                    f.alice,
+                    id,
+                    &PlaylistPatch {
+                        revision: 0,
+                        ops: broken
+                    }
+                )
+                .await
+                .is_err()
         );
+        let stale = ops(r#"[{"op":"remove","index":0}]"#);
         assert!(matches!(
-            f.service.patch(f.alice, id, &stale).await,
+            f.service
+                .patch(
+                    f.alice,
+                    id,
+                    &PlaylistPatch {
+                        revision: 5,
+                        ops: stale
+                    }
+                )
+                .await,
             Err(PlaylistError::Conflict)
         ));
         let detail = f.service.get(f.alice, id).await.unwrap().unwrap();

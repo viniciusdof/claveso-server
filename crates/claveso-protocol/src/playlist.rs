@@ -15,7 +15,7 @@ pub struct Playlist {
     pub track_count: Option<i64>,
     /// Total duration of the available entries, in milliseconds; `null` for a smart playlist in a list.
     pub duration_ms: Option<i64>,
-    /// Bumped by every change; `test` it in a JSON Patch before editing by position.
+    /// Bumped by every change; an edit applies only if it carries this revision.
     pub revision: i64,
     /// Creation time, in Unix milliseconds.
     pub created_at: i64,
@@ -259,7 +259,7 @@ pub struct PlaylistDetail {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct PlaylistEntry {
-    /// Index in the playlist, the `N` of `/tracks/N` in a JSON Patch.
+    /// Index in the playlist, the `index` of a [`PlaylistOp`].
     pub position: usize,
     /// Track id, kept even when the track is unavailable.
     pub track_id: Id,
@@ -281,9 +281,84 @@ pub struct CreatePlaylistRequest {
     pub rules: Option<SmartRules>,
 }
 
+/// An edit to a playlist, applied only if it is still at `revision`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[serde(deny_unknown_fields)]
+pub struct PlaylistPatch {
+    /// The revision the client last saw; a mismatch changes nothing.
+    pub revision: i64,
+    /// Edits applied in order; at most 1000, and all of them validated before any applies.
+    pub ops: Vec<PlaylistOp>,
+}
+
+/// One playlist edit; the `op` field names it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[serde(tag = "op", rename_all = "snake_case")]
+pub enum PlaylistOp {
+    /// Adds tracks at the end.
+    Append {
+        /// Tracks to add.
+        tracks: Vec<Id>,
+    },
+    /// Adds tracks before the entry at `index`; `index` may be the entry count.
+    Insert {
+        /// Where the first added track goes.
+        index: usize,
+        /// Tracks to add.
+        tracks: Vec<Id>,
+    },
+    /// Removes the entry at `index`.
+    Remove {
+        /// Position of the entry to remove.
+        index: usize,
+    },
+    /// Moves the entry at `from` to `to`, the index it takes once it is out of the list.
+    Move {
+        /// Position of the entry to move.
+        from: usize,
+        /// Position the entry takes.
+        to: usize,
+    },
+    /// Renames the playlist; 1 to 100 characters.
+    Rename {
+        /// New name.
+        name: String,
+    },
+    /// Replaces the rules of a smart playlist.
+    SetRules {
+        /// New rules.
+        rules: SmartRules,
+    },
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_edit_names_its_operation() {
+        let patch: PlaylistPatch = serde_json::from_str(
+            r#"{"revision":2,"ops":[
+                {"op":"append","tracks":["1"]},
+                {"op":"insert","index":0,"tracks":["2"]},
+                {"op":"remove","index":1},
+                {"op":"move","from":0,"to":1},
+                {"op":"rename","name":"Mix"}
+            ]}"#,
+        )
+        .unwrap();
+        assert_eq!(patch.revision, 2);
+        assert_eq!(patch.ops.len(), 5);
+        assert!(matches!(patch.ops[1], PlaylistOp::Insert { index: 0, .. }));
+        assert!(
+            serde_json::from_str::<PlaylistPatch>(r#"{"revision":0,"ops":[{"op":"copy"}]}"#)
+                .is_err()
+        );
+        assert!(serde_json::from_str::<PlaylistPatch>(r#"{"revision":0,"ops":[]}"#).is_ok());
+        assert!(serde_json::from_str::<PlaylistPatch>(r#"{"revision":0}"#).is_err());
+    }
 
     #[test]
     fn a_new_playlist_may_start_empty() {

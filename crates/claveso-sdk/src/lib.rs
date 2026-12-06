@@ -9,4 +9,3 @@ pub use claveso_protocol as protocol;
 pub use client::{Client, ClientBuilder, Cover, TrackStream};
 pub use connect::{Connect, ConnectState, ConnectStatus};
 pub use error::SdkError;
-pub use json_patch;

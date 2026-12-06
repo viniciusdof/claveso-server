@@ -7,14 +7,10 @@ use claveso_protocol::{
     API_VERSION, Album, AlbumDetail, ApiResponse, Artist, ArtistDetail, ArtistListQuery,
     ChangePasswordRequest, CoverQuery, CreatePlaylistRequest, CurrentUser, Device, HistoryEntry,
     HistoryReceipt, Id, Invitation, Invitations, InviteRequest, Library, ListQuery, Lyrics,
-    MemberRole, NewHistoryEntry, Page, PageQuery, Playlist, PlaylistDetail, RecordHistoryRequest,
-    ScanStatus, SearchQuery, SearchResults, ServerInfo, SetRoleRequest, SignInRequest,
-    SignInResponse, SmartRules, Track, UpdateProfileRequest, Waveform,
-};
-use json_patch::jsonptr::PointerBuf;
-use json_patch::{
-    AddOperation, MoveOperation, Patch, PatchOperation, RemoveOperation, ReplaceOperation,
-    TestOperation,
+    MemberRole, NewHistoryEntry, Page, PageQuery, Playlist, PlaylistDetail, PlaylistOp,
+    PlaylistPatch, RecordHistoryRequest, ScanStatus, SearchQuery, SearchResults, ServerInfo,
+    SetRoleRequest, SignInRequest, SignInResponse, SmartRules, Track, UpdateProfileRequest,
+    Waveform,
 };
 use reqwest::{Method, RequestBuilder, Response, Url, header};
 use serde::de::DeserializeOwned;
@@ -627,33 +623,48 @@ impl Client {
         Ok(())
     }
 
-    /// Applies a JSON Patch to `{name, revision, tracks}`, or `{name, revision, rules}` when smart.
+    /// Applies `patch` to the playlist, which must still be at `patch.revision`.
     ///
     /// # Errors
     ///
-    /// [`SdkError::Api`] with status 409 when a `test` of the revision fails; reload and retry.
-    pub async fn patch_playlist(&self, id: Id, patch: &Patch) -> Result<PlaylistDetail, SdkError> {
-        let request = self
-            .request(Method::PATCH, &format!("/playlists/{id}"))
-            .header(header::CONTENT_TYPE, "application/json-patch+json")
-            .body(patch.to_string());
-        self.data(request).await
+    /// [`SdkError::Api`] with status 409 when the playlist changed; reload and retry.
+    pub async fn patch_playlist(
+        &self,
+        id: Id,
+        patch: &PlaylistPatch,
+    ) -> Result<PlaylistDetail, SdkError> {
+        self.data(
+            self.request(Method::PATCH, &format!("/playlists/{id}"))
+                .json(patch),
+        )
+        .await
     }
 
-    /// Renames a playlist.
+    /// Renames a playlist still at `revision`.
     ///
     /// # Errors
     ///
     /// See [`Client::patch_playlist`].
-    pub async fn rename_playlist(&self, id: Id, name: &str) -> Result<PlaylistDetail, SdkError> {
-        let rename = PatchOperation::Replace(ReplaceOperation {
-            path: pointer(["name"]),
-            value: name.into(),
-        });
-        self.patch_playlist(id, &Patch(vec![rename])).await
+    pub async fn rename_playlist(
+        &self,
+        id: Id,
+        revision: i64,
+        name: &str,
+    ) -> Result<PlaylistDetail, SdkError> {
+        let ops = [PlaylistOp::Rename {
+            name: name.to_owned(),
+        }];
+        self.patch_playlist(
+            id,
+            &PlaylistPatch {
+                revision,
+                ops: ops.into(),
+            },
+        )
+        .await
     }
 
-    /// Replaces the rules of a smart playlist.
+    /// Replaces the rules of a smart playlist still at `revision`.
     ///
     /// # Errors
     ///
@@ -661,34 +672,47 @@ impl Client {
     pub async fn set_playlist_rules(
         &self,
         id: Id,
+        revision: i64,
         rules: &SmartRules,
     ) -> Result<PlaylistDetail, SdkError> {
-        let replace = PatchOperation::Replace(ReplaceOperation {
-            path: pointer(["rules"]),
-            value: serde_json::to_value(rules).unwrap_or_default(),
-        });
-        self.patch_playlist(id, &Patch(vec![replace])).await
+        let ops = [PlaylistOp::SetRules {
+            rules: rules.clone(),
+        }];
+        self.patch_playlist(
+            id,
+            &PlaylistPatch {
+                revision,
+                ops: ops.into(),
+            },
+        )
+        .await
     }
 
-    /// Appends tracks to a playlist.
+    /// Appends tracks to a playlist still at `revision`.
     ///
     /// # Errors
     ///
     /// See [`Client::patch_playlist`].
-    pub async fn add_to_playlist(&self, id: Id, tracks: &[Id]) -> Result<PlaylistDetail, SdkError> {
-        let ops = tracks
-            .iter()
-            .map(|track| {
-                PatchOperation::Add(AddOperation {
-                    path: pointer(["tracks", "-"]),
-                    value: track.to_string().into(),
-                })
-            })
-            .collect();
-        self.patch_playlist(id, &Patch(ops)).await
+    pub async fn add_to_playlist(
+        &self,
+        id: Id,
+        revision: i64,
+        tracks: &[Id],
+    ) -> Result<PlaylistDetail, SdkError> {
+        let ops = [PlaylistOp::Append {
+            tracks: tracks.to_vec(),
+        }];
+        self.patch_playlist(
+            id,
+            &PlaylistPatch {
+                revision,
+                ops: ops.into(),
+            },
+        )
+        .await
     }
 
-    /// Removes the entry at `position`, if the playlist is still at `revision`.
+    /// Removes the entry at `position` from a playlist still at `revision`.
     ///
     /// # Errors
     ///
@@ -699,14 +723,18 @@ impl Client {
         revision: i64,
         position: usize,
     ) -> Result<PlaylistDetail, SdkError> {
-        let remove = PatchOperation::Remove(RemoveOperation {
-            path: pointer(["tracks".to_owned(), position.to_string()]),
-        });
-        self.patch_playlist(id, &Patch(vec![test_revision(revision), remove]))
-            .await
+        let ops = [PlaylistOp::Remove { index: position }];
+        self.patch_playlist(
+            id,
+            &PlaylistPatch {
+                revision,
+                ops: ops.into(),
+            },
+        )
+        .await
     }
 
-    /// Moves the entry at `from` to `to`, if the playlist is still at `revision`.
+    /// Moves the entry at `from` to `to` in a playlist still at `revision`.
     ///
     /// # Errors
     ///
@@ -718,13 +746,15 @@ impl Client {
         from: usize,
         to: usize,
     ) -> Result<PlaylistDetail, SdkError> {
-        let entry = |position: usize| pointer(["tracks".to_owned(), position.to_string()]);
-        let moved = PatchOperation::Move(MoveOperation {
-            from: entry(from),
-            path: entry(to),
-        });
-        self.patch_playlist(id, &Patch(vec![test_revision(revision), moved]))
-            .await
+        let ops = [PlaylistOp::Move { from, to }];
+        self.patch_playlist(
+            id,
+            &PlaylistPatch {
+                revision,
+                ops: ops.into(),
+            },
+        )
+        .await
     }
 
     /// Album cover URL; needs the Bearer token.
@@ -841,17 +871,6 @@ impl Client {
         let response = self.send(request).await?;
         Ok(response.json::<ApiResponse<T>>().await?.data)
     }
-}
-
-fn pointer<T: Into<String>>(tokens: impl IntoIterator<Item = T>) -> PointerBuf {
-    PointerBuf::from_tokens(tokens.into_iter().map(Into::into))
-}
-
-fn test_revision(revision: i64) -> PatchOperation {
-    PatchOperation::Test(TestOperation {
-        path: pointer(["revision"]),
-        value: revision.into(),
-    })
 }
 
 #[cfg(test)]

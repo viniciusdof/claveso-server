@@ -176,7 +176,7 @@ impl Metrics {
                 .build(),
             playlist_edits: meter
                 .u64_counter("claveso.playlists.edits")
-                .with_description("Playlist JSON Patch requests, by result")
+                .with_description("Playlist edit requests, by result")
                 .build(),
             settings_updates: meter
                 .u64_counter("claveso.settings.updates")

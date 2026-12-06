@@ -331,8 +331,9 @@ mod tests {
     use crate::catalog::{CatalogService, PageRequest};
     use crate::db::{Database, now_ms};
     use crate::library::LibraryService;
-    use crate::playlists::{PlaylistError, PlaylistService};
+    use crate::playlists::{PlaylistError, PlaylistPatch, PlaylistService};
     use crate::testing::{TempDir, put, scan, user};
+    use claveso_protocol::PlaylistOp;
 
     fn rules(json: &str) -> SmartRules {
         serde_json::from_str(json).unwrap()
@@ -643,76 +644,116 @@ mod tests {
         assert_eq!(listed.items, [summary], "a list does not run the rules");
         assert_eq!(created.playlist.track_count, Some(2));
 
-        let patch = |ops: serde_json::Value| {
-            serde_json::from_value::<Vec<json_patch::PatchOperation>>(ops).unwrap()
-        };
-        let rock = json!({"match": {"where": {"field": "genre", "op": "is", "value": "Rock"}}});
+        let rock =
+            rules(r#"{"match": {"where": {"field": "genre", "op": "is", "value": "Rock"}}}"#);
         let edited = f
             .service
             .patch(
                 f.alice,
                 id,
-                &patch(json!([{"op": "replace", "path": "/rules", "value": rock}])),
+                &PlaylistPatch {
+                    revision: 0,
+                    ops: vec![PlaylistOp::SetRules { rules: rock }],
+                },
             )
             .await
             .unwrap();
         assert_eq!(edited.playlist.revision, 1);
         assert_eq!(edited.entries.len(), 2);
 
-        let deeper = patch(json!([
-            {"op": "test", "path": "/revision", "value": 1},
-            {"op": "replace", "path": "/rules/match/where/value", "value": "Jazz"},
-        ]));
-        let edited = f.service.patch(f.alice, id, &deeper).await.unwrap();
+        let deeper =
+            rules(r#"{"match": {"where": {"field": "genre", "op": "is", "value": "Jazz"}}}"#);
+        let edited = f
+            .service
+            .patch(
+                f.alice,
+                id,
+                &PlaylistPatch {
+                    revision: 1,
+                    ops: vec![PlaylistOp::SetRules { rules: deeper }],
+                },
+            )
+            .await
+            .unwrap();
         assert_eq!(
             edited.entries[0].track.as_ref().unwrap().title,
             "Blue Train"
         );
 
-        for (ops, plain_to_smart) in [
-            (
-                json!([{"op": "add", "path": "/tracks", "value": []}]),
-                false,
-            ),
-            (
-                json!([{"op": "test", "path": "/revision", "value": 2}, {"op": "remove", "path": "/rules"}]),
-                false,
-            ),
-            (
-                json!([{"op": "add", "path": "/rules", "value": rock}]),
-                true,
-            ),
-        ] {
-            let target = if plain_to_smart {
-                f.service
-                    .create(f.alice, "Plain", &[], None)
-                    .await
-                    .unwrap()
-                    .playlist
-                    .id
-                    .get()
-            } else {
-                id
-            };
-            assert!(
-                matches!(
-                    f.service.patch(f.alice, target, &patch(ops.clone())).await,
-                    Err(PlaylistError::InvalidPatch(_))
-                ),
-                "{ops}"
-            );
-        }
-        let empty = patch(json!([
-            {"op": "replace", "path": "/rules", "value": {"match": {"where": {"field": "title", "op": "is", "value": ""}}}},
-        ]));
-        assert!(matches!(
-            f.service.patch(f.alice, id, &empty).await,
-            Err(PlaylistError::InvalidRules(_))
-        ));
         let some_track = Id::from(1);
         assert!(matches!(
             f.service
                 .create(f.alice, "Both", &[some_track], Some(&jazz))
+                .await,
+            Err(PlaylistError::InvalidRules(_))
+        ));
+    }
+
+    #[tokio::test]
+    async fn smart_and_plain_playlists_cannot_switch() {
+        let f = fixture().await;
+        let jazz =
+            rules(r#"{"match": {"where": {"field": "genre", "op": "is", "value": "Jazz"}}}"#);
+        let id = f
+            .service
+            .create(f.alice, "Jazz", &[], Some(&jazz))
+            .await
+            .unwrap()
+            .playlist
+            .id
+            .get();
+        let plain = f
+            .service
+            .create(f.alice, "Plain", &[], None)
+            .await
+            .unwrap()
+            .playlist;
+        for (target, revision, op) in [
+            (
+                id,
+                0,
+                PlaylistOp::Append {
+                    tracks: vec![Id::from(1)],
+                },
+            ),
+            (
+                plain.id.get(),
+                plain.revision,
+                PlaylistOp::SetRules {
+                    rules: rules(r#"{"match": {"all": []}}"#),
+                },
+            ),
+        ] {
+            assert!(
+                matches!(
+                    f.service
+                        .patch(
+                            f.alice,
+                            target,
+                            &PlaylistPatch {
+                                revision,
+                                ops: vec![op.clone()],
+                            },
+                        )
+                        .await,
+                    Err(PlaylistError::InvalidEdit(_))
+                ),
+                "{op:?}"
+            );
+        }
+        let empty = PlaylistOp::SetRules {
+            rules: rules(r#"{"match": {"where": {"field": "title", "op": "is", "value": ""}}}"#),
+        };
+        assert!(matches!(
+            f.service
+                .patch(
+                    f.alice,
+                    id,
+                    &PlaylistPatch {
+                        revision: 0,
+                        ops: vec![empty],
+                    },
+                )
                 .await,
             Err(PlaylistError::InvalidRules(_))
         ));

@@ -40,7 +40,6 @@ hkdf = "0.13.0"
 hmac = "0.13.0"
 http-body-util = "0.1.5"
 ipnet = "2.12.3"
-json-patch = { version = "5.0.0", default-features = false }
 ignore = "0.4.35"
 image = { version = "0.25.10", default-features = false, features = [
     "jpeg",
