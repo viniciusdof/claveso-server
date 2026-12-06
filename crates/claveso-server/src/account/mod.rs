@@ -498,7 +498,9 @@ async fn delete_history(
 mod tests {
     use super::*;
     use crate::config::Config;
-    use crate::web::tests::{get_with, location, post_form, send, signed_in};
+    use crate::web::tests::{
+        QUOTE_PAYLOAD, assert_payload_is_inert, get_with, location, post_form, send, signed_in,
+    };
 
     #[tokio::test]
     async fn pages_render_for_a_signed_in_user() {
@@ -591,6 +593,20 @@ mod tests {
         .await;
         assert_eq!(status, StatusCode::SEE_OTHER);
         assert_eq!(location(&headers), "/sign-in?next=%2Faccount%2Fpreferences");
+    }
+
+    #[tokio::test]
+    async fn a_hostile_device_name_stays_text_in_the_sign_out_confirmation() {
+        let (app, state, cookie) = signed_in(Config::default()).await;
+        state
+            .auth()
+            .sign_in("root", "password1", QUOTE_PAYLOAD)
+            .await
+            .unwrap();
+        let (status, _, html) = send(&app, get_with("/account/devices", Some(&cookie))).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_payload_is_inert(&html);
+        assert!(html.contains("data-confirm=\"Sign x&#39;),alert"), "{html}");
     }
 
     #[tokio::test]

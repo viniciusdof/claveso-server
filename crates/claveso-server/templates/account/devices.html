@@ -22,7 +22,7 @@
       <input type="hidden" name="shared" value="{% if device.shared %}false{% else %}true{% endif %}">
       <button type="submit" class="btn btn-sm">{% if device.shared %}Stop sharing{% else %}Share with everyone{% endif %}</button>
     </form>
-    <form method="post" action="/account/devices/{{ device.id }}/revoke" x-data @submit.prevent="$store.confirm.ask($el, 'Sign {{ device.name }} out? It will need to sign in again.', 'Sign device out')">
+    <form method="post" action="/account/devices/{{ device.id }}/revoke" data-confirm="Sign {{ device.name }} out? It will need to sign in again." data-confirm-action="Sign device out">
       <button type="submit" class="btn btn-sm">Sign out</button>
     </form>
   </li>

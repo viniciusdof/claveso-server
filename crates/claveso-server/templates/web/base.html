@@ -33,11 +33,11 @@
         {% endif %}
         <details class="relative" data-menu>
           <summary class="mono flex cursor-pointer list-none items-center gap-2 rounded-ui border border-line px-2.5 py-1.5 text-[0.8125rem] text-soft hover:text-fg">{{ shell.username }}<span class="ml-auto text-faint" aria-hidden="true">▾</span></summary>
-          <div class="absolute top-full right-0 z-30 mt-2 w-60 rounded-ui border border-fg bg-panel p-3 text-sm shadow-[0_20px_40px_-20px_rgb(0_0_0/0.4)] lg:top-auto lg:right-auto lg:bottom-full lg:left-0 lg:mt-0 lg:mb-2" x-data="prefs('{{ shell.theme }}')">
+          <div class="absolute top-full right-0 z-30 mt-2 w-60 rounded-ui border border-fg bg-panel p-3 text-sm shadow-[0_20px_40px_-20px_rgb(0_0_0/0.4)] lg:top-auto lg:right-auto lg:bottom-full lg:left-0 lg:mt-0 lg:mb-2" x-data="prefs" data-current="{{ shell.theme }}">
             <p class="mono mb-2 text-[0.6875rem] text-faint">Theme</p>
             <div class="grid gap-1">
               {% for theme in crate::web::theme::THEMES %}
-              <button type="button" class="btn btn-bare justify-start px-2 py-1 text-left text-[0.8125rem]" :aria-pressed="theme === '{{ theme.id }}'" @click="setTheme('{{ theme.id }}')" data-theme-option="{{ theme.id }}">{{ theme.label }}</button>
+              <button type="button" class="btn btn-bare justify-start px-2 py-1 text-left text-[0.8125rem]" :aria-pressed="theme === $el.dataset.themeOption" @click="setTheme($el.dataset.themeOption)" data-theme-option="{{ theme.id }}">{{ theme.label }}</button>
               {% endfor %}
             </div>
             {% if let Some(area) = shell.other_area() %}

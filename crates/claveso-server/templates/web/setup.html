@@ -5,7 +5,7 @@
 <h1>Set up Claveso</h1>
 <p class="hint">The setup code is in the server log.</p>
 {% if let Some(error) = error %}<p class="alert-error" role="alert" tabindex="-1">{{ error }}</p>{% endif %}
-<form method="post" action="/setup" class="mt-7 space-y-5" x-data="newPassword({{ min_password_chars }})">
+<form method="post" action="/setup" class="mt-7 space-y-5" x-data="newPassword" data-min="{{ min_password_chars }}">
   <label class="label-f">Setup code
     <input class="field mono" name="setup_code" autocomplete="off" spellcheck="false" autocapitalize="none" required{% if error.is_none() %} autofocus{% endif %}>
   </label>

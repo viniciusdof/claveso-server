@@ -17,7 +17,7 @@ struct FolderPage {
     shell: Shell,
     error: Option<String>,
     name: String,
-    path_json: String,
+    path: String,
     steps: Vec<(&'static str, &'static str, bool)>,
 }
 
@@ -68,7 +68,7 @@ pub(super) async fn start(State(state): State<AppState>, _: AdminSignIn) -> Resp
 }
 
 pub(super) async fn folder(_: State<AppState>, _: AdminSignIn) -> Response {
-    folder_page(StatusCode::OK, None, String::new())
+    folder_page(StatusCode::OK, None, &LibraryForm::default())
 }
 
 pub(super) async fn add_folder(
@@ -77,7 +77,7 @@ pub(super) async fn add_folder(
     Form(form): Form<LibraryForm>,
 ) -> Response {
     let created = |id| Redirect::to(&format!("/admin/welcome/scan/{id}")).into_response();
-    let rejected = |status, message| folder_page(status, Some(message), form.name.clone());
+    let rejected = |status, message| folder_page(status, Some(message), &form);
     add(&state, &admin, &form, created, rejected).await
 }
 
@@ -163,14 +163,14 @@ pub(super) async fn add_user(
     }
 }
 
-fn folder_page(status: StatusCode, error: Option<String>, name: String) -> Response {
+fn folder_page(status: StatusCode, error: Option<String>, form: &LibraryForm) -> Response {
     render(
         status,
         &FolderPage {
             shell: Shell::bare(),
             error,
-            name,
-            path_json: serde_json::Value::from("").to_string(),
+            name: form.name.clone(),
+            path: form.path.clone(),
             steps: steps(2),
         },
     )

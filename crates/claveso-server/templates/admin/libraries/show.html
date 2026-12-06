@@ -68,7 +68,7 @@
 
 <section class="mt-10 flex flex-wrap items-center justify-between gap-4 rounded-ui border border-warn/30 p-4">
   <div><b>Delete {{ library.name }}</b><p class="text-sm text-soft">Removes the library and everything indexed from it. Your files stay on disk.</p></div>
-  <form method="post" action="/admin/libraries/{{ library.id }}/delete" x-data @submit.prevent="$store.confirm.ask($el, 'Delete {{ library.name }} and everything indexed from it? Your files stay on disk.', 'Delete library')">
+  <form method="post" action="/admin/libraries/{{ library.id }}/delete" data-confirm="Delete {{ library.name }} and everything indexed from it? Your files stay on disk." data-confirm-action="Delete library">
     <button type="submit" class="btn btn-danger">Delete library</button>
   </form>
 </section>

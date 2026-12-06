@@ -1,7 +1,15 @@
 import { browseUrl, newPassword, preferencesBody, sectionSettings } from "./components.js";
 
 let leaving = false;
-document.addEventListener("submit", () => {
+document.addEventListener("submit", (event) => {
+    const form = event.target;
+    if (
+        form instanceof HTMLFormElement && form.dataset.confirm !== undefined && globalThis.Alpine
+    ) {
+        event.preventDefault();
+        Alpine.store("confirm").ask(form, form.dataset.confirm, form.dataset.confirmAction);
+        return;
+    }
     leaving = true;
 });
 globalThis.addEventListener("beforeunload", (event) => {
@@ -36,9 +44,29 @@ document.addEventListener("alpine:init", () => {
         },
     });
 
-    Alpine.data("newPassword", newPassword);
+    Alpine.data("newPassword", function () {
+        return newPassword(Number(this.$el.dataset.min));
+    });
 
-    Alpine.data("folderPicker", (path) => ({
+    Alpine.data("folderPicker", function () {
+        return folderPicker(this.$el.dataset.path ?? "");
+    });
+
+    Alpine.data("prefs", function () {
+        return prefs(this.$el.dataset.current);
+    });
+
+    Alpine.data("sectionSettings", function () {
+        const { settings, active } = this.$el.dataset;
+        return sectionSettings(JSON.parse(settings), active, () => {
+            leaving = true;
+            location.reload();
+        });
+    });
+});
+
+function folderPicker(path) {
+    return {
         path,
         browse() {
             this.$refs.picker.showModal();
@@ -54,9 +82,11 @@ document.addEventListener("alpine:init", () => {
         close() {
             this.$refs.picker.close();
         },
-    }));
+    };
+}
 
-    Alpine.data("prefs", (theme) => ({
+function prefs(theme) {
+    return {
         theme,
         setTheme(id) {
             this.theme = id;
@@ -70,11 +100,5 @@ document.addEventListener("alpine:init", () => {
                 () => {},
             );
         },
-    }));
-
-    Alpine.data("sectionSettings", (data, active) =>
-        sectionSettings(data, active, () => {
-            leaving = true;
-            location.reload();
-        }));
-});
+    };
+}

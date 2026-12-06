@@ -863,6 +863,87 @@ pub(crate) mod tests {
         set_cookie.split(';').next().unwrap().to_owned()
     }
 
+    pub(crate) const QUOTE_PAYLOAD: &str = "x'),alert(document.domain),('\"<b>";
+
+    pub(crate) fn alpine_attributes(html: &str) -> Vec<(&str, &str)> {
+        let mut found = Vec::new();
+        let mut rest = html;
+        while let Some(start) = rest.find(char::is_whitespace) {
+            rest = &rest[start + 1..];
+            let name_len = rest
+                .find(|c: char| !(c.is_ascii_alphanumeric() || "-:@._".contains(c)))
+                .unwrap_or(rest.len());
+            let (name, after) = rest.split_at(name_len);
+            let Some(quote) = after
+                .strip_prefix('=')
+                .and_then(|value| value.chars().next())
+                .filter(|quote| *quote == '"' || *quote == '\'')
+            else {
+                continue;
+            };
+            let after = &after[2..];
+            if ["x-", "@", ":", "hx-on"]
+                .iter()
+                .any(|prefix| name.starts_with(prefix))
+            {
+                let end = after.find(quote).unwrap_or(after.len());
+                found.push((name, &after[..end]));
+            }
+        }
+        found
+    }
+
+    pub(crate) fn assert_payload_is_inert(html: &str) {
+        for (name, value) in alpine_attributes(html) {
+            assert!(!value.contains("alert"), "{name}=\"{value}\" runs data");
+        }
+        assert!(!html.contains(QUOTE_PAYLOAD), "the payload is escaped");
+        assert!(html.contains("x&#39;),alert(document.domain),(&#39;&#34;&#60;b&#62;"));
+    }
+
+    #[test]
+    fn the_scanner_finds_every_quoting_and_htmx_handlers() {
+        let html =
+            r#"<p x-data="a" @click='b("c")' :class="d" hx-on:click="e" hx-get="f" data-x="g">"#;
+        assert_eq!(
+            alpine_attributes(html),
+            [
+                ("x-data", "a"),
+                ("@click", "b(\"c\")"),
+                (":class", "d"),
+                ("hx-on:click", "e"),
+            ]
+        );
+    }
+
+    #[test]
+    fn templates_never_interpolate_into_alpine_expressions() {
+        let mut dirs = vec![std::path::PathBuf::from(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/templates"
+        ))];
+        let mut checked = 0;
+        while let Some(dir) = dirs.pop() {
+            for entry in std::fs::read_dir(dir).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    dirs.push(path);
+                    continue;
+                }
+                let source = std::fs::read_to_string(&path).unwrap();
+                for (name, value) in alpine_attributes(&source) {
+                    checked += 1;
+                    assert!(
+                        !value.contains("{{") && !value.contains("{%"),
+                        "{}: {name}=\"{value}\"",
+                        path.display()
+                    );
+                }
+            }
+        }
+        assert!(checked > 20, "the scanner finds Alpine attributes");
+    }
+
     #[tokio::test]
     async fn first_run_signs_in_and_sends_you_to_the_music_folder() {
         let (app, code) = app().await;

@@ -117,7 +117,49 @@ mod tests {
     use super::*;
     use crate::config::Config;
     use crate::testing::{TempDir, fixture};
-    use crate::web::tests::{get_with, location, post_form, send, signed_in};
+    use crate::web::tests::{
+        QUOTE_PAYLOAD, assert_payload_is_inert, get_with, location, post_form, send, signed_in,
+    };
+
+    #[tokio::test]
+    async fn hostile_names_stay_text_in_admin_confirmations() {
+        let (app, state, admin_cookie) = signed_in(Config::default()).await;
+        let me = Some(admin_cookie.as_str());
+        let user = state
+            .auth()
+            .create_user(QUOTE_PAYLOAD, "password1", false)
+            .await
+            .unwrap();
+        state
+            .auth()
+            .sign_in(QUOTE_PAYLOAD, "password1", QUOTE_PAYLOAD)
+            .await
+            .unwrap();
+        let dir = TempDir::new();
+        let library = state
+            .libraries()
+            .create(QUOTE_PAYLOAD, dir.path(), None)
+            .await
+            .unwrap();
+
+        let (status, _, html) = send(&app, get_with(&format!("/admin/users/{user}"), me)).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_payload_is_inert(&html);
+        assert!(html.contains("data-confirm=\"Sign x&#39;),alert"), "{html}");
+        assert!(
+            html.contains("data-confirm=\"Delete x&#39;),alert"),
+            "{html}"
+        );
+
+        let (status, _, html) =
+            send(&app, get_with(&format!("/admin/libraries/{library}"), me)).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_payload_is_inert(&html);
+        assert!(
+            html.contains("data-confirm=\"Delete x&#39;),alert"),
+            "{html}"
+        );
+    }
 
     #[tokio::test]
     async fn users_are_created_with_their_libraries_in_one_step() {
@@ -160,10 +202,7 @@ mod tests {
         let body = format!("username=alice&password=password1&library={rock}");
         let (status, _, page) = send(&app, post_form("/admin/users", &body, me)).await;
         assert_eq!(status, StatusCode::CONFLICT);
-        assert!(
-            page.contains("{ open: true }"),
-            "the form stays open: {page}"
-        );
+        assert!(page.contains(" data-open>"), "the form stays open: {page}");
         assert!(
             page.contains(&format!("value=\"{rock}\" checked")),
             "the chosen library stays ticked: {page}"
@@ -175,7 +214,7 @@ mod tests {
 
         let (_, _, page) = send(&app, get_with("/admin/users", me)).await;
         assert!(page.contains(">alice<"), "new user listed");
-        assert!(page.contains("{ open: false }"), "{page}");
+        assert!(!page.contains(" data-open>"), "{page}");
         let (_, _, page) = send(&app, get_with(&format!("/admin/users/{}", alice.id), me)).await;
         assert!(page.contains("aria-checked=\"true\""), "{page}");
     }
@@ -227,8 +266,12 @@ mod tests {
             .collect();
         assert_eq!(names, ["Jazz"]);
 
-        let (status, _, _) = send(&app, post_form("/admin/libraries", &body, me)).await;
+        let (status, _, page) = send(&app, post_form("/admin/libraries", &body, me)).await;
         assert_eq!(status, StatusCode::CONFLICT, "same name and folder");
+        assert!(
+            page.contains(&format!("data-path=\"{}\"", dir.path())),
+            "the folder stays filled in: {page}"
+        );
         assert_eq!(state.libraries().list().await.unwrap().len(), 1);
     }
 
@@ -337,6 +380,14 @@ mod tests {
         let (status, _, page) = send(&app, get_with("/admin/welcome/folder", me)).await;
         assert_eq!(status, StatusCode::OK);
         assert!(page.contains("Music folder"), "{page}");
+
+        let body = "name=Music&path=%2Fno%2Fsuch%2Ffolder";
+        let (status, _, page) = send(&app, post_form("/admin/welcome/folder", body, me)).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+        assert!(
+            page.contains("data-path=\"/no/such/folder\""),
+            "the folder stays filled in: {page}"
+        );
 
         let body = format!("name=Music&path={}", dir.path());
         let (status, headers, _) = send(&app, post_form("/admin/welcome/folder", &body, me)).await;

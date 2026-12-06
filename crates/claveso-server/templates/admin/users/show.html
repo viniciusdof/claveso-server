@@ -12,7 +12,7 @@
       <p class="mt-1 text-sm text-soft">{% if user.is_admin %}Admin. {% endif %}{% if user.active_devices > 0 %}{{ user.active_devices }} device{% if user.active_devices != 1 %}s{% endif %} signed in.{% else %}No devices signed in.{% endif %}</p>
     </div>
   </div>
-  <form method="post" action="/admin/users/{{ user.id }}/password" x-data="newPassword({{ min_password_chars }})" class="flex flex-wrap items-center justify-end gap-2"{% if me %} @submit.prevent="$store.confirm.ask($el, 'Changing your password signs you out everywhere, including here.', 'Change password')"{% endif %}>
+  <form method="post" action="/admin/users/{{ user.id }}/password" x-data="newPassword" data-min="{{ min_password_chars }}" class="flex flex-wrap items-center justify-end gap-2"{% if me %} data-confirm="Changing your password signs you out everywhere, including here." data-confirm-action="Change password"{% endif %}>
     <label class="sr-only" for="password">New password for {{ user.username }}</label>
     <input id="password" class="field mt-0 w-48 py-1.5" name="password" x-model="password" type="password" autocomplete="new-password" minlength="{{ min_password_chars }}" placeholder="New password…" required>
     <button type="submit" class="btn btn-sm" :disabled="missing > 0">Set password</button>
@@ -58,7 +58,7 @@
           <input type="hidden" name="shared" value="{% if device.shared %}false{% else %}true{% endif %}">
           <button type="submit" class="btn btn-sm">{% if device.shared %}Stop sharing{% else %}Share with everyone{% endif %}</button>
         </form>
-        <form method="post" action="/admin/users/{{ user.id }}/devices/{{ device.id }}/revoke" x-data @submit.prevent="$store.confirm.ask($el, 'Sign {{ device.name }} out? It will need to sign in again.', 'Sign device out')">
+        <form method="post" action="/admin/users/{{ user.id }}/devices/{{ device.id }}/revoke" data-confirm="Sign {{ device.name }} out? It will need to sign in again." data-confirm-action="Sign device out">
           <button type="submit" class="btn btn-sm">Sign out</button>
         </form>
       </li>
@@ -72,7 +72,7 @@
       {% for (id, started, expires) in sign_ins %}
       <li class="flex items-center gap-3 py-3">
         <div class="min-w-0 flex-1"><span class="block text-sm">Started {{ started }}</span><span class="block text-xs text-soft">signs out after {{ expires }} unless used</span></div>
-        <form method="post" action="/admin/users/{{ user.id }}/sign-ins/{{ id }}/revoke" x-data @submit.prevent="$store.confirm.ask($el, 'Sign this browser out? It will need to sign in again.', 'Sign out')">
+        <form method="post" action="/admin/users/{{ user.id }}/sign-ins/{{ id }}/revoke" data-confirm="Sign this browser out? It will need to sign in again." data-confirm-action="Sign out">
           <button type="submit" class="btn btn-sm">Sign out</button>
         </form>
       </li>
@@ -88,7 +88,7 @@
   {% if me %}
   <span class="text-sm text-faint">You cannot delete yourself.</span>
   {% else %}
-  <form method="post" action="/admin/users/{{ user.id }}/delete" x-data @submit.prevent="$store.confirm.ask($el, 'Delete {{ user.username }} and all their devices and history? This cannot be undone.', 'Delete user')">
+  <form method="post" action="/admin/users/{{ user.id }}/delete" data-confirm="Delete {{ user.username }} and all their devices and history? This cannot be undone." data-confirm-action="Delete user">
     <button type="submit" class="btn btn-danger">Delete {{ user.username }}</button>
   </form>
   {% endif %}

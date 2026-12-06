@@ -97,7 +97,7 @@
     {% endif %}
     {% endif %}
 
-    <form method="post" action="/account/connections/{{ connector.id }}/unlink" class="mt-4 border-t border-line pt-4" x-data @submit.prevent="$store.confirm.ask($el, 'Unlink {{ connector.name }}? Its queued listens are deleted too.', 'Unlink')">
+    <form method="post" action="/account/connections/{{ connector.id }}/unlink" class="mt-4 border-t border-line pt-4" data-confirm="Unlink {{ connector.name }}? Its queued listens are deleted too." data-confirm-action="Unlink">
       <button type="submit" class="btn btn-sm">Unlink</button>
     </form>
     {% endif %}

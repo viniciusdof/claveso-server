@@ -9,7 +9,7 @@
 </ol>
 <h1>Where's your music?</h1>
 {% if let Some(error) = error %}<p class="alert-error" role="alert" tabindex="-1">{{ error }}</p>{% endif %}
-<form method="post" action="/admin/welcome/folder" class="mt-7 space-y-5" x-data="folderPicker({{ path_json }})">
+<form method="post" action="/admin/welcome/folder" class="mt-7 space-y-5" x-data="folderPicker" data-path="{{ path }}">
   <label class="label-f">Name
     <input class="field" name="name" value="{{ name }}" autocomplete="off" placeholder="Jazz" required>
   </label>

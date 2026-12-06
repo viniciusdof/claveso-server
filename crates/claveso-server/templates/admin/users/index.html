@@ -2,7 +2,7 @@
 {% import "admin/components/ui.html" as ui %}
 {% block title %}Users{% endblock %}
 {% block content %}
-<div x-data="{ open: {{ open_add }} }">
+<div x-data="{ open: $el.hasAttribute('data-open') }"{% if open_add %} data-open{% endif %}>
 <header class="flex flex-wrap items-end justify-between gap-3 border-b border-line pb-4">
   <div>
     <h1>Users</h1>
@@ -14,7 +14,7 @@
 
 <section id="add-user" class="mt-6 border border-fg p-5" x-show="open" x-cloak>
   <h2 class="mb-4">New user</h2>
-  <form method="post" action="/admin/users" x-data="newPassword({{ min_password_chars }})">
+  <form method="post" action="/admin/users" x-data="newPassword" data-min="{{ min_password_chars }}">
     <div class="grid gap-6 md:grid-cols-2">
       <div class="space-y-4">
         <label class="label-f">Name they sign in with

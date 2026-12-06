@@ -37,7 +37,7 @@ struct NewLibraryPage {
     shell: Shell,
     error: Option<String>,
     name: String,
-    path_json: String,
+    path: String,
 }
 
 #[derive(Template)]
@@ -221,12 +221,12 @@ impl Browser {
     }
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Default)]
 pub(super) struct LibraryForm {
     #[serde(default)]
     pub(super) name: String,
     #[serde(default)]
-    path: String,
+    pub(super) path: String,
 }
 
 pub(super) async fn list(State(state): State<AppState>, admin: AdminSignIn) -> Response {
@@ -234,7 +234,7 @@ pub(super) async fn list(State(state): State<AppState>, admin: AdminSignIn) -> R
 }
 
 pub(super) async fn new(_: State<AppState>, admin: AdminSignIn) -> Response {
-    new_page(&admin, StatusCode::OK, None, String::new())
+    new_page(&admin, StatusCode::OK, None, &LibraryForm::default())
 }
 
 pub(super) async fn browse(_: AdminSignIn, Query(query): Query<BrowseQuery>) -> Response {
@@ -281,7 +281,7 @@ pub(super) async fn create(
     Form(form): Form<LibraryForm>,
 ) -> Response {
     let created = |id| Redirect::to(&format!("/admin/libraries/{id}")).into_response();
-    let rejected = |status, message| new_page(&admin, status, Some(message), form.name.clone());
+    let rejected = |status, message| new_page(&admin, status, Some(message), &form);
     add(&state, &admin, &form, created, rejected).await
 }
 
@@ -476,15 +476,15 @@ fn new_page(
     admin: &AdminSignIn,
     status: StatusCode,
     error: Option<String>,
-    name: String,
+    form: &LibraryForm,
 ) -> Response {
     render(
         status,
         &NewLibraryPage {
             shell: Shell::admin(admin, "libraries"),
             error,
-            name,
-            path_json: serde_json::Value::from("").to_string(),
+            name: form.name.clone(),
+            path: form.path.clone(),
         },
     )
 }

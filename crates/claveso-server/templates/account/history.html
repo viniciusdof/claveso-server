@@ -13,14 +13,14 @@
 
 <section class="mt-8 max-w-md space-y-4 rounded-ui border border-warn/30 p-4">
   <h2 class="text-base">Delete history</h2>
-  <form method="post" action="/account/history" class="flex flex-wrap items-end gap-2" x-data @submit.prevent="$store.confirm.ask($el, 'Delete every history entry before this day?', 'Delete')">
+  <form method="post" action="/account/history" class="flex flex-wrap items-end gap-2" data-confirm="Delete every history entry before this day?" data-confirm-action="Delete">
     <div class="min-w-0 flex-1">
       <label class="label-f" for="before">Before this day (UTC)</label>
       <input id="before" class="field mono mt-0" name="before" type="date" required>
     </div>
     <button type="submit" class="btn btn-danger">Delete older entries</button>
   </form>
-  <form method="post" action="/account/history" x-data @submit.prevent="$store.confirm.ask($el, 'Delete your whole listening history? This cannot be undone.', 'Delete all history')">
+  <form method="post" action="/account/history" data-confirm="Delete your whole listening history? This cannot be undone." data-confirm-action="Delete all history">
     <input type="hidden" name="before" value="">
     <button type="submit" class="btn btn-danger">Delete all history</button>
   </form>

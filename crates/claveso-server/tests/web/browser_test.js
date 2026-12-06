@@ -91,6 +91,13 @@ async function elementWithText(root, selector, text) {
     throw new Error(`No ${selector} containing ${JSON.stringify(text)}`);
 }
 
+async function aliceUrl(page, server) {
+    await goto(page, `${server.url}/admin/users`);
+    return page.evaluate(() =>
+        [...document.querySelectorAll("tbody a")].find((a) => a.textContent.includes("alice")).href
+    );
+}
+
 async function clickElement(handle) {
     await handle.evaluate((el) => el.click());
 }
@@ -200,6 +207,10 @@ Deno.test("web pages work in Chromium", async (t) => {
     page.addEventListener("console", (event) => {
         if (event.detail.type === "error") errors.push(`console.error: ${event.detail.text}`);
     });
+    page.addEventListener("dialog", async (event) => {
+        errors.push(`dialog: ${event.detail.message}`);
+        await event.detail.dismiss();
+    });
 
     try {
         await t.step("setup and first run", async () => {
@@ -295,13 +306,7 @@ Deno.test("web pages work in Chromium", async (t) => {
         });
 
         await t.step("every page starts its components", async () => {
-            await goto(page, `${server.url}/admin/users`);
-            const alice = await page.evaluate(() =>
-                [...document.querySelectorAll("tbody a")].find((a) =>
-                    a.textContent.includes("alice")
-                )
-                    .href
-            );
+            const alice = await aliceUrl(page, server);
             await goto(page, `${server.url}/admin/libraries`);
             const library = await page.evaluate(() =>
                 [...document.querySelectorAll('a[href^="/admin/libraries/"]')]
@@ -328,13 +333,7 @@ Deno.test("web pages work in Chromium", async (t) => {
         });
 
         await t.step("htmx round trip: the access switch", async () => {
-            await goto(page, `${server.url}/admin/users`);
-            const alice = await page.evaluate(() =>
-                [...document.querySelectorAll("tbody a")].find((a) =>
-                    a.textContent.includes("alice")
-                )
-                    .href
-            );
+            const alice = await aliceUrl(page, server);
             await goto(page, alice);
             const toggle = 'form[action="/admin/access"] button[role="switch"]';
             await clickElement(await page.waitForSelector(toggle));
@@ -345,6 +344,35 @@ Deno.test("web pages work in Chromium", async (t) => {
                     document.querySelector(selector).getAttribute("aria-checked") === "false",
                 [toggle],
             );
+        });
+
+        await t.step("a hostile device name stays text in the confirmation", async () => {
+            const name = "x'),alert(document.domain),('";
+            const response = await fetch(`${server.url}/api/v1/auth/sign-in`, {
+                method: "POST",
+                headers: { "content-type": "application/json" },
+                body: JSON.stringify({
+                    username: "alice",
+                    password: "password1",
+                    device_name: name,
+                }),
+            });
+            assertEquals(response.status, 200, await response.text());
+            const alice = await aliceUrl(page, server);
+            await goto(page, alice);
+            await page.evaluate(() =>
+                document.querySelector('form[action$="/revoke"]').requestSubmit()
+            );
+            await waitFor(
+                page,
+                "the confirm dialog",
+                () => document.getElementById("confirm").open,
+            );
+            assertEquals(
+                await page.evaluate(() => document.getElementById("confirm-message").textContent),
+                `Sign ${name} out? It will need to sign in again.`,
+            );
+            await page.evaluate(() => document.getElementById("confirm").close());
         });
 
         await t.step("a remembered theme", async () => {
