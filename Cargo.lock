@@ -487,7 +487,6 @@ dependencies = [
  "sqlx-otel",
  "thiserror",
  "tokio",
- "tokio-stream",
  "tokio-tungstenite",
  "tokio-util",
  "toml",
@@ -2888,7 +2887,6 @@ dependencies = [
  "futures-core",
  "pin-project-lite",
  "tokio",
- "tokio-util",
 ]
 
 [[package]]

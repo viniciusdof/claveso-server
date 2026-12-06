@@ -1,4 +1,4 @@
-use std::num::NonZeroU32;
+use std::num::{NonZeroU32, NonZeroUsize};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -177,14 +177,18 @@ impl ConnectSettings {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StreamingSettings {
-    /// Simultaneous `FFmpeg` processes; further requests wait for a slot.
+    /// Simultaneous `FFmpeg` encodes; listeners of a running or finished encode take no slot.
     pub max_concurrent_transcodes: NonZeroU32,
+    pub max_transcodes_per_user: NonZeroU32,
 }
 
 impl Default for StreamingSettings {
     fn default() -> Self {
+        let cpus = std::thread::available_parallelism().map_or(1, NonZeroUsize::get);
         Self {
-            max_concurrent_transcodes: NonZeroU32::new(2).unwrap_or(NonZeroU32::MIN),
+            max_concurrent_transcodes: NonZeroU32::new(u32::try_from(cpus).unwrap_or(u32::MAX))
+                .unwrap_or(NonZeroU32::MIN),
+            max_transcodes_per_user: NonZeroU32::new(2).unwrap_or(NonZeroU32::MIN),
         }
     }
 }
@@ -193,6 +197,11 @@ impl StreamingSettings {
     #[must_use]
     pub fn max_concurrent_transcodes(&self) -> usize {
         usize::try_from(self.max_concurrent_transcodes.get()).unwrap_or(usize::MAX)
+    }
+
+    #[must_use]
+    pub fn max_transcodes_per_user(&self) -> usize {
+        usize::try_from(self.max_transcodes_per_user.get()).unwrap_or(usize::MAX)
     }
 }
 
@@ -265,6 +274,7 @@ pub enum SettingKey {
     DeviceTokenIdleDays,
     PresenceGraceSecs,
     MaxConcurrentTranscodes,
+    MaxTranscodesPerUser,
     ScanIntervalMinutes,
     ArtistSeparators,
     RoleSeparators,
@@ -281,7 +291,7 @@ pub enum SettingKey {
 }
 
 impl SettingKey {
-    pub const ALL: [Self; 20] = [
+    pub const ALL: [Self; 21] = [
         Self::MinPasswordChars,
         Self::SignInAttemptsPerMinute,
         Self::WebSignInIdleMinutes,
@@ -289,6 +299,7 @@ impl SettingKey {
         Self::DeviceTokenIdleDays,
         Self::PresenceGraceSecs,
         Self::MaxConcurrentTranscodes,
+        Self::MaxTranscodesPerUser,
         Self::ScanIntervalMinutes,
         Self::ArtistSeparators,
         Self::RoleSeparators,
@@ -315,6 +326,7 @@ impl SettingKey {
             Self::DeviceTokenIdleDays => "auth.device_token_idle_days",
             Self::PresenceGraceSecs => "connect.presence_grace_secs",
             Self::MaxConcurrentTranscodes => "streaming.max_concurrent_transcodes",
+            Self::MaxTranscodesPerUser => "streaming.max_transcodes_per_user",
             Self::ScanIntervalMinutes => "scan.interval_minutes",
             Self::ArtistSeparators => "tags.artist_separators",
             Self::RoleSeparators => "tags.role_separators",
@@ -357,6 +369,7 @@ impl SettingKey {
             Self::MaxConcurrentTranscodes => {
                 settings.streaming.max_concurrent_transcodes.get().into()
             }
+            Self::MaxTranscodesPerUser => settings.streaming.max_transcodes_per_user.get().into(),
             Self::ScanIntervalMinutes => settings.scan.interval_minutes.into(),
             Self::ArtistSeparators => tags.artist_separators.clone().into(),
             Self::RoleSeparators => tags.role_separators.clone().into(),
@@ -385,6 +398,9 @@ impl SettingKey {
             Self::PresenceGraceSecs => settings.connect.presence_grace_secs = parse(value)?,
             Self::MaxConcurrentTranscodes => {
                 settings.streaming.max_concurrent_transcodes = parse(value)?;
+            }
+            Self::MaxTranscodesPerUser => {
+                settings.streaming.max_transcodes_per_user = parse(value)?;
             }
             Self::ScanIntervalMinutes => settings.scan.interval_minutes = parse(value)?,
             Self::ArtistSeparators => tags.artist_separators = parse_strings(value)?,
@@ -883,7 +899,9 @@ mod tests {
             }
         );
         assert_eq!(settings.connect.presence_grace(), Duration::from_secs(30));
-        assert_eq!(settings.streaming.max_concurrent_transcodes.get(), 2);
+        let cpus = std::thread::available_parallelism().unwrap().get();
+        assert_eq!(settings.streaming.max_concurrent_transcodes(), cpus);
+        assert_eq!(settings.streaming.max_transcodes_per_user.get(), 2);
         assert_eq!(settings.storage.transcode_cache_max_mb, 1024);
         assert_eq!(settings.scan.interval(), Some(Duration::from_mins(60)));
         assert_eq!(settings.tags.split_exceptions, Vec::<String>::new());

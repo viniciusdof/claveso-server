@@ -43,7 +43,10 @@ fn keys(section: &str) -> &'static [SettingKey] {
             SettingKey::SplitExceptions,
         ],
         "connect" => &[SettingKey::PresenceGraceSecs],
-        "streaming" => &[SettingKey::MaxConcurrentTranscodes],
+        "streaming" => &[
+            SettingKey::MaxConcurrentTranscodes,
+            SettingKey::MaxTranscodesPerUser,
+        ],
         "listening" => &[
             SettingKey::ListenMinTrackMs,
             SettingKey::ListenPercent,
@@ -128,7 +131,11 @@ const fn describe(key: SettingKey) -> (&'static str, &'static str) {
         ),
         SettingKey::MaxConcurrentTranscodes => (
             "Simultaneous transcodes",
-            "Extra requests wait for a free slot; lowering it lets running transcodes finish.",
+            "Encodes running at once, each at full speed into the cache; listeners hold no slot. Extra encodes wait for a free one.",
+        ),
+        SettingKey::MaxTranscodesPerUser => (
+            "Transcodes per user",
+            "Encodes one user can run at once, so a single client cannot take every slot.",
         ),
         SettingKey::AnalysisWorkers => (
             "Simultaneous analyses",
@@ -160,6 +167,7 @@ const fn minimum(key: SettingKey) -> u32 {
         | SettingKey::WebSignInIdleMinutes
         | SettingKey::WebSignInMaxHours
         | SettingKey::MaxConcurrentTranscodes
+        | SettingKey::MaxTranscodesPerUser
         | SettingKey::ListenPercent => 1,
         _ => 0,
     }

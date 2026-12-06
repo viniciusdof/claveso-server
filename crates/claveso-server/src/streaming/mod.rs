@@ -13,7 +13,7 @@ use crate::settings::SettingsService;
 
 pub mod transcode;
 
-pub use transcode::{PROFILES, Profile, Transcode, Transcoder};
+pub use transcode::{PROFILES, Profile, Slice, Transcode, Transcoder};
 
 #[derive(Debug, Error)]
 pub enum StreamingError {
@@ -98,9 +98,11 @@ impl StreamingService {
         Ok(Some(TrackFile { path, content_type }))
     }
 
+    /// `user_id` is who pays for a new encode against the per-user limit.
     #[tracing::instrument(skip(self), fields(profile = profile.id()), err(level = "info"))]
     pub async fn transcode(
         &self,
+        user_id: i64,
         viewer: Option<i64>,
         track_id: i64,
         profile: Profile,
@@ -111,7 +113,7 @@ impl StreamingService {
         };
         Ok(Some(
             self.transcoder
-                .open(track_id, &file.path, profile, start_ms)
+                .open(user_id, track_id, &file.path, profile, start_ms)
                 .await?,
         ))
     }

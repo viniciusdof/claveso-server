@@ -10,7 +10,7 @@ use tower_http::services::ServeFile;
 use crate::auth::AuthUser;
 use crate::http::error::HttpError;
 use crate::state::AppState;
-use crate::streaming::{Profile, StreamingError, Transcode};
+use crate::streaming::{Profile, Slice, StreamingError, Transcode};
 
 const STREAM_CACHE_CONTROL: HeaderValue = HeaderValue::from_static("private, no-cache");
 const TRANSCODE_CACHE_CONTROL: HeaderValue = HeaderValue::from_static("private, no-store");
@@ -28,7 +28,7 @@ pub struct StreamQuery {
     path = "/api/v1/tracks/{id}/stream",
     operation_id = "streamTrack",
     summary = "Stream a track's original file or a live transcode",
-    description = "Without `profile`, the file as stored. Honors single `Range` requests, `If-None-Match` and `If-Modified-Since`; several ranges, or a range with `If-Range`, get the whole file. With `profile`, a live FFmpeg transcode from `start_ms`, or a finished one reused from the disk cache; byte ranges only work on the cached file. `HEAD` returns only the headers and starts no transcoder.",
+    description = "Without `profile`, the file as stored. Honors single `Range` requests, `If-None-Match` and `If-Modified-Since`; several ranges, or a range with `If-Range`, get the whole file. With `profile`, an FFmpeg transcode from `start_ms`, encoded at full speed into the disk cache and reused from there. While it is still encoding, `bytes=N-M` is answered as soon as those bytes exist (`Content-Range` ends in `/*` until the length is known), other single ranges once the encode ends, and no range streams the audio as it is encoded. `HEAD` returns only the headers and starts no transcoder.",
     tag = "streaming",
     security(("bearer_auth" = [])),
     params(
@@ -44,7 +44,7 @@ pub struct StreamQuery {
         (status = 401, description = "Missing, invalid or revoked token", body = ApiErrorResponse),
         (status = 404, description = "No such track in the user's libraries, or its file is gone", body = ApiErrorResponse),
         (status = 416, description = "Range outside the file"),
-        (status = 503, description = "FFmpeg is missing, cannot be started, or no transcode slot freed up in time", body = ApiErrorResponse)
+        (status = 503, description = "FFmpeg is missing, cannot be started, fails, or no transcode slot freed up in time", body = ApiErrorResponse)
     )
 )]
 pub async fn stream_track(
@@ -71,6 +71,7 @@ pub async fn stream_track(
         })?;
         return transcode(
             &state,
+            user.user_id,
             viewer,
             track_id,
             profile,
@@ -106,6 +107,7 @@ pub async fn stream_track(
 
 async fn transcode(
     state: &AppState,
+    user_id: i64,
     viewer: Option<i64>,
     track_id: i64,
     profile: Profile,
@@ -123,55 +125,111 @@ async fn transcode(
         set_transcode_headers(response.headers_mut(), profile, TRANSCODE_CACHE_CONTROL);
         return Ok(response);
     }
-    match state
-        .streaming()
-        .transcode(viewer, track_id, profile, start_ms)
+    let open = || async {
+        state
+            .streaming()
+            .transcode(user_id, viewer, track_id, profile, start_ms)
+            .await
+            .map_err(transcode_error)?
+            .ok_or_else(|| HttpError::not_found("Track not found"))
+    };
+    let path = match open().await? {
+        Transcode::Cached(path) => path,
+        Transcode::Live(live) => match live_range(request.headers()) {
+            LiveRange::Whole => return Ok(live_response(live.stream(), profile)),
+            LiveRange::Bytes(start, end) => {
+                let slice = live.slice(start, end).await.map_err(transcode_error)?;
+                return Ok(slice_response(slice, profile));
+            }
+            LiveRange::Finished => live.finished().await.map_err(transcode_error)?,
+        },
+    };
+    let response = ServeFile::new(&path)
+        .ignore_multi_range_requests(true)
+        .try_call(request)
         .await
-        .map_err(transcode_error)?
-    {
-        None => Err(HttpError::not_found("Track not found")),
-        Some(Transcode::Live(body)) => {
-            let mut response = Response::new(body);
-            set_transcode_headers(response.headers_mut(), profile, TRANSCODE_CACHE_CONTROL);
-            Ok(response)
-        }
-        Some(Transcode::Cached(path)) => {
+        .map_err(|err| HttpError::internal(&err))?;
+    if response.status() != StatusCode::NOT_FOUND {
+        let (mut parts, body) = response.into_parts();
+        set_transcode_headers(&mut parts.headers, profile, STREAM_CACHE_CONTROL);
+        return Ok(Response::from_parts(parts, Body::new(body)));
+    }
+    // Trimmed between the cache hit and opening it; encode again and send it whole.
+    match open().await? {
+        Transcode::Live(live) => Ok(live_response(live.stream(), profile)),
+        Transcode::Cached(path) => {
             let response = ServeFile::new(&path)
-                .ignore_multi_range_requests(true)
-                .try_call(request)
+                .try_call(Request::new(Body::empty()))
                 .await
                 .map_err(|err| HttpError::internal(&err))?;
-            if response.status() != StatusCode::NOT_FOUND {
-                let (mut parts, body) = response.into_parts();
-                set_transcode_headers(&mut parts.headers, profile, STREAM_CACHE_CONTROL);
-                return Ok(Response::from_parts(parts, Body::new(body)));
-            }
-            // Trimmed between the cache hit and opening it; encode now.
-            match state
-                .streaming()
-                .transcode(viewer, track_id, profile, start_ms)
-                .await
-                .map_err(transcode_error)?
-            {
-                Some(Transcode::Live(body)) => {
-                    let mut response = Response::new(body);
-                    set_transcode_headers(response.headers_mut(), profile, TRANSCODE_CACHE_CONTROL);
-                    Ok(response)
-                }
-                Some(Transcode::Cached(path)) => {
-                    let response = ServeFile::new(&path)
-                        .ignore_multi_range_requests(true)
-                        .try_call(Request::new(Body::empty()))
-                        .await
-                        .map_err(|err| HttpError::internal(&err))?;
-                    let (mut parts, body) = response.into_parts();
-                    set_transcode_headers(&mut parts.headers, profile, STREAM_CACHE_CONTROL);
-                    Ok(Response::from_parts(parts, Body::new(body)))
-                }
-                None => Err(HttpError::not_found("Track not found")),
-            }
+            let (mut parts, body) = response.into_parts();
+            set_transcode_headers(&mut parts.headers, profile, STREAM_CACHE_CONTROL);
+            Ok(Response::from_parts(parts, Body::new(body)))
         }
     }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum LiveRange {
+    Whole,
+    Bytes(u64, u64),
+    Finished,
+}
+
+/// What a still-encoding transcode can answer; unusable ranges get the whole stream, as for files.
+fn live_range(headers: &axum::http::HeaderMap) -> LiveRange {
+    let Some(spec) = headers
+        .get(header::RANGE)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.trim().strip_prefix("bytes="))
+    else {
+        return LiveRange::Whole;
+    };
+    let Some((start, end)) = spec.split_once('-').filter(|_| !spec.contains(',')) else {
+        return LiveRange::Whole;
+    };
+    match (start.trim().parse::<u64>().ok(), end.trim()) {
+        (Some(0), "") => LiveRange::Whole,
+        (Some(_), "") => LiveRange::Finished,
+        (Some(start), end) => match end.parse::<u64>() {
+            Ok(end) if end >= start => LiveRange::Bytes(start, end),
+            _ => LiveRange::Whole,
+        },
+        (None, end) if start.trim().is_empty() && end.parse::<u64>().is_ok() => LiveRange::Finished,
+        (None, _) => LiveRange::Whole,
+    }
+}
+
+fn live_response(body: Body, profile: Profile) -> Response {
+    let mut response = Response::new(body);
+    set_transcode_headers(response.headers_mut(), profile, TRANSCODE_CACHE_CONTROL);
+    response
+        .headers_mut()
+        .insert(header::ACCEPT_RANGES, HeaderValue::from_static("bytes"));
+    response
+}
+
+fn slice_response(slice: Option<Slice>, profile: Profile) -> Response {
+    let Some(slice) = slice else {
+        let mut response = Response::new(Body::empty());
+        *response.status_mut() = StatusCode::RANGE_NOT_SATISFIABLE;
+        return response;
+    };
+    let total = slice
+        .total
+        .map_or_else(|| "*".to_owned(), |total| total.to_string());
+    let range = format!("bytes {}-{}/{total}", slice.start, slice.end);
+    let mut response = live_response(slice.body, profile);
+    *response.status_mut() = StatusCode::PARTIAL_CONTENT;
+    let headers = response.headers_mut();
+    if let Ok(range) = HeaderValue::from_str(&range) {
+        headers.insert(header::CONTENT_RANGE, range);
+    }
+    headers.insert(
+        header::CONTENT_LENGTH,
+        HeaderValue::from(slice.end - slice.start + 1),
+    );
+    response
 }
 
 fn set_transcode_headers(
@@ -231,15 +289,15 @@ mod tests {
     }
 
     async fn fixture_with(tail: &str) -> Fixture {
+        fixture_limited(tail, Settings::default()).await
+    }
+
+    async fn fixture_limited(tail: &str, settings: Settings) -> Fixture {
         let dir = TempDir::new();
         let mut config = Config::default();
         config.storage.data_dir = dir.join("data");
         config.streaming.ffmpeg_path = fake_ffmpeg(&dir, tail);
-        let state = AppState::new(
-            config,
-            Settings::default(),
-            Database::open_in_memory().await.unwrap(),
-        );
+        let state = AppState::new(config, settings, Database::open_in_memory().await.unwrap());
         let alice = state
             .auth()
             .create_user("alice", "password", false)
@@ -566,6 +624,244 @@ mod tests {
         assert_eq!(second, b"fake-transcode".to_vec());
         let runs = std::fs::read_to_string(dir.join("ffmpeg-runs")).unwrap();
         assert_eq!(runs.lines().count(), 1, "one encode for one position");
+    }
+
+    async fn let_everyone_in(state: &AppState) {
+        let users: Vec<i64> = state
+            .auth()
+            .list_users()
+            .await
+            .unwrap()
+            .iter()
+            .map(|user| user.id)
+            .collect();
+        let library = state.libraries().list().await.unwrap()[0].id;
+        state.libraries().set_access(library, &users).await.unwrap();
+    }
+
+    fn limits(server: u32, per_user: u32) -> Settings {
+        let mut settings = Settings::default();
+        settings.streaming.max_concurrent_transcodes = server.try_into().unwrap();
+        settings.streaming.max_transcodes_per_user = per_user.try_into().unwrap();
+        settings
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn paused_listeners_do_not_hold_transcode_slots() {
+        let Fixture {
+            dir: _dir,
+            state,
+            app,
+            alice,
+            bob,
+            uri,
+            ..
+        } = fixture_limited("head -c 200000 /dev/zero\n", limits(1, 1)).await;
+        let_everyone_in(&state).await;
+        let at = |ms: u32| format!("{uri}?profile=opus-128&start_ms={ms}");
+        let paused_alice = send(&app, Method::GET, &at(0), &alice, &[]).await;
+        let paused_bob = send(&app, Method::GET, &at(1000), &bob, &[]).await;
+        assert_eq!(
+            (paused_alice.status(), paused_bob.status()),
+            (StatusCode::OK, StatusCode::OK)
+        );
+        let third = tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            send(&app, Method::GET, &at(2000), &alice, &[]),
+        )
+        .await
+        .expect("two paused listeners kept the only slot");
+        assert_eq!(third.status(), StatusCode::OK);
+        assert_eq!(
+            bytes(paused_alice).await.len(),
+            200_000,
+            "a paused listener still gets it all"
+        );
+        drop(paused_bob);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn one_user_cannot_take_every_slot() {
+        let Fixture {
+            dir,
+            state,
+            app,
+            alice,
+            bob,
+            uri,
+            ..
+        } = fixture_limited("printf 'a'\nsleep 1\nprintf 'b'\n", limits(2, 1)).await;
+        let_everyone_in(&state).await;
+        let at = |ms: u32| format!("{uri}?profile=opus-128&start_ms={ms}");
+        let first = send(&app, Method::GET, &at(0), &alice, &[]).await;
+        assert_eq!(first.status(), StatusCode::OK);
+
+        let runs = || {
+            std::fs::read_to_string(dir.join("ffmpeg-runs"))
+                .unwrap()
+                .lines()
+                .count()
+        };
+        let second = tokio::spawn({
+            let (app, url, alice) = (app.clone(), at(1000), alice.clone());
+            async move { send(&app, Method::GET, &url, &alice, &[]).await }
+        });
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        assert_eq!(runs(), 1, "alice's second encode waits for her first");
+
+        let started = std::time::Instant::now();
+        let other = send(&app, Method::GET, &at(2000), &bob, &[]).await;
+        assert_eq!(other.status(), StatusCode::OK);
+        assert!(
+            started.elapsed() < std::time::Duration::from_millis(500),
+            "bob takes the free slot at once"
+        );
+        assert_eq!(second.await.unwrap().status(), StatusCode::OK);
+        assert_eq!(runs(), 3);
+        assert_eq!(bytes(first).await, b"ab".to_vec());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_listener_leaving_stops_its_encode_and_frees_the_slot() {
+        let Fixture {
+            dir,
+            app,
+            alice,
+            uri,
+            ..
+        } = fixture_limited("printf 'a'\nexec sleep 5\n", limits(1, 1)).await;
+        let at = |ms: u32| format!("{uri}?profile=opus-128&start_ms={ms}");
+        let skipped = send(&app, Method::GET, &at(0), &alice, &[]).await;
+        assert_eq!(skipped.status(), StatusCode::OK);
+        drop(skipped);
+
+        let started = std::time::Instant::now();
+        let next = send(&app, Method::GET, &at(1000), &alice, &[]).await;
+        assert_eq!(next.status(), StatusCode::OK);
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(2),
+            "the skipped encode gave its slot back"
+        );
+        assert_eq!(
+            cache_files(&dir),
+            1,
+            "only the live part file, nothing cached"
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn followers_are_not_left_waiting_when_the_owner_gives_up() {
+        let Fixture {
+            dir: _dir,
+            state,
+            app,
+            alice,
+            bob,
+            uri,
+            ..
+        } = fixture_limited("printf 'a'\nexec sleep 3\n", limits(1, 2)).await;
+        let_everyone_in(&state).await;
+        let at = |ms: u32| format!("{uri}?profile=opus-128&start_ms={ms}");
+        let busy = send(&app, Method::GET, &at(0), &alice, &[]).await;
+        assert_eq!(busy.status(), StatusCode::OK);
+
+        let owner = tokio::spawn({
+            let (app, url, alice) = (app.clone(), at(1000), alice.clone());
+            async move { send(&app, Method::GET, &url, &alice, &[]).await }
+        });
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        let follower = tokio::spawn({
+            let (app, url, bob) = (app.clone(), at(1000), bob.clone());
+            async move { send(&app, Method::GET, &url, &bob, &[]).await }
+        });
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        owner.abort();
+
+        let follower = tokio::time::timeout(std::time::Duration::from_secs(2), follower)
+            .await
+            .expect("the follower kept waiting for an encode nobody would start")
+            .unwrap();
+        assert_eq!(follower.status(), StatusCode::SERVICE_UNAVAILABLE);
+        drop(busy);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn byte_ranges_work_while_encoding() {
+        let Fixture {
+            dir: _dir,
+            app,
+            alice,
+            uri,
+            ..
+        } = fixture_with("printf 'fake-'\nsleep 1\nprintf 'transcode'\n").await;
+        let url = format!("{uri}?profile=opus-128");
+        let started = std::time::Instant::now();
+        let head = send(
+            &app,
+            Method::GET,
+            &url,
+            &alice,
+            &[(header::RANGE, "bytes=0-3")],
+        )
+        .await;
+        assert_eq!(head.status(), StatusCode::PARTIAL_CONTENT);
+        assert_eq!(head.headers()[header::CONTENT_RANGE], "bytes 0-3/*");
+        assert_eq!(bytes(head).await, b"fake".to_vec());
+        assert!(
+            started.elapsed() < std::time::Duration::from_millis(800),
+            "an encoded range does not wait for the rest"
+        );
+
+        let rest = send(
+            &app,
+            Method::GET,
+            &url,
+            &alice,
+            &[(header::RANGE, "bytes=5-")],
+        )
+        .await;
+        assert_eq!(rest.status(), StatusCode::PARTIAL_CONTENT);
+        assert_eq!(rest.headers()[header::CONTENT_RANGE], "bytes 5-13/14");
+        assert_eq!(bytes(rest).await, b"transcode".to_vec());
+
+        let past = send(
+            &app,
+            Method::GET,
+            &url,
+            &alice,
+            &[(header::RANGE, "bytes=99-120")],
+        )
+        .await;
+        assert_eq!(past.status(), StatusCode::RANGE_NOT_SATISFIABLE);
+    }
+
+    #[test]
+    fn live_ranges_are_read_like_file_ranges() {
+        use super::{LiveRange, live_range};
+        let range = |value: &str| {
+            let mut headers = axum::http::HeaderMap::new();
+            headers.insert(header::RANGE, value.parse().unwrap());
+            live_range(&headers)
+        };
+        assert_eq!(live_range(&axum::http::HeaderMap::new()), LiveRange::Whole);
+        assert_eq!(range("bytes=0-"), LiveRange::Whole);
+        assert_eq!(range("bytes=0-1"), LiveRange::Bytes(0, 1));
+        assert_eq!(range("bytes=10-"), LiveRange::Finished);
+        assert_eq!(range("bytes=-500"), LiveRange::Finished);
+        for whole in [
+            "bytes=5-2",
+            "bytes=0-1,4-5",
+            "items=0-1",
+            "bytes=x-1",
+            "bytes=-",
+        ] {
+            assert_eq!(range(whole), LiveRange::Whole, "{whole}");
+        }
     }
 
     #[tokio::test]
