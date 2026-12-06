@@ -11,6 +11,9 @@ hooks {
       ["fmt-check"] {
         check = "just fmt-check"
       }
+      ["css"] {
+        check = "just css-check"
+      }
       ["lint"] {
         check = "just lint"
         depends = "fmt-check"
