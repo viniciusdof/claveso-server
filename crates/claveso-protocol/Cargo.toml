@@ -2,6 +2,7 @@
 name = "claveso-protocol"
 version.workspace = true
 edition.workspace = true
+license = "MIT"
 publish = false
 
 [features]
