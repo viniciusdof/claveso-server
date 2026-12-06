@@ -109,6 +109,7 @@ impl FakeConnector {
                                     option("not_found", "Not found"),
                                     option("found", "Found"),
                                     option("low_score", "Low score"),
+                                    option("hostile", "Hostile body"),
                                     option("retry", "Retry later"),
                                     option("failed", "Failed"),
                                 ],
@@ -258,7 +259,7 @@ impl LyricsSource for FakeConnector {
             Some("failed") => Outcome::Failed {
                 reason: "scripted failure".to_owned(),
             },
-            Some("found") => Outcome::Found(vec![LyricsCandidate {
+            Some("found" | "hostile") => Outcome::Found(vec![LyricsCandidate {
                 remote_id: "fake-1".to_owned(),
                 title: query.title,
                 artist: query.artist,
@@ -284,6 +285,10 @@ impl LyricsSource for FakeConnector {
             },
             Some("found") => Outcome::Found(Lyrics {
                 body: "[00:01.00]Fake line\n[00:04.00]Second line\n".to_owned(),
+                synced: true,
+            }),
+            Some("hostile") => Outcome::Found(Lyrics {
+                body: format!("{}{}\n", "[00:01.00]".repeat(50), "x".repeat(100_000)),
                 synced: true,
             }),
             _ => Outcome::NotFound,

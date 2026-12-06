@@ -25,7 +25,6 @@ use crate::settings::SettingsService;
 
 pub use lrc::parse;
 
-const MAX_SIDECAR_BYTES: u64 = 512 * 1024;
 const REMOTE_INTERVAL: Duration = Duration::from_mins(10);
 const REMOTE_BATCH: i64 = 20;
 const SHUTDOWN_WAIT: Duration = Duration::from_secs(3);
@@ -191,7 +190,7 @@ impl LyricsService {
             .map_err(|err| LyricsError::Rejected(err.to_string()))?;
         match outcome {
             Outcome::Found(lyrics) => {
-                let Some(text) = parse(&lyrics.body) else {
+                let Some(text) = parse_blocking(&lyrics.body).await? else {
                     return Err(LyricsError::Rejected(
                         "the connector returned no usable lyrics".to_owned(),
                     ));
@@ -335,7 +334,7 @@ impl LyricsService {
                 .await;
             match fetched {
                 Ok(Outcome::Found(lyrics)) => {
-                    if parse(&lyrics.body).is_none() {
+                    if parse_blocking(&lyrics.body).await.ok().flatten().is_none() {
                         self.0.metrics.lyrics_remote(connector_id, "not_found");
                         self.store_miss(track_id, connector_id).await;
                         continue;
@@ -366,7 +365,8 @@ impl LyricsService {
         track_id: i64,
     ) -> Result<Option<Lyrics>, LyricsError> {
         let row = sqlx::query!(
-            r#"SELECT t.lyrics_path, t.relative_path, l.root_path
+            r#"SELECT t.lyrics_path, t.relative_path, l.root_path,
+                      t.has_embedded_lyrics AS "has_embedded: bool"
                FROM tracks t
                JOIN libraries l ON l.id = t.library_id
                WHERE t.id = ?1 AND t.missing_at IS NULL
@@ -381,19 +381,27 @@ impl LyricsService {
         let Some(row) = row else {
             return Ok(None);
         };
+        let mut local = Vec::new();
         if let Some(lyrics_path) = row.lyrics_path {
-            let embedded = lyrics_path == row.relative_path;
-            if let Some(path) = resolve_inside(Path::new(&row.root_path), &lyrics_path).await? {
-                let source = if embedded { "embedded" } else { "sidecar" };
-                let span = tracing::info_span!("lyrics.read", source);
-                let text =
-                    tokio::task::spawn_blocking(move || span.in_scope(|| read(path, embedded)))
-                        .await??;
-                if let Some(text) = text.as_deref().and_then(parse) {
+            local.push(lyrics_path);
+        }
+        if row.has_embedded && !local.contains(&row.relative_path) {
+            local.push(row.relative_path.clone());
+        }
+        for relative in local {
+            let embedded = relative == row.relative_path;
+            let source = if embedded { "embedded" } else { "sidecar" };
+            match read_local(&row.root_path, &relative, embedded, source).await {
+                Ok(Some(text)) => {
                     return Ok(Some(Lyrics {
                         source: source.to_owned(),
                         text,
                     }));
+                }
+                Ok(None) => {}
+                Err(err @ LyricsError::Task(_)) => return Err(err),
+                Err(err) => {
+                    tracing::warn!(track_id, source, error = %err, "cannot read local lyrics");
                 }
             }
         }
@@ -416,7 +424,7 @@ impl LyricsService {
         let Some(body) = row.body else {
             return Ok(None);
         };
-        Ok(parse(&body).map(|text| Lyrics {
+        Ok(parse_blocking(&body).await?.map(|text| Lyrics {
             source: row.connector_id,
             text,
         }))
@@ -532,13 +540,39 @@ fn outcome_label<T>(outcome: &Outcome<T>) -> &'static str {
     }
 }
 
+async fn read_local(
+    root: &str,
+    relative: &str,
+    embedded: bool,
+    source: &'static str,
+) -> Result<Option<LyricsText>, LyricsError> {
+    let Some(path) = resolve_inside(Path::new(root), relative).await? else {
+        return Ok(None);
+    };
+    let span = tracing::info_span!("lyrics.read", source);
+    tokio::task::spawn_blocking(move || {
+        span.in_scope(|| read(path, embedded).map(|text| text.as_deref().and_then(parse)))
+    })
+    .await?
+}
+
+async fn parse_blocking(body: &str) -> Result<Option<LyricsText>, LyricsError> {
+    if body.len() > lrc::MAX_INPUT_BYTES {
+        return Ok(None);
+    }
+    let body = body.to_owned();
+    let span = tracing::info_span!("lyrics.parse", bytes = body.len());
+    Ok(tokio::task::spawn_blocking(move || span.in_scope(|| parse(&body))).await?)
+}
+
 fn read(path: PathBuf, embedded: bool) -> Result<Option<String>, LyricsError> {
     if embedded {
         return Ok(embedded_lyrics(&path)?);
     }
     let mut bytes = Vec::new();
+    // One byte past the cap, so an oversized file is rejected instead of cut mid-line.
     std::fs::File::open(path)?
-        .take(MAX_SIDECAR_BYTES)
+        .take(lrc::MAX_INPUT_BYTES as u64 + 1)
         .read_to_end(&mut bytes)?;
     Ok(Some(decode(bytes)))
 }
@@ -734,6 +768,103 @@ mod tests {
                 .await
                 .unwrap();
         assert_eq!(row, ("not_found".to_owned(), None));
+    }
+
+    #[tokio::test]
+    async fn a_hostile_remote_body_is_never_stored() {
+        let fixture = fixture().await;
+        set_lyrics(&fixture.state, "hostile").await;
+        fixture.state.lyrics().run_once().await;
+
+        let row: (String, Option<String>) =
+            sqlx::query_as("SELECT outcome, body FROM remote_lyrics")
+                .fetch_one(fixture.state.db().pool())
+                .await
+                .unwrap();
+        assert_eq!(row, ("not_found".to_owned(), None));
+        assert!(matches!(
+            fixture
+                .state
+                .lyrics()
+                .save_remote(Some(fixture.user), fixture.track, "fake", "fake-1")
+                .await,
+            Err(LyricsError::Rejected(_))
+        ));
+    }
+
+    #[tokio::test]
+    async fn an_oversized_sidecar_is_ignored_and_tags_fill_in() {
+        let fixture = fixture().await;
+        let sidecar = format!("{}\n", "a".repeat(1000)).repeat(600);
+        let root: String = sqlx::query_scalar("SELECT root_path FROM libraries")
+            .fetch_one(fixture.state.db().pool())
+            .await
+            .unwrap();
+        std::fs::write(Path::new(&root).join("a.lrc"), sidecar).unwrap();
+        let id = fixture.state.libraries().list().await.unwrap()[0].id;
+        let library = fixture.state.libraries().get(id).await.unwrap();
+        scan(fixture.state.db(), &library).await;
+
+        let path: Option<String> = sqlx::query_scalar("SELECT lyrics_path FROM tracks")
+            .fetch_one(fixture.state.db().pool())
+            .await
+            .unwrap();
+        assert_eq!(path.as_deref(), Some("a.lrc"));
+        let lyrics = || {
+            fixture
+                .state
+                .lyrics()
+                .lyrics(Some(fixture.user), fixture.track)
+        };
+        assert!(lyrics().await.unwrap().is_none());
+
+        put(
+            Path::new(&root),
+            "a.flac",
+            "silence.flac",
+            &[
+                (ItemKey::TrackTitle, "One"),
+                (ItemKey::Lyrics, "[00:01.00]Embedded"),
+            ],
+        );
+        scan(fixture.state.db(), &library).await;
+        let found = lyrics().await.unwrap().unwrap();
+        assert_eq!(
+            found.source, "embedded",
+            "a rejected sidecar falls back to tags"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_file_that_turns_unreadable_has_no_lyrics_instead_of_an_error() {
+        let fixture = fixture().await;
+        let root: String = sqlx::query_scalar("SELECT root_path FROM libraries")
+            .fetch_one(fixture.state.db().pool())
+            .await
+            .unwrap();
+        let file = Path::new(&root).join("a.flac");
+        put(
+            Path::new(&root),
+            "a.flac",
+            "silence.flac",
+            &[
+                (ItemKey::TrackTitle, "One"),
+                (ItemKey::Lyrics, "[00:01.00]Embedded"),
+            ],
+        );
+        let id = fixture.state.libraries().list().await.unwrap()[0].id;
+        let library = fixture.state.libraries().get(id).await.unwrap();
+        scan(fixture.state.db(), &library).await;
+        let lyrics = || {
+            fixture
+                .state
+                .lyrics()
+                .lyrics(Some(fixture.user), fixture.track)
+        };
+        assert_eq!(lyrics().await.unwrap().unwrap().source, "embedded");
+
+        std::fs::write(&file, b"not audio").unwrap();
+        assert!(lyrics().await.unwrap().is_none());
     }
 
     #[tokio::test]

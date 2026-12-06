@@ -4,22 +4,42 @@ const ID_TAGS: [&str; 11] = [
     "ar", "al", "ti", "au", "by", "re", "ve", "tool", "length", "offset", "#",
 ];
 
-/// Timed lines make the lyrics synced; untimed ones are then dropped.
+pub const MAX_INPUT_BYTES: usize = 512 * 1024;
+const MAX_LINES: usize = 10_000;
+const MAX_STAMPS_PER_LINE: usize = 100;
+const MAX_OUTPUT_BYTES: usize = 1024 * 1024;
+/// `mmmm:ss.xxx`, the longest stamp `time_ms` accepts.
+const MAX_STAMP_LEN: usize = 11;
+
+/// Timed lines make the lyrics synced; untimed ones are then dropped. Oversized text has none.
 #[must_use]
 pub fn parse(text: &str) -> Option<LyricsText> {
+    if text.len() > MAX_INPUT_BYTES {
+        return None;
+    }
     let text = text.strip_prefix('\u{feff}').unwrap_or(text);
     let mut offset_ms = 0_i64;
     let mut timed: Vec<(i64, String)> = Vec::new();
+    let mut timed_bytes = 0_usize;
     let mut plain: Vec<&str> = Vec::new();
     for line in text.lines().map(str::trim) {
         let (stamps, words) = timestamps(line);
         if !stamps.is_empty() {
             let words = without_word_times(words);
+            timed_bytes = timed_bytes.saturating_add(words.len().saturating_mul(stamps.len()));
+            if stamps.len() > MAX_STAMPS_PER_LINE
+                || timed.len() + stamps.len() > MAX_LINES
+                || timed_bytes > MAX_OUTPUT_BYTES
+            {
+                return None;
+            }
             timed.extend(stamps.into_iter().map(|at| (at, words.clone())));
         } else if let Some((key, value)) = id_tag(line) {
             if key.eq_ignore_ascii_case("offset") {
                 offset_ms = value.trim().parse().unwrap_or(0);
             }
+        } else if plain.len() == MAX_LINES {
+            return None;
         } else {
             plain.push(line);
         }
@@ -49,7 +69,9 @@ pub fn parse(text: &str) -> Option<LyricsText> {
 
 fn timestamps(mut line: &str) -> (Vec<i64>, &str) {
     let mut times = Vec::new();
-    while let Some((inside, rest)) = line.strip_prefix('[').and_then(|rest| rest.split_once(']')) {
+    while times.len() <= MAX_STAMPS_PER_LINE
+        && let Some((inside, rest)) = line.strip_prefix('[').and_then(|rest| rest.split_once(']'))
+    {
         let Some(at) = time_ms(inside) else {
             break;
         };
@@ -98,11 +120,17 @@ fn without_word_times(text: &str) -> String {
     while let Some(start) = rest.find('<') {
         let (before, tail) = rest.split_at(start);
         out.push_str(before);
-        match tail[1..].split_once('>') {
-            Some((inside, after)) if time_ms(inside).is_some() => rest = after,
+        let tail = &tail[1..];
+        // Bounded lookahead keeps a line full of `<` linear.
+        let close = tail
+            .bytes()
+            .take(MAX_STAMP_LEN + 1)
+            .position(|byte| byte == b'>');
+        match close {
+            Some(end) if time_ms(&tail[..end]).is_some() => rest = &tail[end + 1..],
             _ => {
                 out.push('<');
-                rest = &tail[1..];
+                rest = tail;
             }
         }
     }
@@ -176,6 +204,39 @@ mod tests {
             ["[Verse 1]", "One", "Two", "", "[Chorus]", "Three"]
         );
         assert_eq!(plain("[00:61.00]not a time"), ["[00:61.00]not a time"]);
+    }
+
+    #[test]
+    fn repeated_stamps_cannot_multiply_a_long_line() {
+        let audit = format!("{}{}", "[00:01.00]".repeat(50), "x".repeat(100_000));
+        assert_eq!(
+            parse(&audit),
+            None,
+            "50 copies of 100 KB is past the output cap"
+        );
+
+        let stamps = |count: usize| format!("{}chorus", "[00:01]".repeat(count));
+        assert_eq!(
+            synced(&stamps(MAX_STAMPS_PER_LINE)).len(),
+            MAX_STAMPS_PER_LINE
+        );
+        assert_eq!(parse(&stamps(MAX_STAMPS_PER_LINE + 1)), None);
+        assert_eq!(parse(&"[00:01]a\n".repeat(MAX_LINES + 1)), None);
+    }
+
+    #[test]
+    fn a_line_full_of_angle_brackets_stays_linear() {
+        let line = format!("[00:01]{}", "<".repeat(500_000));
+        assert_eq!(synced(&line)[0].1.len(), 500_000);
+        let unclosed = format!("[00:01]{}", "<00:0".repeat(100_000));
+        assert_eq!(synced(&unclosed).len(), 1);
+    }
+
+    #[test]
+    fn oversized_or_endless_text_has_no_lyrics() {
+        assert_eq!(parse(&"a".repeat(MAX_INPUT_BYTES + 1)), None);
+        assert!(parse(&"a".repeat(MAX_INPUT_BYTES)).is_some());
+        assert_eq!(parse(&"a\n".repeat(MAX_LINES + 1)), None);
     }
 
     #[test]
