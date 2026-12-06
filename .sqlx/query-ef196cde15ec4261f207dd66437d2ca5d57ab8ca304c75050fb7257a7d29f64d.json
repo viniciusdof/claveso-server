@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE artists SET musicbrainz_id = ?1\n          WHERE id = (SELECT id FROM artists\n                       WHERE musicbrainz_id IS NULL AND name = ?2 COLLATE NOCASE\n                       ORDER BY created_at LIMIT 1)\n            AND NOT EXISTS (SELECT 1 FROM artists WHERE musicbrainz_id = ?1)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": []
+  },
+  "hash": "ef196cde15ec4261f207dd66437d2ca5d57ab8ca304c75050fb7257a7d29f64d"
+}

@@ -1,0 +1,117 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT t.album_id AS \"album_id!\", t.album_title, t.album_sort_title, t.release_date,\n                  t.is_compilation AS \"is_compilation: bool\", t.album_artist_ids,\n                  t.musicbrainz_release_group_id, t.file_modified_at,\n                  (SELECT json_group_array(artist_id) FROM\n                     (SELECT ta.artist_id FROM track_artists ta\n                       WHERE ta.track_id = t.id AND ta.role = 'artist' ORDER BY ta.position))\n                    AS \"artist_ids!: String\"\n           FROM tracks t\n           WHERE t.library_id = ?1 AND t.missing_at IS NULL\n             AND t.album_id IN (SELECT value FROM json_each(?2))\n           ORDER BY t.album_id, t.disc_number, t.track_number, t.relative_path",
+  "describe": {
+    "columns": [
+      {
+        "name": "album_id!",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "tracks",
+            "name": "album_id"
+          }
+        }
+      },
+      {
+        "name": "album_title",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "tracks",
+            "name": "album_title"
+          }
+        }
+      },
+      {
+        "name": "album_sort_title",
+        "ordinal": 2,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "tracks",
+            "name": "album_sort_title"
+          }
+        }
+      },
+      {
+        "name": "release_date",
+        "ordinal": 3,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "tracks",
+            "name": "release_date"
+          }
+        }
+      },
+      {
+        "name": "is_compilation: bool",
+        "ordinal": 4,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "tracks",
+            "name": "is_compilation"
+          }
+        }
+      },
+      {
+        "name": "album_artist_ids",
+        "ordinal": 5,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "tracks",
+            "name": "album_artist_ids"
+          }
+        }
+      },
+      {
+        "name": "musicbrainz_release_group_id",
+        "ordinal": 6,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "tracks",
+            "name": "musicbrainz_release_group_id"
+          }
+        }
+      },
+      {
+        "name": "file_modified_at",
+        "ordinal": 7,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "tracks",
+            "name": "file_modified_at"
+          }
+        }
+      },
+      {
+        "name": "artist_ids!: String",
+        "ordinal": 8,
+        "type_info": "Text",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": [
+      true,
+      true,
+      true,
+      true,
+      false,
+      false,
+      true,
+      false,
+      true
+    ]
+  },
+  "hash": "3dab049e1d97c53c1bb1fe103c85b0a5e6594de12ba4d6a744f8629245337b31"
+}

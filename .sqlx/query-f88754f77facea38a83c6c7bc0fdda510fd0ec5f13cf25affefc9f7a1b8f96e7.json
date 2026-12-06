@@ -1,6 +1,6 @@
 {
   "db_name": "SQLite",
-  "query": "SELECT id AS \"id\", relative_path, file_size_bytes, file_modified_at, pid,\n                  missing_at IS NOT NULL AS \"missing!: bool\"\n           FROM tracks WHERE library_id = ?",
+  "query": "SELECT id AS \"id\", relative_path, file_size_bytes, file_modified_at, pid, album_id,\n                  missing_at IS NOT NULL AS \"missing!: bool\"\n           FROM tracks WHERE library_id = ?",
   "describe": {
     "columns": [
       {
@@ -59,8 +59,19 @@
         }
       },
       {
-        "name": "missing!: bool",
+        "name": "album_id",
         "ordinal": 5,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "tracks",
+            "name": "album_id"
+          }
+        }
+      },
+      {
+        "name": "missing!: bool",
+        "ordinal": 6,
         "type_info": "Integer",
         "origin": "Expression"
       }
@@ -74,8 +85,9 @@
       false,
       false,
       false,
+      true,
       false
     ]
   },
-  "hash": "df33cedda29bd047885c9def285c921a6b2d94a9e606db3ecee8ce855aa23f9a"
+  "hash": "f88754f77facea38a83c6c7bc0fdda510fd0ec5f13cf25affefc9f7a1b8f96e7"
 }

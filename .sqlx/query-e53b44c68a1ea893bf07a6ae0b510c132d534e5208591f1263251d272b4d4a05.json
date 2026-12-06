@@ -1,6 +1,6 @@
 {
   "db_name": "SQLite",
-  "query": "SELECT ar.id AS \"id!\", ar.name, ar.musicbrainz_id, i.bio, i.url\n               FROM artists ar\n               LEFT JOIN artist_info i ON i.artist_id = ar.id\n               WHERE ar.id > ?1 AND (i.fetched_at IS NULL OR i.fetched_at < ?2)\n                 AND EXISTS (SELECT 1 FROM library_artists la WHERE la.artist_id = ar.id)\n               ORDER BY ar.id LIMIT ?3",
+  "query": "SELECT ar.id AS \"id!\", ar.name, ar.musicbrainz_id, i.bio, i.url\n               FROM artists ar\n               LEFT JOIN artist_info i ON i.artist_id = ar.id\n               WHERE ar.id > ?1 AND (i.fetched_at IS NULL OR i.fetched_at < ?2)\n                 AND ar.musicbrainz_id IS NOT ?4\n                 AND EXISTS (SELECT 1 FROM library_artists la WHERE la.artist_id = ar.id)\n               ORDER BY ar.id LIMIT ?3",
   "describe": {
     "columns": [
       {
@@ -60,7 +60,7 @@
       }
     ],
     "parameters": {
-      "Right": 3
+      "Right": 4
     },
     "nullable": [
       false,
@@ -70,5 +70,5 @@
       true
     ]
   },
-  "hash": "8228856efd321878ee8ab970a1ee23c623a78329720a6dcb90d0b2a5f5ae2e85"
+  "hash": "e53b44c68a1ea893bf07a6ae0b510c132d534e5208591f1263251d272b4d4a05"
 }

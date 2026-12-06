@@ -1,0 +1,93 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT al.id AS \"id!\", al.title, al.sort_title, al.release_date,\n                  al.is_compilation AS \"is_compilation: bool\", al.musicbrainz_release_group_id,\n                  (SELECT json_group_array(artist_id) FROM\n                     (SELECT aa.artist_id FROM album_artists aa\n                       WHERE aa.album_id = al.id ORDER BY aa.position))\n                    AS \"artist_ids!: String\"\n           FROM albums al\n           WHERE al.library_id = ?1 AND al.missing_at IS NULL\n             AND al.id IN (SELECT value FROM json_each(?2))",
+  "describe": {
+    "columns": [
+      {
+        "name": "id!",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "albums",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "name": "title",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "albums",
+            "name": "title"
+          }
+        }
+      },
+      {
+        "name": "sort_title",
+        "ordinal": 2,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "albums",
+            "name": "sort_title"
+          }
+        }
+      },
+      {
+        "name": "release_date",
+        "ordinal": 3,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "albums",
+            "name": "release_date"
+          }
+        }
+      },
+      {
+        "name": "is_compilation: bool",
+        "ordinal": 4,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "albums",
+            "name": "is_compilation"
+          }
+        }
+      },
+      {
+        "name": "musicbrainz_release_group_id",
+        "ordinal": 5,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "albums",
+            "name": "musicbrainz_release_group_id"
+          }
+        }
+      },
+      {
+        "name": "artist_ids!: String",
+        "ordinal": 6,
+        "type_info": "Integer",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": [
+      false,
+      false,
+      true,
+      true,
+      false,
+      true,
+      true
+    ]
+  },
+  "hash": "3a0b43665728aa922d6fcc856d2bfa24804ec4c5cdcee9a69c8f0d4dff587136"
+}

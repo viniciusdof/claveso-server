@@ -96,12 +96,14 @@ CREATE TABLE albums (
     musicbrainz_release_id       TEXT,
     musicbrainz_release_group_id TEXT,
     cover_path                   TEXT,
+    -- MusicBrainz release id, else album artists + title + release date + album folder.
+    pid                          TEXT    NOT NULL,
     missing_at                   INTEGER,
     created_at                   INTEGER NOT NULL,
-    updated_at                   INTEGER NOT NULL
+    updated_at                   INTEGER NOT NULL,
+    UNIQUE (library_id, pid)
 ) STRICT;
 
-CREATE INDEX albums_library_title_idx ON albums (library_id, title COLLATE NOCASE);
 CREATE INDEX albums_sort_idx ON albums (COALESCE(sort_title, title) COLLATE NOCASE, id);
 CREATE INDEX albums_musicbrainz_release_id_idx ON albums (musicbrainz_release_id);
 
@@ -167,6 +169,17 @@ CREATE TABLE tracks (
     -- A sidecar `.lrc` file, else the audio file itself when its tags hold lyrics.
     lyrics_path              TEXT,
     pid                      TEXT    NOT NULL,
+    -- This file's album tags; album rows aggregate them over all present tracks.
+    album_title              TEXT,
+    album_sort_title         TEXT,
+    album_artist_ids         TEXT    NOT NULL DEFAULT '[]' CHECK (json_valid(album_artist_ids)),
+    release_date             TEXT CHECK (
+                                 release_date GLOB '[0-9][0-9][0-9][0-9]'
+                                 OR release_date GLOB '[0-9][0-9][0-9][0-9]-[01][0-9]'
+                                 OR release_date GLOB '[0-9][0-9][0-9][0-9]-[01][0-9]-[0-3][0-9]'
+                             ),
+    is_compilation           INTEGER NOT NULL DEFAULT 0 CHECK (is_compilation IN (0, 1)),
+    musicbrainz_release_group_id TEXT,
     -- Kept on removal, so offline mounts and moves keep history.
     missing_at               INTEGER,
     created_at               INTEGER NOT NULL,

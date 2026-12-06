@@ -11,7 +11,7 @@ use tokio::time::MissedTickBehavior;
 use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
 
-use crate::catalog::ArtworkService;
+use crate::catalog::{ArtworkService, VARIOUS_ARTISTS_MBID};
 use crate::connectors::ConnectorsService;
 use crate::db::{Database, now_ms};
 use crate::metrics::Metrics;
@@ -175,11 +175,13 @@ impl MetadataService {
                FROM artists ar
                LEFT JOIN artist_info i ON i.artist_id = ar.id
                WHERE ar.id > ?1 AND (i.fetched_at IS NULL OR i.fetched_at < ?2)
+                 AND ar.musicbrainz_id IS NOT ?4
                  AND EXISTS (SELECT 1 FROM library_artists la WHERE la.artist_id = ar.id)
                ORDER BY ar.id LIMIT ?3"#,
             cursor,
             cutoff,
             BATCH,
+            VARIOUS_ARTISTS_MBID,
         )
         .with_operation("SELECT", "artists")
         .fetch_all(self.0.db.pool())
@@ -906,6 +908,34 @@ mod tests {
             .unwrap();
         assert_eq!(album.description.as_deref(), Some("Fake description"));
         assert_eq!(album.url.as_deref(), Some("https://example.invalid/album"));
+    }
+
+    #[tokio::test]
+    async fn various_artists_is_never_looked_up() {
+        let (fixture, _dir) = fixture("not_found").await;
+        let pool = fixture.state.db().pool();
+        sqlx::query(
+            "INSERT INTO artists (id, name, musicbrainz_id, created_at, updated_at)
+             VALUES (99, 'Various Artists', ?, 0, 0)",
+        )
+        .bind(VARIOUS_ARTISTS_MBID)
+        .execute(pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO library_artists (library_id, artist_id, role)
+             SELECT id, 99, 'album_artist' FROM libraries",
+        )
+        .execute(pool)
+        .await
+        .unwrap();
+        fixture.state.metadata().run_once().await;
+
+        let fetched: Vec<i64> = sqlx::query_scalar("SELECT artist_id FROM artist_info")
+            .fetch_all(pool)
+            .await
+            .unwrap();
+        assert_eq!(fetched, [fixture.artist]);
     }
 
     #[tokio::test]

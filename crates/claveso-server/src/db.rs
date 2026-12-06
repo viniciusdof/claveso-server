@@ -312,11 +312,12 @@ mod tests {
 
         let insert_album = |id: i64, release_date: &'static str| {
             sqlx::query(
-                "INSERT INTO albums (id, library_id, title, release_date, created_at, updated_at)
-                 VALUES (?, 17, 'Album', ?, ?, ?)",
+                "INSERT INTO albums (id, library_id, title, release_date, pid, created_at, updated_at)
+                 VALUES (?, 17, 'Album', ?, ?, ?, ?)",
             )
             .bind(id)
             .bind(release_date)
+            .bind(format!("pid-{id}"))
             .bind(NOW)
             .bind(NOW)
             .execute(db.pool())

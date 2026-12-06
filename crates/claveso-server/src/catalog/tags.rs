@@ -46,7 +46,6 @@ pub struct TrackTags {
     pub sort_album: Option<String>,
     pub album_artists: Vec<String>,
     pub album_artist_mbids: Vec<String>,
-    pub album_artists_tagged: bool,
     pub track_number: Option<u32>,
     pub disc_number: Option<u32>,
     pub release_date: Option<String>,
@@ -234,13 +233,8 @@ fn from_tag(tag: Option<&Tag>, file_stem: &str, rules: &TagRules) -> TrackTags {
     };
     let is_compilation = text(ItemKey::FlagCompilation).is_some_and(|flag| flag == "1");
     let artist_mbids = ids(ItemKey::MusicBrainzArtistId);
-    let mut album_artists = artists_of(ItemKey::AlbumArtists, ItemKey::AlbumArtist);
-    let mut album_artist_mbids = ids(ItemKey::MusicBrainzReleaseArtistId);
-    let album_artists_tagged = !album_artists.is_empty();
-    if !album_artists_tagged && !is_compilation {
-        album_artists.clone_from(&artists);
-        album_artist_mbids.clone_from(&artist_mbids);
-    }
+    let album_artists = artists_of(ItemKey::AlbumArtists, ItemKey::AlbumArtist);
+    let album_artist_mbids = ids(ItemKey::MusicBrainzReleaseArtistId);
     let release_date = [
         ItemKey::ReleaseDate,
         ItemKey::RecordingDate,
@@ -266,7 +260,6 @@ fn from_tag(tag: Option<&Tag>, file_stem: &str, rules: &TagRules) -> TrackTags {
         sort_album: text(ItemKey::AlbumTitleSortOrder),
         album_artists,
         album_artist_mbids,
-        album_artists_tagged,
         track_number: tag.track(),
         disc_number: tag.disk(),
         release_date,
@@ -511,7 +504,7 @@ mod tests {
         );
         assert!(
             tags.album_artists.is_empty(),
-            "a compilation does not fall back to track artists"
+            "album artists come only from album artist tags"
         );
         assert_eq!(tags.genres, ["Rock", "Jazz"]);
         assert_eq!((tags.track_number, tags.disc_number), (Some(3), Some(2)));

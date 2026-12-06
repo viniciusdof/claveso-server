@@ -1,3 +1,4 @@
+mod album;
 mod artwork;
 mod browse;
 mod overview;
@@ -6,6 +7,7 @@ mod scanner;
 mod search;
 mod tags;
 
+pub use album::VARIOUS_ARTISTS_MBID;
 pub use artwork::{ArtworkError, ArtworkService, CoverSource, Image};
 pub use browse::PageRequest;
 pub use claveso_protocol::{ScanReport, ScanStatus};

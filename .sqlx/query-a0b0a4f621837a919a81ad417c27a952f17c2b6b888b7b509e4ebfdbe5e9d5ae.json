@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO tracks (id, library_id, album_id, relative_path, title, artist_tag,\n                    track_number, disc_number, duration_ms, format, bitrate_kbps, sample_rate_hz,\n                    bit_depth, channels, file_size_bytes, file_modified_at, isrc,\n                    musicbrainz_recording_id, musicbrainz_track_id, has_cover, has_embedded_lyrics,\n                    lyrics_path, pid, album_title, album_sort_title, album_artist_ids, release_date,\n                    is_compilation, musicbrainz_release_group_id, created_at, updated_at)\n         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)\n         ON CONFLICT (id) DO UPDATE SET\n            album_id = excluded.album_id, relative_path = excluded.relative_path,\n            title = excluded.title, artist_tag = excluded.artist_tag,\n            track_number = excluded.track_number, disc_number = excluded.disc_number,\n            duration_ms = excluded.duration_ms, format = excluded.format,\n            bitrate_kbps = excluded.bitrate_kbps, sample_rate_hz = excluded.sample_rate_hz,\n            bit_depth = excluded.bit_depth, channels = excluded.channels,\n            file_size_bytes = excluded.file_size_bytes,\n            file_modified_at = excluded.file_modified_at, isrc = excluded.isrc,\n            musicbrainz_recording_id = excluded.musicbrainz_recording_id,\n            musicbrainz_track_id = excluded.musicbrainz_track_id, has_cover = excluded.has_cover,\n            has_embedded_lyrics = excluded.has_embedded_lyrics,\n            lyrics_path = excluded.lyrics_path, pid = excluded.pid,\n            album_title = excluded.album_title, album_sort_title = excluded.album_sort_title,\n            album_artist_ids = excluded.album_artist_ids, release_date = excluded.release_date,\n            is_compilation = excluded.is_compilation,\n            musicbrainz_release_group_id = excluded.musicbrainz_release_group_id,\n            missing_at = NULL, updated_at = excluded.updated_at",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 31
+    },
+    "nullable": []
+  },
+  "hash": "a0b0a4f621837a919a81ad417c27a952f17c2b6b888b7b509e4ebfdbe5e9d5ae"
+}
