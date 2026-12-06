@@ -824,6 +824,13 @@ mod tests {
         let accept = format!("{invitations}/{id}/accept");
         assert_eq!(rest(h, "POST", &accept, &h.bob, None).await.0, 204);
         let joined = until(laptop, welcomed).await;
+        let ServerMessage::Welcome { invitations, .. } = &joined else {
+            unreachable!();
+        };
+        assert!(
+            invitations.received.is_empty(),
+            "joining the Jam drops the invitation before the guest sees its new session"
+        );
         assert_eq!(
             members(&joined),
             [

@@ -414,6 +414,8 @@ pub enum ServerMessage {
         session: SessionState,
         /// Devices in the session, then shared devices elsewhere.
         devices: Vec<ConnectDevice>,
+        /// Pending invitations; empty for shared devices.
+        invitations: Invitations,
     },
     /// The session changed.
     Update {
@@ -427,7 +429,7 @@ pub enum ServerMessage {
         /// Devices in the session, then shared devices elsewhere.
         devices: Vec<ConnectDevice>,
     },
-    /// The user's pending invitations changed; also sent after `welcome` when there are some.
+    /// The user's pending invitations changed.
     Invitations {
         /// Pending invitations.
         invitations: Invitations,

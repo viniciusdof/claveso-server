@@ -263,16 +263,18 @@ impl ConnectService {
         let presence = world.devices.get(&device_id)?;
         let session = world.sessions.get(&presence.session)?;
         let updates = session.updates.subscribe();
-        let mut frames = vec![frame(&ServerMessage::Welcome {
+        let invitations = if presence.device.shared {
+            Invitations::default()
+        } else {
+            world.invitations_of(presence.device.user_id)
+        };
+        let frames = vec![frame(&ServerMessage::Welcome {
             device_id,
             server_time_ms: now_ms(),
             session: session.state.clone(),
             devices: world.device_list(presence.session),
+            invitations,
         })];
-        let invitations = world.invitations_of(presence.device.user_id);
-        if !presence.device.shared && invitations != Invitations::default() {
-            frames.push(frame(&ServerMessage::Invitations { invitations }));
-        }
         Some(Attached { frames, updates })
     }
 

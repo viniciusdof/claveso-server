@@ -189,6 +189,7 @@ impl Dial {
             server_time_ms,
             session,
             devices,
+            invitations,
         }) = next_message(&mut ws).await
         else {
             return Err(SdkError::Disconnected);
@@ -199,7 +200,7 @@ impl Dial {
             device_id,
             session,
             devices,
-            invitations: Invitations::default(),
+            invitations,
             clock_offset_ms: server_time_ms - sent.midpoint(received),
         };
         Ok((ws, state))
@@ -346,11 +347,15 @@ fn receive(
             state.send_modify(|state| state.invitations = invitations);
         }
         ServerMessage::Welcome {
-            session, devices, ..
+            session,
+            devices,
+            invitations,
+            ..
         } => {
             state.send_modify(|state| {
                 state.session = session;
                 state.devices = devices;
+                state.invitations = invitations;
             });
             // Accepted in the session this device just left, whose revisions no longer apply.
             for (_, reply) in waiting.drain(..) {

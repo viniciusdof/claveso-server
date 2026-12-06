@@ -42,7 +42,7 @@ pub async fn serve(
     let mut last_heard = Instant::now();
     let mut last_touched = Instant::now();
 
-    if let Some(mut attached) = reattach(&connect, &mut socket, device_id).await {
+    if let Some(mut attached) = reattach(&connect, &mut socket, device_id, &mut personal).await {
         loop {
             tokio::select! {
                 () = connect.cancelled() => {
@@ -53,7 +53,8 @@ pub async fn serve(
                     if moved.is_err() {
                         break;
                     }
-                    let Some(next) = reattach(&connect, &mut socket, device_id).await else { break };
+                    let next = reattach(&connect, &mut socket, device_id, &mut personal).await;
+                    let Some(next) = next else { break };
                     attached = next;
                 }
                 incoming = socket.recv() => {
@@ -88,7 +89,8 @@ pub async fn serve(
                     // A standby session closes when its device is claimed, maybe before `home` says so.
                     if matches!(update, Err(RecvError::Closed)) {
                         home.borrow_and_update();
-                        let Some(next) = reattach(&connect, &mut socket, device_id).await else { break };
+                        let next = reattach(&connect, &mut socket, device_id, &mut personal).await;
+                        let Some(next) = next else { break };
                         attached = next;
                     } else if !forward(&mut socket, update).await {
                         break;
@@ -126,7 +128,12 @@ async fn reattach(
     connect: &ConnectService,
     socket: &mut WebSocket,
     device_id: Id,
+    personal: &mut Option<broadcast::Receiver<Utf8Bytes>>,
 ) -> Option<Attached> {
+    // Queued invitations predate the welcome's snapshot, which already has their final state.
+    if let Some(receiver) = personal {
+        while receiver.try_recv().is_ok() {}
+    }
     let mut attached = connect.attach(device_id)?;
     send_all(socket, std::mem::take(&mut attached.frames))
         .await
