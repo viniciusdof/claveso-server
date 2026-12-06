@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "DELETE FROM external_ids WHERE entity_kind = 'artist' AND entity_id = ?1 AND namespace = ?2",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": []
+  },
+  "hash": "0ebbf20b3825a1054412dd0622aa66995b528fc5b6149143acc90ed8153f8428"
+}

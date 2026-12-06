@@ -16,10 +16,11 @@ use std::time::{Duration, Instant};
 
 use axum::http::StatusCode;
 use claveso_connector::{
-    Account, AccountKind, Capability, ConfigFieldError, ConfigFieldKind, Connector, Host,
-    HttpRequest, HttpResponse, LinkedAccount, Listen, ListenReport, LogLevel,
-    Lyrics as ConnectorLyrics, LyricsCandidate as ConnectorLyricsCandidate, LyricsQuery, Manifest,
-    NowPlaying, Outcome, async_trait,
+    Account, AccountKind, AlbumMetadata, AlbumQuery, ArtistMetadata, ArtistQuery, ArtworkQuery,
+    Capability, ConfigFieldError, ConfigFieldKind, Connector, Host, HttpRequest, HttpResponse,
+    LinkedAccount, Listen, ListenReport, LogLevel, Lyrics as ConnectorLyrics,
+    LyricsCandidate as ConnectorLyricsCandidate, LyricsQuery, Manifest, NowPlaying, Outcome,
+    async_trait,
 };
 use claveso_protocol::{
     Connection, ConnectionStatus, ConnectorAccountKind, ConnectorCapability as ApiCapability,
@@ -1000,6 +1001,125 @@ impl ConnectorsService {
             .iter()
             .map(|entry| entry.manifest().id.clone())
             .collect()
+    }
+
+    /// Enabled sources for one metadata capability, in the admin-configured order.
+    #[must_use]
+    pub fn metadata_sources(&self, capability: Capability) -> Vec<String> {
+        self.snapshot()
+            .sources(capability)
+            .iter()
+            .map(|entry| entry.manifest().id.clone())
+            .collect()
+    }
+
+    /// Looks up an artist through one metadata source.
+    #[tracing::instrument(skip_all, fields(connector = connector_id))]
+    pub async fn artist_metadata(
+        &self,
+        connector_id: &str,
+        query: ArtistQuery,
+    ) -> Result<Outcome<ArtistMetadata>, ConnectorsError> {
+        let entry = self.enabled_entry(connector_id)?;
+        let source = entry
+            .connector
+            .metadata()
+            .ok_or(ConnectorsError::Unsupported("artist metadata"))?;
+        let cx = self.host(connector_id, "artist_metadata");
+        let span = tracing::info_span!(
+            "connector.call",
+            connector = connector_id,
+            capability = "artist_metadata"
+        );
+        let outcome = source.artist(&cx, query).instrument(span).await;
+        Ok(self.cool_if_throttled(connector_id, outcome))
+    }
+
+    /// Looks up an album through one metadata source.
+    #[tracing::instrument(skip_all, fields(connector = connector_id))]
+    pub async fn album_metadata(
+        &self,
+        connector_id: &str,
+        query: AlbumQuery,
+    ) -> Result<Outcome<AlbumMetadata>, ConnectorsError> {
+        let entry = self.enabled_entry(connector_id)?;
+        let source = entry
+            .connector
+            .metadata()
+            .ok_or(ConnectorsError::Unsupported("album metadata"))?;
+        let cx = self.host(connector_id, "album_metadata");
+        let span = tracing::info_span!(
+            "connector.call",
+            connector = connector_id,
+            capability = "album_metadata"
+        );
+        let outcome = source.album(&cx, query).instrument(span).await;
+        Ok(self.cool_if_throttled(connector_id, outcome))
+    }
+
+    /// Looks up album artwork candidates through one source.
+    #[tracing::instrument(skip_all, fields(connector = connector_id))]
+    pub async fn album_artwork(
+        &self,
+        connector_id: &str,
+        query: ArtworkQuery,
+    ) -> Result<Outcome<Vec<claveso_connector::ArtworkCandidate>>, ConnectorsError> {
+        let entry = self.enabled_entry(connector_id)?;
+        let source = entry
+            .connector
+            .artwork()
+            .ok_or(ConnectorsError::Unsupported("artwork"))?;
+        let cx = self.host(connector_id, "artwork");
+        let span = tracing::info_span!(
+            "connector.call",
+            connector = connector_id,
+            capability = "artwork"
+        );
+        let outcome = source.album_artwork(&cx, query).instrument(span).await;
+        Ok(self.cool_if_throttled(connector_id, outcome))
+    }
+
+    /// Downloads a URL a connector returned, through the same network gate.
+    #[tracing::instrument(skip_all, fields(connector = connector_id))]
+    pub async fn download_artwork(
+        &self,
+        connector_id: &str,
+        url: &str,
+    ) -> Result<Outcome<HttpResponse>, ConnectorsError> {
+        let entry = self.enabled_entry(connector_id)?;
+        let span = tracing::info_span!(
+            "connector.call",
+            connector = connector_id,
+            capability = "artwork",
+            http.response.status_code = tracing::field::Empty,
+        );
+        let started = Instant::now();
+        let outcome = self
+            .0
+            .gate
+            .request(
+                connector_id,
+                &entry.manifest().network.allowed_hosts,
+                entry.enabled(),
+                HttpRequest::get(url),
+            )
+            .instrument(span.clone())
+            .await;
+        if let Outcome::Found(response) = &outcome {
+            span.record("http.response.status_code", response.status);
+        }
+        self.0.metrics.connector_call(
+            connector_id,
+            "artwork",
+            outcome_label(&outcome),
+            started.elapsed(),
+        );
+        Ok(outcome)
+    }
+
+    #[cfg(test)]
+    pub fn script_network(&self, outcomes: Vec<Outcome<HttpResponse>>) {
+        self.0.gate.script(outcomes);
     }
 
     /// Searches one source for lyrics candidates.

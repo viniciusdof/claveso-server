@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO external_ids (entity_kind, entity_id, namespace, value)\n                 VALUES ('artist', ?1, ?2, ?3)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": []
+  },
+  "hash": "8b68fbc49a6cb9e555e7deac5e79d335c5e89539d741de8778eaa37cba5340d5"
+}

@@ -39,6 +39,9 @@ pub enum ArtworkError {
 
     #[error("artwork limiter closed")]
     Closed(#[from] tokio::sync::AcquireError),
+
+    #[error("artwork is not a supported image")]
+    NotAnImage,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -87,10 +90,12 @@ impl ArtworkService {
             tracing::Span::current().record("size", size);
         }
         let row = sqlx::query!(
-            r#"SELECT al.cover_path AS "cover_path!", l.root_path
+            r#"SELECT al.cover_path, l.root_path, aw.path AS "remote?"
                FROM albums al
                JOIN libraries l ON l.id = al.library_id
-               WHERE al.id = ?1 AND al.missing_at IS NULL AND al.cover_path IS NOT NULL
+               LEFT JOIN album_artwork aw ON aw.album_id = al.id AND aw.path IS NOT NULL
+               WHERE al.id = ?1 AND al.missing_at IS NULL
+                 AND (al.cover_path IS NOT NULL OR aw.path IS NOT NULL)
                  AND (?2 IS NULL OR EXISTS (SELECT 1 FROM library_permissions p
                                             WHERE p.library_id = al.library_id AND p.user_id = ?2))"#,
             album_id,
@@ -102,17 +107,44 @@ impl ArtworkService {
         let Some(row) = row else {
             return Ok(None);
         };
-        let Some(path) = resolve_inside(Path::new(&row.root_path), &row.cover_path).await? else {
-            return Ok(None);
+        let (path, label, remote) = match row.cover_path {
+            Some(cover_path) => match resolve_inside(Path::new(&row.root_path), &cover_path).await?
+            {
+                Some(path) => (path, cover_path, false),
+                None => match row.remote {
+                    Some(remote) => (
+                        self.cache_dir.join(album_id.to_string()).join(&remote),
+                        remote,
+                        true,
+                    ),
+                    None => return Ok(None),
+                },
+            },
+            None => match row.remote {
+                Some(remote) => (
+                    self.cache_dir.join(album_id.to_string()).join(&remote),
+                    remote,
+                    true,
+                ),
+                None => return Ok(None),
+            },
         };
-        let meta = tokio::fs::metadata(&path).await?;
+        let meta = match tokio::fs::metadata(&path).await {
+            Ok(meta) => meta,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                if remote {
+                    self.forget_remote(album_id).await?;
+                }
+                return Ok(None);
+            }
+            Err(err) => return Err(err.into()),
+        };
         let modified_ms = meta
             .modified()?
             .duration_since(UNIX_EPOCH)
             .map_or(0, |since| since.as_millis());
         let key = format!(
-            "{album_id}\u{1f}{}\u{1f}{}\u{1f}{modified_ms}\u{1f}{size:?}",
-            row.cover_path,
+            "{album_id}\u{1f}{label}\u{1f}{}\u{1f}{modified_ms}\u{1f}{size:?}",
             meta.len()
         );
         let digest = Sha256::digest(key.as_bytes());
@@ -172,6 +204,40 @@ impl ArtworkService {
         remove_stale(&dir, &format!("{size}-"), &name).await?;
         self.metrics.artwork(ArtworkOutcome::Rendered);
         Ok(Some(jpeg(thumbnail)))
+    }
+
+    /// Drops a remote-cover row whose file the cache trim removed, so the worker fetches it again.
+    async fn forget_remote(&self, album_id: i64) -> Result<(), sqlx::Error> {
+        sqlx::query!("DELETE FROM album_artwork WHERE album_id = ?1", album_id)
+            .with_operation("DELETE", "album_artwork")
+            .execute(self.db.pool())
+            .await?;
+        Ok(())
+    }
+
+    /// Stores a downloaded remote cover for an album and returns its cache-relative name.
+    #[tracing::instrument(skip(self, bytes), fields(album_id, bytes = bytes.len()), err(level = "info"))]
+    pub async fn store_remote(
+        &self,
+        album_id: i64,
+        bytes: Vec<u8>,
+    ) -> Result<String, ArtworkError> {
+        let supported = image::guess_format(&bytes).is_ok_and(|format| {
+            matches!(
+                format,
+                image::ImageFormat::Jpeg | image::ImageFormat::Png | image::ImageFormat::WebP
+            )
+        });
+        if !supported {
+            return Err(ArtworkError::NotAnImage);
+        }
+        let dir = self.cache_dir.join(album_id.to_string());
+        tokio::fs::create_dir_all(&dir).await?;
+        let name = "remote".to_owned();
+        let temporary = dir.join(format!("tmp-{}", Uuid::new_v4().simple()));
+        tokio::fs::write(&temporary, &bytes).await?;
+        tokio::fs::rename(&temporary, dir.join(&name)).await?;
+        Ok(name)
     }
 
     /// Returns how many albums' thumbnails were removed.

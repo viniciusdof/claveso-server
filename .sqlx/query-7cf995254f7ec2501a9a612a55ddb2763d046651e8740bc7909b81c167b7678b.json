@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "DELETE FROM album_artwork WHERE album_id = ?1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": []
+  },
+  "hash": "7cf995254f7ec2501a9a612a55ddb2763d046651e8740bc7909b81c167b7678b"
+}

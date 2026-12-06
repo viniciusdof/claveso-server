@@ -108,7 +108,20 @@ impl CatalogService {
         .fetch_all(self.db.pool())
         .await?;
         let albums = self.albums_by_id(user_id, &album_ids).await?;
-        Ok(Some(ArtistDetail { artist, albums }))
+        let info = sqlx::query!(
+            "SELECT bio, url FROM artist_info WHERE artist_id = ?1",
+            artist_id,
+        )
+        .with_operation("SELECT", "artist_info")
+        .fetch_optional(self.db.pool())
+        .await?;
+        let (bio, url) = info.map_or((None, None), |info| (info.bio, info.url));
+        Ok(Some(ArtistDetail {
+            artist,
+            albums,
+            bio,
+            url,
+        }))
     }
 
     #[tracing::instrument(skip(self), err(level = "info"))]
@@ -165,7 +178,20 @@ impl CatalogService {
         .fetch_all(self.db.pool())
         .await?;
         let tracks = self.tracks_by_id(Some(user_id), &track_ids).await?;
-        Ok(Some(AlbumDetail { album, tracks }))
+        let info = sqlx::query!(
+            "SELECT description, url FROM album_info WHERE album_id = ?1",
+            album_id,
+        )
+        .with_operation("SELECT", "album_info")
+        .fetch_optional(self.db.pool())
+        .await?;
+        let (description, url) = info.map_or((None, None), |info| (info.description, info.url));
+        Ok(Some(AlbumDetail {
+            album,
+            tracks,
+            description,
+            url,
+        }))
     }
 
     #[tracing::instrument(skip(self), err(level = "info"))]
@@ -249,7 +275,10 @@ impl CatalogService {
             r#"SELECT al.id AS "id!", al.library_id AS "library_id!", al.title AS "title!",
                       al.sort_title, al.release_date,
                       al.is_compilation AS "is_compilation!: bool",
-                      al.cover_path IS NOT NULL AS "has_cover!: bool",
+                      (al.cover_path IS NOT NULL OR EXISTS (
+                         SELECT 1 FROM album_artwork aw
+                          WHERE aw.album_id = al.id AND aw.path IS NOT NULL
+                      )) AS "has_cover!: bool",
                       al.musicbrainz_release_id, al.musicbrainz_release_group_id,
                       (SELECT json_group_array(json_object('id', CAST(ar.id AS TEXT), 'name', ar.name)
                                                ORDER BY aa.position)

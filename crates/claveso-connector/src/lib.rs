@@ -25,8 +25,9 @@ pub use http::{HttpMethod, HttpRequest, HttpResponse};
 pub use manifest::{AccountKind, Capability, Connector, Manifest, NetworkPolicy};
 pub use outcome::Outcome;
 pub use types::{
-    Account, Listen, ListenReport, ListenSink, Lyrics, LyricsCandidate, LyricsQuery, LyricsSource,
-    NowPlaying, TrackRef,
+    Account, AlbumMetadata, AlbumQuery, ArtistMetadata, ArtistQuery, ArtworkCandidate,
+    ArtworkQuery, ArtworkSource, ExternalId, Listen, ListenReport, ListenSink, Lyrics,
+    LyricsCandidate, LyricsQuery, LyricsSource, MetadataSource, NowPlaying, TrackRef,
 };
 
 /// Contract version; the host loads only connectors that report it.

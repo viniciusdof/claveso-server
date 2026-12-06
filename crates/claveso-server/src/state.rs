@@ -18,6 +18,7 @@ use crate::library::LibraryService;
 use crate::listens::ListensService;
 use crate::lyrics::LyricsService;
 use crate::maintenance::Maintenance;
+use crate::metadata::MetadataService;
 use crate::metrics::Metrics;
 use crate::playlists::PlaylistService;
 use crate::settings::{Settings, SettingsService};
@@ -37,6 +38,7 @@ pub struct AppState {
     connect: ConnectService,
     connectors: ConnectorsService,
     listens: ListensService,
+    metadata: MetadataService,
     history: HistoryService,
     playlists: PlaylistService,
     scanner: Scanner,
@@ -73,6 +75,12 @@ impl AppState {
             metrics.clone(),
         );
         let artwork = ArtworkService::new(db.clone(), config.storage.covers_dir(), metrics.clone());
+        let metadata = MetadataService::new(
+            db.clone(),
+            connectors.clone(),
+            artwork.clone(),
+            metrics.clone(),
+        );
         let streaming = StreamingService::new(
             db.clone(),
             &config.streaming,
@@ -112,6 +120,7 @@ impl AppState {
             ),
             playlists: PlaylistService::new(db.clone(), catalog.clone()),
             lyrics,
+            metadata,
             catalog,
             auth,
             artwork,
@@ -194,6 +203,11 @@ impl AppState {
     #[must_use]
     pub fn lyrics(&self) -> &LyricsService {
         &self.lyrics
+    }
+
+    #[must_use]
+    pub fn metadata(&self) -> &MetadataService {
+        &self.metadata
     }
 
     #[must_use]

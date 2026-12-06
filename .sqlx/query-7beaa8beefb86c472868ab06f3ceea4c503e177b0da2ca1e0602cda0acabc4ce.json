@@ -1,0 +1,50 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT al.cover_path, l.root_path, aw.path AS \"remote?\"\n               FROM albums al\n               JOIN libraries l ON l.id = al.library_id\n               LEFT JOIN album_artwork aw ON aw.album_id = al.id AND aw.path IS NOT NULL\n               WHERE al.id = ?1 AND al.missing_at IS NULL\n                 AND (al.cover_path IS NOT NULL OR aw.path IS NOT NULL)\n                 AND (?2 IS NULL OR EXISTS (SELECT 1 FROM library_permissions p\n                                            WHERE p.library_id = al.library_id AND p.user_id = ?2))",
+  "describe": {
+    "columns": [
+      {
+        "name": "cover_path",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "albums",
+            "name": "cover_path"
+          }
+        }
+      },
+      {
+        "name": "root_path",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "libraries",
+            "name": "root_path"
+          }
+        }
+      },
+      {
+        "name": "remote?",
+        "ordinal": 2,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "album_artwork",
+            "name": "path"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": [
+      true,
+      false,
+      true
+    ]
+  },
+  "hash": "7beaa8beefb86c472868ab06f3ceea4c503e177b0da2ca1e0602cda0acabc4ce"
+}

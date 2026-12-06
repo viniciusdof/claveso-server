@@ -63,7 +63,10 @@ impl CatalogService {
     ) -> Result<Vec<AlbumCard>, sqlx::Error> {
         let rows = sqlx::query!(
             r#"SELECT al.id, al.library_id, al.title,
-                      al.cover_path IS NOT NULL AS "has_cover!: bool",
+                      (al.cover_path IS NOT NULL OR EXISTS (
+                         SELECT 1 FROM album_artwork aw
+                          WHERE aw.album_id = al.id AND aw.path IS NOT NULL
+                      )) AS "has_cover!: bool",
                       COALESCE((SELECT group_concat(ar.name, ', ' ORDER BY aa.position)
                                 FROM album_artists aa JOIN artists ar ON ar.id = aa.artist_id
                                 WHERE aa.album_id = al.id), '') AS "artists!: String"
@@ -96,9 +99,13 @@ impl CatalogService {
     ) -> Result<HashMap<i64, Vec<i64>>, sqlx::Error> {
         let rows = sqlx::query!(
             r#"SELECT library_id AS "library_id!", id AS "id!" FROM (
-                 SELECT library_id, id, ROW_NUMBER() OVER (
-                   PARTITION BY library_id ORDER BY created_at DESC, id DESC) AS n
-                 FROM albums WHERE missing_at IS NULL AND cover_path IS NOT NULL)
+                 SELECT al.library_id, al.id, ROW_NUMBER() OVER (
+                   PARTITION BY al.library_id ORDER BY al.created_at DESC, al.id DESC) AS n
+                 FROM albums al
+                 WHERE al.missing_at IS NULL
+                   AND (al.cover_path IS NOT NULL OR EXISTS (
+                          SELECT 1 FROM album_artwork aw
+                           WHERE aw.album_id = al.id AND aw.path IS NOT NULL)))
                WHERE n <= ?"#,
             per_library,
         )
@@ -177,7 +184,10 @@ impl CatalogService {
         let ids = serde_json::Value::from(ids.to_vec()).to_string();
         let rows = sqlx::query!(
             r#"SELECT t.id, t.title, t.duration_ms, t.album_id, al.title AS "album_title?",
-                      COALESCE(al.cover_path IS NOT NULL, 0) AS "has_cover!: bool",
+                      COALESCE(al.cover_path IS NOT NULL OR EXISTS (
+                         SELECT 1 FROM album_artwork aw
+                          WHERE aw.album_id = al.id AND aw.path IS NOT NULL
+                      ), 0) AS "has_cover!: bool",
                       COALESCE((SELECT group_concat(ar.name, ', ' ORDER BY ta.position)
                                 FROM track_artists ta JOIN artists ar ON ar.id = ta.artist_id
                                 WHERE ta.track_id = t.id AND ta.role = 'artist'), '')

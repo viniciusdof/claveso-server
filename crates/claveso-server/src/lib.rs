@@ -19,6 +19,7 @@ pub mod library;
 pub mod listens;
 pub mod lyrics;
 pub mod maintenance;
+pub mod metadata;
 pub mod metrics;
 pub mod playlists;
 pub mod settings;
@@ -61,6 +62,7 @@ pub async fn run(config: Config, otel_export: bool) -> Result<(), ServerError> {
     }
     state.listens().start(state.connect().subscribe_started());
     state.lyrics().start();
+    state.metadata().start();
     if state.streaming().available().await {
         state.analysis().start(state.scanner().finished());
     } else {
@@ -83,6 +85,7 @@ pub async fn run(config: Config, otel_export: bool) -> Result<(), ServerError> {
     state.maintenance().shutdown().await;
     state.listens().shutdown().await;
     state.lyrics().shutdown().await;
+    state.metadata().shutdown().await;
     db.close().await;
     result?;
 

@@ -130,3 +130,105 @@ pub trait LyricsSource: Send + Sync {
     /// Fetches one candidate by its source id.
     async fn fetch(&self, cx: &dyn Host, remote_id: &str) -> Outcome<Lyrics>;
 }
+
+/// An external identifier found for an artist or album.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExternalId {
+    /// Provider namespace, e.g. `lastfm` or `musicbrainz`.
+    pub namespace: String,
+    /// Value inside that namespace.
+    pub value: String,
+}
+
+/// A remote artist lookup, canonical IDs first.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ArtistQuery {
+    /// Artist name.
+    pub name: String,
+    /// `MusicBrainz` artist id, when known.
+    pub musicbrainz_id: Option<String>,
+}
+
+/// Remote artist metadata; absent fields are not known.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct ArtistMetadata {
+    /// `MusicBrainz` artist id.
+    pub musicbrainz_id: Option<String>,
+    /// Short biography.
+    pub bio: Option<String>,
+    /// Canonical page.
+    pub url: Option<String>,
+    /// External identifiers found for the artist.
+    pub external_ids: Vec<ExternalId>,
+}
+
+/// A remote album lookup, canonical IDs first.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AlbumQuery {
+    /// Album artist.
+    pub artist: String,
+    /// Album title.
+    pub title: String,
+    /// `MusicBrainz` release id, when known.
+    pub musicbrainz_release_id: Option<String>,
+    /// `MusicBrainz` release group id, when known.
+    pub musicbrainz_release_group_id: Option<String>,
+}
+
+/// Remote album metadata; absent fields are not known.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct AlbumMetadata {
+    /// `MusicBrainz` release id.
+    pub musicbrainz_release_id: Option<String>,
+    /// `MusicBrainz` release group id.
+    pub musicbrainz_release_group_id: Option<String>,
+    /// Short description or wiki text.
+    pub description: Option<String>,
+    /// Canonical page.
+    pub url: Option<String>,
+    /// External identifiers found for the album.
+    pub external_ids: Vec<ExternalId>,
+}
+
+/// A remote album artwork lookup.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ArtworkQuery {
+    /// Album artist.
+    pub artist: String,
+    /// Album title.
+    pub title: String,
+    /// `MusicBrainz` release id, when known.
+    pub musicbrainz_release_id: Option<String>,
+    /// `MusicBrainz` release group id, when known.
+    pub musicbrainz_release_group_id: Option<String>,
+}
+
+/// One artwork URL from a connector.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ArtworkCandidate {
+    /// HTTPS URL the host may download.
+    pub url: String,
+    /// Match confidence, 0 to 100.
+    pub score: u8,
+}
+
+/// A source of remote artist and album metadata.
+#[async_trait::async_trait]
+pub trait MetadataSource: Send + Sync {
+    /// Looks up an artist.
+    async fn artist(&self, cx: &dyn Host, query: ArtistQuery) -> Outcome<ArtistMetadata>;
+
+    /// Looks up an album.
+    async fn album(&self, cx: &dyn Host, query: AlbumQuery) -> Outcome<AlbumMetadata>;
+}
+
+/// A source of remote album artwork.
+#[async_trait::async_trait]
+pub trait ArtworkSource: Send + Sync {
+    /// Returns artwork candidates for an album.
+    async fn album_artwork(
+        &self,
+        cx: &dyn Host,
+        query: ArtworkQuery,
+    ) -> Outcome<Vec<ArtworkCandidate>>;
+}

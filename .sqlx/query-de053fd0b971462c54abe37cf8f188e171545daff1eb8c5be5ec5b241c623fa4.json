@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO artist_info (artist_id, bio, url, fetched_at)\n             VALUES (?1, ?2, ?3, ?4)\n             ON CONFLICT (artist_id) DO UPDATE SET\n               bio = excluded.bio, url = excluded.url, fetched_at = excluded.fetched_at",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 4
+    },
+    "nullable": []
+  },
+  "hash": "de053fd0b971462c54abe37cf8f188e171545daff1eb8c5be5ec5b241c623fa4"
+}

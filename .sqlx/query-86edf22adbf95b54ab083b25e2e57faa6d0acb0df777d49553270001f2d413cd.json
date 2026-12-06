@@ -1,0 +1,98 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT al.id AS \"id!\", al.title, al.musicbrainz_release_id,\n                      al.musicbrainz_release_group_id, i.description, i.url,\n                      (SELECT ar.name FROM album_artists aa\n                         JOIN artists ar ON ar.id = aa.artist_id\n                        WHERE aa.album_id = al.id ORDER BY aa.position LIMIT 1) AS \"artist?\"\n               FROM albums al\n               LEFT JOIN album_info i ON i.album_id = al.id\n               WHERE al.missing_at IS NULL AND al.id > ?1\n                 AND (i.fetched_at IS NULL OR i.fetched_at < ?2)\n               ORDER BY al.id LIMIT ?3",
+  "describe": {
+    "columns": [
+      {
+        "name": "id!",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "albums",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "name": "title",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "albums",
+            "name": "title"
+          }
+        }
+      },
+      {
+        "name": "musicbrainz_release_id",
+        "ordinal": 2,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "albums",
+            "name": "musicbrainz_release_id"
+          }
+        }
+      },
+      {
+        "name": "musicbrainz_release_group_id",
+        "ordinal": 3,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "albums",
+            "name": "musicbrainz_release_group_id"
+          }
+        }
+      },
+      {
+        "name": "description",
+        "ordinal": 4,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "album_info",
+            "name": "description"
+          }
+        }
+      },
+      {
+        "name": "url",
+        "ordinal": 5,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "album_info",
+            "name": "url"
+          }
+        }
+      },
+      {
+        "name": "artist?",
+        "ordinal": 6,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "artists",
+            "name": "name"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": [
+      false,
+      false,
+      true,
+      true,
+      true,
+      true,
+      true
+    ]
+  },
+  "hash": "86edf22adbf95b54ab083b25e2e57faa6d0acb0df777d49553270001f2d413cd"
+}

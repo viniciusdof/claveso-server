@@ -1,0 +1,74 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT al.id AS \"id!\", al.title, al.musicbrainz_release_id,\n                      al.musicbrainz_release_group_id,\n                      (SELECT ar.name FROM album_artists aa\n                         JOIN artists ar ON ar.id = aa.artist_id\n                        WHERE aa.album_id = al.id ORDER BY aa.position LIMIT 1) AS \"artist?\"\n               FROM albums al\n               LEFT JOIN album_artwork aw ON aw.album_id = al.id\n               WHERE al.missing_at IS NULL AND al.cover_path IS NULL AND al.id > ?1\n                 AND (aw.fetched_at IS NULL OR aw.fetched_at < ?2)\n               ORDER BY al.id LIMIT ?3",
+  "describe": {
+    "columns": [
+      {
+        "name": "id!",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "albums",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "name": "title",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "albums",
+            "name": "title"
+          }
+        }
+      },
+      {
+        "name": "musicbrainz_release_id",
+        "ordinal": 2,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "albums",
+            "name": "musicbrainz_release_id"
+          }
+        }
+      },
+      {
+        "name": "musicbrainz_release_group_id",
+        "ordinal": 3,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "albums",
+            "name": "musicbrainz_release_group_id"
+          }
+        }
+      },
+      {
+        "name": "artist?",
+        "ordinal": 4,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "artists",
+            "name": "name"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": [
+      false,
+      false,
+      true,
+      true,
+      true
+    ]
+  },
+  "hash": "d7156a1a781eaedc9220a5b9cf51d26b2754ec46806b3ba3b819357c9cddcf79"
+}

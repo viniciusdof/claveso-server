@@ -1,10 +1,11 @@
 //! Offline connector used by tests; it never touches the network unless asked.
 
 use claveso_connector::{
-    Account, AccountKind, AccountLinker, CONNECTOR_API_VERSION, Capability, ConfigField,
-    ConfigFieldKind, ConfigOption, ConfigSchema, Connector, Host, HttpRequest, LinkedAccount,
-    Listen, ListenReport, ListenSink, Lyrics, LyricsCandidate, LyricsQuery, LyricsSource, Manifest,
-    NetworkPolicy, NowPlaying, Outcome, async_trait,
+    Account, AccountKind, AccountLinker, AlbumMetadata, AlbumQuery, ArtistMetadata, ArtistQuery,
+    ArtworkCandidate, ArtworkQuery, ArtworkSource, CONNECTOR_API_VERSION, Capability, ConfigField,
+    ConfigFieldKind, ConfigOption, ConfigSchema, Connector, ExternalId, Host, HttpRequest,
+    LinkedAccount, Listen, ListenReport, ListenSink, Lyrics, LyricsCandidate, LyricsQuery,
+    LyricsSource, Manifest, MetadataSource, NetworkPolicy, NowPlaying, Outcome, async_trait,
 };
 
 /// Scripted, offline connector.
@@ -21,6 +22,10 @@ impl Default for FakeConnector {
 impl FakeConnector {
     /// Builds the connector.
     #[must_use]
+    #[allow(
+        clippy::too_many_lines,
+        reason = "one test connector covers every capability"
+    )]
     pub fn new() -> Self {
         Self {
             manifest: Manifest {
@@ -30,7 +35,13 @@ impl FakeConnector {
                 api_version: CONNECTOR_API_VERSION,
                 description: "Offline connector used by tests.".to_owned(),
                 homepage: None,
-                capabilities: vec![Capability::Listens, Capability::Lyrics],
+                capabilities: vec![
+                    Capability::Listens,
+                    Capability::Lyrics,
+                    Capability::ArtistMetadata,
+                    Capability::AlbumMetadata,
+                    Capability::Artwork,
+                ],
                 network: NetworkPolicy {
                     allowed_hosts: vec!["example.invalid".to_owned()],
                 },
@@ -104,6 +115,42 @@ impl FakeConnector {
                             },
                             Some(serde_json::json!("not_found")),
                         ),
+                        field(
+                            "artist_meta",
+                            "Artist metadata",
+                            ConfigFieldKind::Select {
+                                options: vec![
+                                    option("found", "Found"),
+                                    option("not_found", "Not found"),
+                                    option("retry", "Retry later"),
+                                ],
+                            },
+                            Some(serde_json::json!("found")),
+                        ),
+                        field(
+                            "album_meta",
+                            "Album metadata",
+                            ConfigFieldKind::Select {
+                                options: vec![
+                                    option("found", "Found"),
+                                    option("not_found", "Not found"),
+                                    option("retry", "Retry later"),
+                                ],
+                            },
+                            Some(serde_json::json!("found")),
+                        ),
+                        field(
+                            "artwork",
+                            "Artwork",
+                            ConfigFieldKind::Select {
+                                options: vec![
+                                    option("not_found", "Not found"),
+                                    option("found", "Found"),
+                                    option("retry", "Retry later"),
+                                ],
+                            },
+                            Some(serde_json::json!("not_found")),
+                        ),
                     ],
                 },
                 user_config: ConfigSchema {
@@ -155,6 +202,14 @@ impl Connector for FakeConnector {
     }
 
     fn lyrics(&self) -> Option<&dyn LyricsSource> {
+        Some(self)
+    }
+
+    fn metadata(&self) -> Option<&dyn MetadataSource> {
+        Some(self)
+    }
+
+    fn artwork(&self) -> Option<&dyn ArtworkSource> {
         Some(self)
     }
 
@@ -337,5 +392,59 @@ impl AccountLinker for OAuthFakeConnector {
             external_name: Some("oauth-fake".to_owned()),
             credentials: format!("oauth:{code}"),
         })
+    }
+}
+
+#[async_trait]
+impl MetadataSource for FakeConnector {
+    async fn artist(&self, cx: &dyn Host, query: ArtistQuery) -> Outcome<ArtistMetadata> {
+        match cx.server_config()["artist_meta"].as_str() {
+            Some("retry") => Outcome::RetryLater { after_secs: 30 },
+            Some("not_found") => Outcome::NotFound,
+            _ => Outcome::Found(ArtistMetadata {
+                musicbrainz_id: Some("artist-mbid".to_owned()),
+                bio: Some("Fake bio".to_owned()),
+                url: Some("https://example.invalid/artist".to_owned()),
+                external_ids: vec![ExternalId {
+                    namespace: "fake".to_owned(),
+                    value: query.name,
+                }],
+            }),
+        }
+    }
+
+    async fn album(&self, cx: &dyn Host, query: AlbumQuery) -> Outcome<AlbumMetadata> {
+        match cx.server_config()["album_meta"].as_str() {
+            Some("retry") => Outcome::RetryLater { after_secs: 30 },
+            Some("not_found") => Outcome::NotFound,
+            _ => Outcome::Found(AlbumMetadata {
+                musicbrainz_release_id: Some("album-mbid".to_owned()),
+                musicbrainz_release_group_id: Some("group-mbid".to_owned()),
+                description: Some("Fake description".to_owned()),
+                url: Some("https://example.invalid/album".to_owned()),
+                external_ids: vec![ExternalId {
+                    namespace: "fake".to_owned(),
+                    value: format!("{}:{}", query.artist, query.title),
+                }],
+            }),
+        }
+    }
+}
+
+#[async_trait]
+impl ArtworkSource for FakeConnector {
+    async fn album_artwork(
+        &self,
+        cx: &dyn Host,
+        _query: ArtworkQuery,
+    ) -> Outcome<Vec<ArtworkCandidate>> {
+        match cx.server_config()["artwork"].as_str() {
+            Some("retry") => Outcome::RetryLater { after_secs: 30 },
+            Some("found") => Outcome::Found(vec![ArtworkCandidate {
+                url: "https://example.invalid/cover.jpg".to_owned(),
+                score: 100,
+            }]),
+            _ => Outcome::NotFound,
+        }
     }
 }

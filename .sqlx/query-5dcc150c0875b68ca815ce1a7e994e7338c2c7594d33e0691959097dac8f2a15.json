@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE albums SET\n               musicbrainz_release_id = COALESCE(musicbrainz_release_id, ?2),\n               musicbrainz_release_group_id = COALESCE(musicbrainz_release_group_id, ?3)\n             WHERE id = ?1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": []
+  },
+  "hash": "5dcc150c0875b68ca815ce1a7e994e7338c2c7594d33e0691959097dac8f2a15"
+}

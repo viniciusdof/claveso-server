@@ -112,6 +112,10 @@ pub struct ArtistDetail {
     pub artist: Artist,
     /// Albums credited to the artist or containing their tracks, newest first.
     pub albums: Vec<Album>,
+    /// Short biography from a connector, when known.
+    pub bio: Option<String>,
+    /// Canonical artist page from a connector, when known.
+    pub url: Option<String>,
 }
 
 /// An album.
@@ -152,6 +156,10 @@ pub struct AlbumDetail {
     pub album: Album,
     /// Available tracks, by disc and track number.
     pub tracks: Vec<Track>,
+    /// Short description from a connector, when known.
+    pub description: Option<String>,
+    /// Canonical album page from a connector, when known.
+    pub url: Option<String>,
 }
 
 /// A playable track.

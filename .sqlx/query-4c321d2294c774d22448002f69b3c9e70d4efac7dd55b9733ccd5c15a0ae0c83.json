@@ -1,6 +1,6 @@
 {
   "db_name": "SQLite",
-  "query": "SELECT al.id, al.library_id, al.title,\n                      al.cover_path IS NOT NULL AS \"has_cover!: bool\",\n                      COALESCE((SELECT group_concat(ar.name, ', ' ORDER BY aa.position)\n                                FROM album_artists aa JOIN artists ar ON ar.id = aa.artist_id\n                                WHERE aa.album_id = al.id), '') AS \"artists!: String\"\n               FROM albums al\n               WHERE al.missing_at IS NULL AND (?1 IS NULL OR al.library_id = ?1)\n               ORDER BY al.created_at DESC, al.id DESC LIMIT ?2",
+  "query": "SELECT al.id, al.library_id, al.title,\n                      (al.cover_path IS NOT NULL OR EXISTS (\n                         SELECT 1 FROM album_artwork aw\n                          WHERE aw.album_id = al.id AND aw.path IS NOT NULL\n                      )) AS \"has_cover!: bool\",\n                      COALESCE((SELECT group_concat(ar.name, ', ' ORDER BY aa.position)\n                                FROM album_artists aa JOIN artists ar ON ar.id = aa.artist_id\n                                WHERE aa.album_id = al.id), '') AS \"artists!: String\"\n               FROM albums al\n               WHERE al.missing_at IS NULL AND (?1 IS NULL OR al.library_id = ?1)\n               ORDER BY al.created_at DESC, al.id DESC LIMIT ?2",
   "describe": {
     "columns": [
       {
@@ -60,5 +60,5 @@
       false
     ]
   },
-  "hash": "f755bf3ede2720efeb5da289523afffe4e04780b98ca128f3751ea8e6dafa2b3"
+  "hash": "4c321d2294c774d22448002f69b3c9e70d4efac7dd55b9733ccd5c15a0ae0c83"
 }

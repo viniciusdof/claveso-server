@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO album_info (album_id, description, url, fetched_at)\n             VALUES (?1, ?2, ?3, ?4)\n             ON CONFLICT (album_id) DO UPDATE SET\n               description = excluded.description, url = excluded.url,\n               fetched_at = excluded.fetched_at",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 4
+    },
+    "nullable": []
+  },
+  "hash": "949b2ba80190ca98e4f6a44246316547a0446f0f2c1ee1c0ed141638f60aeee1"
+}

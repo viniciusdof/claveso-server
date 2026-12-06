@@ -55,6 +55,8 @@ pub struct NetworkGate {
     outbound: bool,
     client: Option<reqwest::Client>,
     states: Mutex<HashMap<String, State>>,
+    #[cfg(test)]
+    scripted: Mutex<std::collections::VecDeque<Outcome<HttpResponse>>>,
 }
 
 impl std::fmt::Debug for NetworkGate {
@@ -80,6 +82,8 @@ impl NetworkGate {
             outbound,
             client,
             states: Mutex::new(HashMap::new()),
+            #[cfg(test)]
+            scripted: Mutex::new(std::collections::VecDeque::new()),
         }
     }
 
@@ -107,6 +111,14 @@ impl NetworkGate {
             })
     }
 
+    #[cfg(test)]
+    pub fn script(&self, outcomes: Vec<Outcome<HttpResponse>>) {
+        self.scripted
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .extend(outcomes);
+    }
+
     /// Sends one request through every gate check.
     pub async fn request(
         &self,
@@ -120,6 +132,15 @@ impl NetworkGate {
         }
         if !enabled {
             return refused("connector is disabled");
+        }
+        #[cfg(test)]
+        if let Some(outcome) = self
+            .scripted
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .pop_front()
+        {
+            return outcome;
         }
         let Some(client) = &self.client else {
             return refused("the connector HTTP client is unavailable");

@@ -135,6 +135,16 @@ pub trait Connector: Send + Sync {
         None
     }
 
+    /// Remote artist and album metadata, when advertised.
+    fn metadata(&self) -> Option<&dyn MetadataSource> {
+        None
+    }
+
+    /// Remote album artwork, when advertised.
+    fn artwork(&self) -> Option<&dyn ArtworkSource> {
+        None
+    }
+
     /// Account linking, when advertised.
     fn account(&self) -> Option<&dyn AccountLinker> {
         None
@@ -142,8 +152,7 @@ pub trait Connector: Send + Sync {
 }
 
 use crate::account::AccountLinker;
-use crate::types::ListenSink;
-use crate::types::LyricsSource;
+use crate::types::{ArtworkSource, ListenSink, LyricsSource, MetadataSource};
 
 #[cfg(test)]
 mod tests {

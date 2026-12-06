@@ -3,9 +3,11 @@
 use std::collections::BTreeMap;
 
 use claveso_connector::{
-    Account, AccountKind, AccountLinker, CONNECTOR_API_VERSION, Capability, ConfigField,
-    ConfigFieldKind, ConfigSchema, Connector, Host, HttpRequest, LinkedAccount, Listen,
-    ListenReport, ListenSink, Manifest, NetworkPolicy, NowPlaying, Outcome, async_trait,
+    Account, AccountKind, AccountLinker, AlbumMetadata, AlbumQuery, ArtistMetadata, ArtistQuery,
+    ArtworkCandidate, ArtworkQuery, ArtworkSource, CONNECTOR_API_VERSION, Capability, ConfigField,
+    ConfigFieldKind, ConfigSchema, Connector, ExternalId, Host, HttpRequest, LinkedAccount, Listen,
+    ListenReport, ListenSink, Manifest, MetadataSource, NetworkPolicy, NowPlaying, Outcome,
+    async_trait,
 };
 use md5::{Digest, Md5};
 
@@ -38,11 +40,17 @@ impl LastFmConnector {
                 api_version: CONNECTOR_API_VERSION,
                 description: "Sends your scrobbles and now playing to Last.fm.".to_owned(),
                 homepage: Some("https://www.last.fm".to_owned()),
-                capabilities: vec![Capability::Listens],
+                capabilities: vec![
+                    Capability::Listens,
+                    Capability::ArtistMetadata,
+                    Capability::AlbumMetadata,
+                    Capability::Artwork,
+                ],
                 network: NetworkPolicy {
                     allowed_hosts: vec![
                         "ws.audioscrobbler.com".to_owned(),
                         "www.last.fm".to_owned(),
+                        "lastfm-img.freetls.fastly.net".to_owned(),
                     ],
                 },
                 server_config: ConfigSchema {
@@ -85,6 +93,14 @@ impl Connector for LastFmConnector {
     }
 
     fn account(&self) -> Option<&dyn AccountLinker> {
+        Some(self)
+    }
+
+    fn metadata(&self) -> Option<&dyn MetadataSource> {
+        Some(self)
+    }
+
+    fn artwork(&self) -> Option<&dyn ArtworkSource> {
         Some(self)
     }
 }
@@ -133,7 +149,10 @@ fn passthrough<T, U>(outcome: Outcome<T>) -> Outcome<U> {
     }
 }
 
-fn error_outcome(error: i64, message: &str) -> Outcome<serde_json::Value> {
+fn error_outcome(error: i64, message: &str, missing: bool) -> Outcome<serde_json::Value> {
+    if missing && error == 6 {
+        return Outcome::NotFound;
+    }
     match error {
         9 => Outcome::Unauthorized,
         11 | 16 | 29 => Outcome::RetryLater { after_secs: 60 },
@@ -146,7 +165,24 @@ fn error_outcome(error: i64, message: &str) -> Outcome<serde_json::Value> {
 async fn call(
     cx: &dyn Host,
     method: &str,
+    params: BTreeMap<String, String>,
+) -> Outcome<serde_json::Value> {
+    call_with(cx, method, params, false).await
+}
+
+async fn call_lookup(
+    cx: &dyn Host,
+    method: &str,
+    params: BTreeMap<String, String>,
+) -> Outcome<serde_json::Value> {
+    call_with(cx, method, params, true).await
+}
+
+async fn call_with(
+    cx: &dyn Host,
+    method: &str,
     mut params: BTreeMap<String, String>,
+    missing: bool,
 ) -> Outcome<serde_json::Value> {
     let Some(api_key) = api_key(cx) else {
         return message("Last.fm API key is not configured");
@@ -188,7 +224,7 @@ async fn call(
         return message(format!("Last.fm answered {}", response.status));
     };
     if let Some(error) = json["error"].as_i64() {
-        return error_outcome(error, json["message"].as_str().unwrap_or_default());
+        return error_outcome(error, json["message"].as_str().unwrap_or_default(), missing);
     }
     if (200..300).contains(&response.status) {
         Outcome::Found(json)
@@ -308,6 +344,135 @@ impl ListenSink for LastFmConnector {
             accepted: usize::try_from(accepted_total).unwrap_or(usize::MAX),
             rejected: usize::try_from(rejected_total).unwrap_or(usize::MAX),
         })
+    }
+}
+
+#[async_trait]
+impl MetadataSource for LastFmConnector {
+    async fn artist(&self, cx: &dyn Host, query: ArtistQuery) -> Outcome<ArtistMetadata> {
+        let mut params = BTreeMap::new();
+        if let Some(mbid) = &query.musicbrainz_id {
+            params.insert("mbid".to_owned(), mbid.clone());
+        } else {
+            params.insert("artist".to_owned(), query.name);
+        }
+        match call_lookup(cx, "artist.getInfo", params).await {
+            Outcome::Found(json) => {
+                let artist = &json["artist"];
+                let url = artist["url"].as_str().map(ToOwned::to_owned);
+                Outcome::Found(ArtistMetadata {
+                    musicbrainz_id: present(artist["mbid"].as_str()),
+                    bio: artist["bio"]["summary"].as_str().map(plain_text),
+                    external_ids: url.as_deref().map_or_else(Vec::new, |value| {
+                        vec![ExternalId {
+                            namespace: "lastfm".to_owned(),
+                            value: value.to_owned(),
+                        }]
+                    }),
+                    url,
+                })
+            }
+            other => passthrough(other),
+        }
+    }
+
+    async fn album(&self, cx: &dyn Host, query: AlbumQuery) -> Outcome<AlbumMetadata> {
+        let mut params = BTreeMap::new();
+        if let Some(mbid) = &query.musicbrainz_release_id {
+            params.insert("mbid".to_owned(), mbid.clone());
+        } else {
+            params.insert("artist".to_owned(), query.artist);
+            params.insert("album".to_owned(), query.title);
+        }
+        match call_lookup(cx, "album.getInfo", params).await {
+            Outcome::Found(json) => {
+                let album = &json["album"];
+                let url = album["url"].as_str().map(ToOwned::to_owned);
+                Outcome::Found(AlbumMetadata {
+                    musicbrainz_release_id: present(album["mbid"].as_str()),
+                    musicbrainz_release_group_id: None,
+                    description: album["wiki"]["summary"].as_str().map(plain_text),
+                    external_ids: url.as_deref().map_or_else(Vec::new, |value| {
+                        vec![ExternalId {
+                            namespace: "lastfm".to_owned(),
+                            value: value.to_owned(),
+                        }]
+                    }),
+                    url,
+                })
+            }
+            other => passthrough(other),
+        }
+    }
+}
+
+#[async_trait]
+impl ArtworkSource for LastFmConnector {
+    async fn album_artwork(
+        &self,
+        cx: &dyn Host,
+        query: ArtworkQuery,
+    ) -> Outcome<Vec<ArtworkCandidate>> {
+        let mut params = BTreeMap::new();
+        if let Some(mbid) = &query.musicbrainz_release_id {
+            params.insert("mbid".to_owned(), mbid.clone());
+        } else {
+            params.insert("artist".to_owned(), query.artist);
+            params.insert("album".to_owned(), query.title);
+        }
+        match call_lookup(cx, "album.getInfo", params).await {
+            Outcome::Found(json) => {
+                let best = json["album"]["image"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|image| {
+                        let url = image["#text"].as_str().filter(|url| !url.is_empty())?;
+                        let rank = size_rank(image["size"].as_str().unwrap_or_default());
+                        Some((rank, url))
+                    })
+                    .max_by_key(|(rank, _)| *rank);
+                match best {
+                    Some((rank, url)) => Outcome::Found(vec![ArtworkCandidate {
+                        url: url.to_owned(),
+                        score: rank.saturating_mul(20),
+                    }]),
+                    None => Outcome::NotFound,
+                }
+            }
+            other => passthrough(other),
+        }
+    }
+}
+
+fn present(value: Option<&str>) -> Option<String> {
+    value
+        .filter(|value| !value.is_empty())
+        .map(ToOwned::to_owned)
+}
+
+fn plain_text(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    let mut in_tag = false;
+    for character in value.chars() {
+        match character {
+            '<' => in_tag = true,
+            '>' => in_tag = false,
+            _ if !in_tag => out.push(character),
+            _ => {}
+        }
+    }
+    out.trim().to_owned()
+}
+
+fn size_rank(size: &str) -> u8 {
+    match size {
+        "mega" => 5,
+        "extralarge" => 4,
+        "large" => 3,
+        "medium" => 2,
+        "small" => 1,
+        _ => 0,
     }
 }
 
@@ -511,5 +676,115 @@ mod tests {
             })
         );
         assert_eq!(host.take_requests().len(), 2);
+    }
+
+    #[tokio::test]
+    async fn an_artist_lookup_returns_bio_and_ids() {
+        let host = host(vec![json(
+            200,
+            r#"{"artist":{"name":"Artist","mbid":"artist-mbid",
+                 "url":"https://www.last.fm/music/Artist",
+                 "bio":{"summary":"<a href=\"x\">Fake bio</a>"}}}"#,
+        )]);
+        let outcome = LastFmConnector::new()
+            .artist(
+                &host,
+                ArtistQuery {
+                    name: "Artist".to_owned(),
+                    musicbrainz_id: None,
+                },
+            )
+            .await;
+        let Outcome::Found(artist) = outcome else {
+            panic!("expected artist metadata");
+        };
+        assert_eq!(artist.musicbrainz_id.as_deref(), Some("artist-mbid"));
+        assert_eq!(artist.bio.as_deref(), Some("Fake bio"));
+        assert_eq!(
+            artist.url.as_deref(),
+            Some("https://www.last.fm/music/Artist")
+        );
+        assert_eq!(artist.external_ids.len(), 1);
+        assert_eq!(artist.external_ids[0].namespace, "lastfm");
+        let body = body(&host.take_requests()[0]);
+        assert!(body.contains("method=artist.getInfo"));
+        assert!(body.contains("artist=Artist"));
+    }
+
+    #[tokio::test]
+    async fn an_album_lookup_returns_description_and_mbid() {
+        let host = host(vec![json(
+            200,
+            r#"{"album":{"name":"Album","mbid":"album-mbid",
+                 "url":"https://www.last.fm/music/Artist/Album",
+                 "wiki":{"summary":"<p>Fake description</p>"}}}"#,
+        )]);
+        let outcome = LastFmConnector::new()
+            .album(
+                &host,
+                AlbumQuery {
+                    artist: "Artist".to_owned(),
+                    title: "Album".to_owned(),
+                    musicbrainz_release_id: None,
+                    musicbrainz_release_group_id: None,
+                },
+            )
+            .await;
+        let Outcome::Found(album) = outcome else {
+            panic!("expected album metadata");
+        };
+        assert_eq!(album.musicbrainz_release_id.as_deref(), Some("album-mbid"));
+        assert_eq!(album.description.as_deref(), Some("Fake description"));
+        let body = body(&host.take_requests()[0]);
+        assert!(body.contains("method=album.getInfo"));
+        assert!(body.contains("album=Album"));
+    }
+
+    #[tokio::test]
+    async fn artwork_uses_the_largest_image() {
+        let host = host(vec![json(
+            200,
+            r##"{"album":{"image":[
+                 {"#text":"small.jpg","size":"small"},
+                 {"#text":"","size":"extralarge"},
+                 {"#text":"mega.jpg","size":"mega"}]}}"##,
+        )]);
+        let outcome = LastFmConnector::new()
+            .album_artwork(
+                &host,
+                ArtworkQuery {
+                    artist: "Artist".to_owned(),
+                    title: "Album".to_owned(),
+                    musicbrainz_release_id: None,
+                    musicbrainz_release_group_id: None,
+                },
+            )
+            .await;
+        let Outcome::Found(candidates) = outcome else {
+            panic!("expected artwork candidates");
+        };
+        assert_eq!(candidates.len(), 1);
+        assert_eq!(candidates[0].url, "mega.jpg");
+        assert_eq!(candidates[0].score, 100);
+    }
+
+    #[tokio::test]
+    async fn an_unknown_artist_is_not_found() {
+        let host = host(vec![json(
+            200,
+            r#"{"error":6,"message":"The artist you supplied could not be found"}"#,
+        )]);
+        assert_eq!(
+            LastFmConnector::new()
+                .artist(
+                    &host,
+                    ArtistQuery {
+                        name: "Nobody".to_owned(),
+                        musicbrainz_id: None,
+                    },
+                )
+                .await,
+            Outcome::NotFound
+        );
     }
 }

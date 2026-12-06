@@ -1,0 +1,74 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT ar.id AS \"id!\", ar.name, ar.musicbrainz_id, i.bio, i.url\n               FROM artists ar\n               LEFT JOIN artist_info i ON i.artist_id = ar.id\n               WHERE ar.id > ?1 AND (i.fetched_at IS NULL OR i.fetched_at < ?2)\n                 AND EXISTS (SELECT 1 FROM library_artists la WHERE la.artist_id = ar.id)\n               ORDER BY ar.id LIMIT ?3",
+  "describe": {
+    "columns": [
+      {
+        "name": "id!",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "artists",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "name": "name",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "artists",
+            "name": "name"
+          }
+        }
+      },
+      {
+        "name": "musicbrainz_id",
+        "ordinal": 2,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "artists",
+            "name": "musicbrainz_id"
+          }
+        }
+      },
+      {
+        "name": "bio",
+        "ordinal": 3,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "artist_info",
+            "name": "bio"
+          }
+        }
+      },
+      {
+        "name": "url",
+        "ordinal": 4,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "artist_info",
+            "name": "url"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": [
+      false,
+      false,
+      true,
+      true,
+      true
+    ]
+  },
+  "hash": "8228856efd321878ee8ab970a1ee23c623a78329720a6dcb90d0b2a5f5ae2e85"
+}

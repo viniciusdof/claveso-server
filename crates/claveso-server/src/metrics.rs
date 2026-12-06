@@ -62,6 +62,7 @@ pub struct Metrics {
     artwork: opentelemetry::metrics::Counter<u64>,
     lyrics: opentelemetry::metrics::Counter<u64>,
     lyrics_remote: opentelemetry::metrics::Counter<u64>,
+    metadata: opentelemetry::metrics::Counter<u64>,
     streams: opentelemetry::metrics::Counter<u64>,
     transcodes: opentelemetry::metrics::Counter<u64>,
     connect_sockets: opentelemetry::metrics::UpDownCounter<i64>,
@@ -140,6 +141,10 @@ impl Metrics {
             lyrics_remote: meter
                 .u64_counter("claveso.lyrics.remote.lookups")
                 .with_description("Remote lyrics lookups, by connector and outcome")
+                .build(),
+            metadata: meter
+                .u64_counter("claveso.metadata.lookups")
+                .with_description("Remote metadata lookups, by kind, connector and outcome")
                 .build(),
             streams: meter
                 .u64_counter("claveso.streaming.requests")
@@ -313,6 +318,17 @@ impl Metrics {
             &[
                 opentelemetry::KeyValue::new("claveso.connector.id", connector.to_owned()),
                 opentelemetry::KeyValue::new("claveso.lyrics.outcome", outcome),
+            ],
+        );
+    }
+
+    pub fn metadata_lookup(&self, kind: &'static str, connector: &str, outcome: &'static str) {
+        self.metadata.add(
+            1,
+            &[
+                opentelemetry::KeyValue::new("claveso.metadata.kind", kind),
+                opentelemetry::KeyValue::new("claveso.connector.id", connector.to_owned()),
+                opentelemetry::KeyValue::new("claveso.metadata.outcome", outcome),
             ],
         );
     }

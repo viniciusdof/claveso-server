@@ -1,0 +1,38 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT description, url FROM album_info WHERE album_id = ?1",
+  "describe": {
+    "columns": [
+      {
+        "name": "description",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "album_info",
+            "name": "description"
+          }
+        }
+      },
+      {
+        "name": "url",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "album_info",
+            "name": "url"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      true,
+      true
+    ]
+  },
+  "hash": "35705068b80a66e78e5987804083fae4b6efdef6a453cad3fa64f2d62afc3607"
+}

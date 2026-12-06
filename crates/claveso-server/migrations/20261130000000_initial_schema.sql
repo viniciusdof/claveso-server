@@ -114,6 +114,34 @@ CREATE TABLE album_artists (
 
 CREATE INDEX album_artists_artist_id_idx ON album_artists (artist_id);
 
+CREATE TABLE external_ids (
+    entity_kind TEXT    NOT NULL CHECK (entity_kind IN ('artist', 'album')),
+    entity_id   INTEGER NOT NULL,
+    namespace   TEXT    NOT NULL,
+    value       TEXT    NOT NULL,
+    PRIMARY KEY (entity_kind, entity_id, namespace)
+) STRICT, WITHOUT ROWID;
+
+CREATE TABLE artist_info (
+    artist_id  INTEGER PRIMARY KEY REFERENCES artists (id) ON DELETE CASCADE,
+    bio        TEXT,
+    url        TEXT,
+    fetched_at INTEGER NOT NULL
+) STRICT;
+
+CREATE TABLE album_info (
+    album_id    INTEGER PRIMARY KEY REFERENCES albums (id) ON DELETE CASCADE,
+    description TEXT,
+    url         TEXT,
+    fetched_at  INTEGER NOT NULL
+) STRICT;
+
+CREATE TABLE album_artwork (
+    album_id   INTEGER PRIMARY KEY REFERENCES albums (id) ON DELETE CASCADE,
+    path       TEXT,
+    fetched_at INTEGER NOT NULL
+) STRICT;
+
 CREATE TABLE tracks (
     id                       INTEGER PRIMARY KEY,
     library_id               INTEGER NOT NULL REFERENCES libraries (id) ON DELETE CASCADE,

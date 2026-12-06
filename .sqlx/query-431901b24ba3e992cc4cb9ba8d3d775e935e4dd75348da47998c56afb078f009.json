@@ -1,6 +1,6 @@
 {
   "db_name": "SQLite",
-  "query": "SELECT t.id, t.title, t.duration_ms, t.album_id, al.title AS \"album_title?\",\n                      COALESCE(al.cover_path IS NOT NULL, 0) AS \"has_cover!: bool\",\n                      COALESCE((SELECT group_concat(ar.name, ', ' ORDER BY ta.position)\n                                FROM track_artists ta JOIN artists ar ON ar.id = ta.artist_id\n                                WHERE ta.track_id = t.id AND ta.role = 'artist'), '')\n                        AS \"artists!: String\"\n               FROM tracks t LEFT JOIN albums al ON al.id = t.album_id\n               WHERE t.id IN (SELECT value FROM json_each(?))",
+  "query": "SELECT t.id, t.title, t.duration_ms, t.album_id, al.title AS \"album_title?\",\n                      COALESCE(al.cover_path IS NOT NULL OR EXISTS (\n                         SELECT 1 FROM album_artwork aw\n                          WHERE aw.album_id = al.id AND aw.path IS NOT NULL\n                      ), 0) AS \"has_cover!: bool\",\n                      COALESCE((SELECT group_concat(ar.name, ', ' ORDER BY ta.position)\n                                FROM track_artists ta JOIN artists ar ON ar.id = ta.artist_id\n                                WHERE ta.track_id = t.id AND ta.role = 'artist'), '')\n                        AS \"artists!: String\"\n               FROM tracks t LEFT JOIN albums al ON al.id = t.album_id\n               WHERE t.id IN (SELECT value FROM json_each(?))",
   "describe": {
     "columns": [
       {
@@ -84,5 +84,5 @@
       false
     ]
   },
-  "hash": "7996bca53f1619920e424d30867f3aa511c6d898f3604a462a42dc8e78c67047"
+  "hash": "431901b24ba3e992cc4cb9ba8d3d775e935e4dd75348da47998c56afb078f009"
 }
