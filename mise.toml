@@ -3,7 +3,7 @@ rust = { version = "1.100.1", profile = "default", components = [
     "rustfmt",
     "clippy",
     "llvm-tools-preview",
-] }
+], mr_boxington = true }
 just = "1.59.0"
 hk = "2.14.0"
 cargo-deny = "0.22.2"
@@ -21,4 +21,5 @@ deno = "2.9.8"
 "cargo:sqlx-cli" = { version = "0.9.1", default-features = "false", features = "sqlite" }
 ffmpeg = "9.1.0"
 "aqua:tailwindlabs/tailwindcss" = "4.3.5"
+mr-boxington = "2.0.1"
 pitchfork = "2.37.0"
