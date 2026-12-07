@@ -263,7 +263,13 @@ Deno.test("web pages work in Chromium", async (t) => {
             await page.evaluate(() =>
                 document.querySelector('form[action="/sign-out"] button').click()
             );
-            await page.waitForSelector('form[action="/sign-in"]');
+            await waitFor(
+                page,
+                "the sign-in form",
+                () =>
+                    document.readyState === "complete" &&
+                    !!document.querySelector('form[action="/sign-in"] input[name="username"]'),
+            );
             await setInput(page, 'input[name="username"]', "alice");
             await setInput(page, 'input[name="password"]', "password1");
             await submitForm(page, 'form[action="/sign-in"]');
@@ -287,7 +293,13 @@ Deno.test("web pages work in Chromium", async (t) => {
             await page.evaluate(() =>
                 document.querySelector('form[action="/sign-out"] button').click()
             );
-            await page.waitForSelector('form[action="/sign-in"]');
+            await waitFor(
+                page,
+                "the sign-in form",
+                () =>
+                    document.readyState === "complete" &&
+                    !!document.querySelector('form[action="/sign-in"] input[name="username"]'),
+            );
             await setInput(page, 'input[name="username"]', "root");
             await setInput(page, 'input[name="password"]', "password1");
             await submitForm(page, 'form[action="/sign-in"]');
@@ -392,7 +404,7 @@ Deno.test("web pages work in Chromium", async (t) => {
         assertEquals(errors, [], `unexpected browser errors: ${errors.join("\n")}`);
     } finally {
         await browser.close();
-        await Deno.remove(profile, { recursive: true });
+        await Deno.remove(profile, { recursive: true }).catch(() => {});
         await server.stop();
     }
 });
