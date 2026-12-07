@@ -17,6 +17,10 @@ RUN apt-get update \
 
 COPY --from=build /src/target/release/claveso-server /usr/local/bin/claveso-server
 COPY --from=build /src/LICENSE /usr/local/share/claveso/LICENSE
+COPY --from=build /src/THIRD_PARTY_LICENSES.html /usr/local/share/claveso/
+COPY --from=build /src/crates/claveso-server/static/vendor/*.txt /usr/local/share/claveso/licenses/
+COPY --from=build /src/crates/claveso-protocol/LICENSE /usr/local/share/claveso/licenses/MIT-claveso-protocol.txt
+COPY --from=build /src/crates/claveso-connector/LICENSE /usr/local/share/claveso/licenses/MIT-claveso-connector.txt
 
 ENV CLAVESO_SERVER_HOST=0.0.0.0 \
     CLAVESO_STORAGE_DATA_DIR=/data

@@ -9,7 +9,7 @@ port=3000
 cleanup() { "$runtime" rm -f "$name" >/dev/null 2>&1 || true; }
 trap cleanup EXIT
 
-"$runtime" run --rm --entrypoint test "$image" -r /usr/local/share/claveso/LICENSE
+"$runtime" run --rm --entrypoint sh "$image" -c 'test -r /usr/local/share/claveso/LICENSE && test -r /usr/local/share/claveso/THIRD_PARTY_LICENSES.html && test -r /usr/local/share/claveso/licenses/alpine-3.17.6-MIT.txt'
 "$runtime" run --rm --entrypoint ffmpeg "$image" -version >/dev/null
 uid=$("$runtime" run --rm --entrypoint id "$image")
 grep -q 'uid=10001' <<<"$uid"

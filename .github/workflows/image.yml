@@ -9,6 +9,9 @@ on:
       - .dockerignore
       - Cargo.toml
       - Cargo.lock
+      - about.toml
+      - about.hbs
+      - THIRD_PARTY_LICENSES.html
       - claveso.toml.example
       - crates/**
       - scripts/**

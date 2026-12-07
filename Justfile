@@ -56,6 +56,22 @@ toolchain-check:
         exit 1
     }
 
+# Regenerate the bundled third-party license listing.
+licenses:
+    cargo about generate about.hbs -o THIRD_PARTY_LICENSES.html
+    perl -pi -e 's/\r//g' THIRD_PARTY_LICENSES.html
+
+# Fail if the bundled third-party license listing is stale.
+licenses-check:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    cargo about generate about.hbs -o target/THIRD_PARTY_LICENSES.html
+    perl -pi -e 's/\r//g' target/THIRD_PARTY_LICENSES.html
+    cmp -s target/THIRD_PARTY_LICENSES.html THIRD_PARTY_LICENSES.html || {
+        echo "THIRD_PARTY_LICENSES.html is stale: run just licenses" >&2
+        exit 1
+    }
+
 # Spell-check sources, comments, and identifiers.
 spell:
     typos
@@ -138,7 +154,7 @@ audit:
 pre-commit: fmt-check lint spell
 
 # Required gate, run by pre-push.
-ci: fmt-check lint spell css-check toolchain-check unused-deps db-check test build test-browser doc audit
+ci: fmt-check lint spell css-check toolchain-check unused-deps db-check test build licenses-check test-browser doc audit
 
 # Preview unreleased changelog notes.
 changelog:

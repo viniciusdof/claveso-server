@@ -1,1 +1,3 @@
 * text=auto eol=lf
+THIRD_PARTY_LICENSES.html linguist-vendored
+about.hbs linguist-detectable=false

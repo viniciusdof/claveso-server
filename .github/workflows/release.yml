@@ -114,10 +114,13 @@ jobs:
       - name: Package the binary
         run: |
           set -euo pipefail
-          mkdir -p dist
-          cp "${{ matrix.binary }}" LICENSE claveso.toml.example dist/
+          mkdir -p dist/licenses
+          cp "${{ matrix.binary }}" LICENSE claveso.toml.example THIRD_PARTY_LICENSES.html dist/
+          cp crates/claveso-protocol/LICENSE dist/licenses/MIT-claveso-protocol.txt
+          cp crates/claveso-connector/LICENSE dist/licenses/MIT-claveso-connector.txt
+          cp crates/claveso-server/static/vendor/*.txt dist/licenses/
           tar -czf "claveso_${REF#v}_${{ matrix.artifact }}.tar.gz" \
-            -C dist claveso-server LICENSE claveso.toml.example
+            -C dist claveso-server LICENSE THIRD_PARTY_LICENSES.html licenses claveso.toml.example
       - name: Upload the tarball to the draft release
         if: env.PUBLISH == 'true'
         env:
