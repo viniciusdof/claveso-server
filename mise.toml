@@ -21,5 +21,8 @@ deno = "2.9.8"
 "cargo:sqlx-cli" = { version = "0.9.1", default-features = "false", features = "sqlite" }
 ffmpeg = "9.1.0"
 "aqua:tailwindlabs/tailwindcss" = "4.3.5"
+jactionlint = "2.7.1"
+shellcheck = "0.12.0"
+zizmor = "1.33.1"
 mr-boxington = "2.0.1"
 pitchfork = "2.37.0"

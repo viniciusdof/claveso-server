@@ -24,10 +24,13 @@ fmt-check:
     taplo fmt --check
     deno fmt --check
 
-# Clippy and Deno lint; warnings are errors.
+# Clippy, Deno, workflow and shell lint; warnings are errors.
 lint:
     cargo clippy --all-targets --all-features -- -D warnings
     deno lint
+    jactionlint
+    zizmor --offline .github
+    shellcheck scripts/*.sh
 
 # Compile the web stylesheet with the Tailwind standalone CLI.
 css *args:
@@ -200,6 +203,10 @@ release-pr version="":
     read -r -p "Open the release PR for $tag? [y/N] " answer
     [ "$answer" = "y" ] || exit 1
     git push --force origin "origin/main:refs/heads/release/$tag"
+
+# Move pinned GitHub Actions to their latest release allowed by .github/jactionlint.yaml.
+actions-update:
+    GITHUB_TOKEN="${GITHUB_TOKEN:-$(gh auth token)}" jactionlint update --apply
 
 # Check that a tag matches the Cargo.toml and Cargo.lock versions.
 release-check tag:

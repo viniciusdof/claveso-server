@@ -1,0 +1,4 @@
+update:
+  cooldown-days: 7
+  freeze: true
+  exclude-prereleases: true
