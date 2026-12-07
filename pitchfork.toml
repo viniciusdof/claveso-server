@@ -1,0 +1,13 @@
+#:schema https://pitchfork.jdx.dev/schema.json
+namespace = "claveso"
+
+[daemons.otel]
+run = "exec podman run --rm --replace --name claveso-otel -p 3001:3000 -p 4318:4318 docker.io/grafana/otel-lgtm:0.42.0@sha256:4985d774edb38c05314eb517b929af7464340d8e025e4aff789d395ca74281f1"
+ready_http = { url = "http://127.0.0.1:3001/api/health", timeout = "180s" }
+
+[daemons.server]
+run = "cargo run -p claveso-server"
+mise = true
+env_file = [".env"]
+depends = ["otel"]
+ready_http = { url = "http://127.0.0.1:3000/readyz", timeout = "600s" }

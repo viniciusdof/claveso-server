@@ -134,11 +134,23 @@ image-smoke image="claveso":
 
 # Start a local Grafana + Tempo + Prometheus stack.
 otel-up:
-    podman compose -f compose.yaml up -d
+    pitchfork start otel
 
 # Stop the local observability stack.
 otel-down:
-    podman compose -f compose.yaml down
+    pitchfork stop otel
+
+# Start the server and the observability stack in the background, waiting until both are ready.
+dev:
+    pitchfork start server
+
+# Stop every background service of this project.
+dev-stop:
+    pitchfork stop --local
+
+# Follow the logs of a background service.
+logs name="server":
+    pitchfork logs {{name}} --tail
 
 # Build API docs
 [env("RUSTDOCFLAGS", "-D warnings")]

@@ -1,8 +1,0 @@
-name: claveso-dev
-
-services:
-  otel:
-    image: docker.io/grafana/otel-lgtm:latest
-    ports:
-      - "3001:3000"
-      - "4318:4318"
