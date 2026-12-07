@@ -102,6 +102,17 @@ impl FakeConnector {
                             Some(serde_json::json!("accepted")),
                         ),
                         field(
+                            "now_playing",
+                            "Now playing outcome",
+                            ConfigFieldKind::Select {
+                                options: vec![
+                                    option("found", "Found"),
+                                    option("unauthorized", "Unauthorized"),
+                                ],
+                            },
+                            Some(serde_json::json!("found")),
+                        ),
+                        field(
                             "lyrics",
                             "Lyrics",
                             ConfigFieldKind::Select {
@@ -223,11 +234,14 @@ impl Connector for FakeConnector {
 impl ListenSink for FakeConnector {
     async fn now_playing(
         &self,
-        _cx: &dyn Host,
+        cx: &dyn Host,
         _account: &Account,
         _now_playing: NowPlaying,
     ) -> Outcome<()> {
-        Outcome::Found(())
+        match cx.server_config()["now_playing"].as_str() {
+            Some("unauthorized") => Outcome::Unauthorized,
+            _ => Outcome::Found(()),
+        }
     }
 
     async fn submit(

@@ -40,6 +40,25 @@ struct Inner {
     started: broadcast::Sender<StartedTrack>,
     cancel: CancellationToken,
     tasks: TaskTracker,
+    open: Mutex<OpenSockets>,
+}
+
+#[derive(Default)]
+struct OpenSockets {
+    devices: HashMap<i64, usize>,
+    users: HashMap<i64, usize>,
+}
+
+pub struct SocketSlot {
+    connect: ConnectService,
+    user_id: i64,
+    device_id: i64,
+}
+
+impl Drop for SocketSlot {
+    fn drop(&mut self) {
+        self.connect.close_socket(self.user_id, self.device_id);
+    }
 }
 
 impl std::fmt::Debug for ConnectService {
@@ -152,7 +171,40 @@ impl ConnectService {
             started: broadcast::channel(STARTED_BUFFER).0,
             cancel: CancellationToken::new(),
             tasks: TaskTracker::new(),
+            open: Mutex::new(OpenSockets::default()),
         }))
+    }
+
+    pub fn open_socket(&self, user_id: i64, device_id: i64) -> Option<SocketSlot> {
+        let mut open = self.0.open.lock().unwrap_or_else(PoisonError::into_inner);
+        if open.devices.get(&device_id).copied().unwrap_or(0) >= super::MAX_SOCKETS_PER_DEVICE
+            || open.users.get(&user_id).copied().unwrap_or(0) >= super::MAX_SOCKETS_PER_USER
+        {
+            return None;
+        }
+        *open.devices.entry(device_id).or_default() += 1;
+        *open.users.entry(user_id).or_default() += 1;
+        Some(SocketSlot {
+            connect: self.clone(),
+            user_id,
+            device_id,
+        })
+    }
+
+    fn close_socket(&self, user_id: i64, device_id: i64) {
+        let mut open = self.0.open.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(count) = open.devices.get_mut(&device_id) {
+            *count -= 1;
+            if *count == 0 {
+                open.devices.remove(&device_id);
+            }
+        }
+        if let Some(count) = open.users.get_mut(&user_id) {
+            *count -= 1;
+            if *count == 0 {
+                open.users.remove(&user_id);
+            }
+        }
     }
 
     /// Tracks that start playing, for the listens worker; best effort.

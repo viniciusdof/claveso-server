@@ -1,4 +1,5 @@
 use axum::extract::{State, WebSocketUpgrade};
+use axum::http::StatusCode;
 use axum::response::Response;
 use claveso_protocol::ApiErrorResponse;
 use tracing::Instrument as _;
@@ -17,7 +18,8 @@ use crate::state::AppState;
     security(("bearer_auth" = [])),
     responses(
         (status = 101, description = "Switched to WebSocket"),
-        (status = 401, description = "Missing, invalid or revoked token", body = ApiErrorResponse)
+        (status = 401, description = "Missing, invalid or revoked token", body = ApiErrorResponse),
+        (status = 503, description = "Too many open sockets for this device or user", body = ApiErrorResponse)
     )
 )]
 pub async fn connect(
@@ -25,6 +27,16 @@ pub async fn connect(
     user: AuthUser,
     upgrade: WebSocketUpgrade,
 ) -> Result<Response, HttpError> {
+    let slot = state
+        .connect()
+        .open_socket(user.user_id, user.device_id)
+        .ok_or_else(|| {
+            HttpError::new(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "too_many_sockets",
+                "Too many open sockets for this account",
+            )
+        })?;
     let (name, shared) = state
         .auth()
         .devices(user.user_id)
@@ -38,10 +50,16 @@ pub async fn connect(
         );
     let connect = state.connect().clone();
     let request_span = tracing::Span::current();
-    Ok(upgrade.max_message_size(1 << 20).on_upgrade(move |socket| {
-        let serve = crate::connect::serve(connect.clone(), socket, user, name, shared);
-        connect.track(serve.instrument(request_span))
-    }))
+    Ok(upgrade
+        .max_message_size(1 << 20)
+        .max_frame_size(1 << 20)
+        .on_upgrade(move |socket| {
+            let serve = crate::connect::serve(connect.clone(), socket, user, name, shared);
+            connect.track(async move {
+                let _slot = slot;
+                serve.instrument(request_span).await;
+            })
+        }))
 }
 
 #[cfg(test)]
@@ -62,6 +80,7 @@ mod tests {
     use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
 
     use crate::config::Config;
+    use crate::connect::{MAX_COMMANDS_PER_SECOND, MAX_SOCKETS_PER_DEVICE, MAX_SOCKETS_PER_USER};
 
     use crate::db::Database;
     use crate::http::build_router;
@@ -139,14 +158,24 @@ mod tests {
     }
 
     async fn open(url: &str, token: &str, player: bool) -> (Ws, ServerMessage) {
+        let mut ws = connect_ws(url, token).await.unwrap();
+        send(&mut ws, &ClientMessage::Hello { player }).await;
+        let welcome = recv(&mut ws).await;
+        (ws, welcome)
+    }
+
+    async fn try_open(url: &str, token: &str) -> bool {
+        connect_ws(url, token).await.is_ok()
+    }
+
+    async fn connect_ws(url: &str, token: &str) -> Result<Ws, tungstenite::Error> {
         let mut request = url.into_client_request().unwrap();
         request
             .headers_mut()
             .insert("authorization", format!("Bearer {token}").parse().unwrap());
-        let (mut ws, _) = tokio_tungstenite::connect_async(request).await.unwrap();
-        send(&mut ws, &ClientMessage::Hello { player }).await;
-        let welcome = recv(&mut ws).await;
-        (ws, welcome)
+        tokio_tungstenite::connect_async(request)
+            .await
+            .map(|(ws, _)| ws)
     }
 
     async fn send(ws: &mut Ws, message: &ClientMessage) {
@@ -392,6 +421,75 @@ mod tests {
             next(&mut phone, Duration::from_millis(300)).await.is_none(),
             "the device is still connected through its other socket"
         );
+    }
+
+    #[tokio::test]
+    async fn a_device_cannot_open_unbounded_sockets() {
+        let f = fixture(30).await;
+        let mut sockets = Vec::new();
+        for _ in 0..MAX_SOCKETS_PER_DEVICE {
+            sockets.push(open(&f.url, &f.phone, true).await.0);
+        }
+        assert!(
+            !try_open(&f.url, &f.phone).await,
+            "the cap refuses one more socket"
+        );
+
+        let mut first = sockets.remove(0);
+        first.close(None).await.unwrap();
+        let mut reopened = false;
+        for _ in 0..20 {
+            if try_open(&f.url, &f.phone).await {
+                reopened = true;
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert!(reopened, "a closed socket frees its slot");
+    }
+
+    #[tokio::test]
+    async fn the_account_cap_counts_sockets_across_devices() {
+        let f = fixture(30).await;
+        let connect = f.state.connect();
+        let slots: Vec<_> = (0..MAX_SOCKETS_PER_USER)
+            .map(|n| {
+                let device = 100 + i64::try_from(n).unwrap();
+                connect.open_socket(1, device).expect("a free slot")
+            })
+            .collect();
+        assert!(
+            connect.open_socket(1, 100).is_none(),
+            "the account cap refuses one more socket"
+        );
+        drop(slots);
+        assert!(
+            connect.open_socket(1, 100).is_some(),
+            "closed sockets free their slots"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_socket_cannot_flood_commands() {
+        let f = fixture(30).await;
+        let (mut phone, _) = open(&f.url, &f.phone, true).await;
+        for id in 1..=u64::from(MAX_COMMANDS_PER_SECOND) + 5 {
+            let volume = SessionCommand::SetVolume { volume: 50 };
+            command(&mut phone, id, None, volume).await;
+        }
+
+        let mut limited = false;
+        for _ in 0..=MAX_COMMANDS_PER_SECOND + 5 {
+            let Some(Message::Text(text)) = next(&mut phone, Duration::from_secs(2)).await else {
+                break;
+            };
+            let message: ServerMessage = serde_json::from_str(&text).unwrap();
+            if matches!(&message, ServerMessage::Rejected { code, .. } if code == "rate_limited") {
+                limited = true;
+                break;
+            }
+        }
+        assert!(limited, "flooding commands is refused");
     }
 
     #[tokio::test]

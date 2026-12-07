@@ -1,6 +1,9 @@
+use std::num::NonZeroU32;
+
 use axum::extract::ws::{CloseFrame, Message, Utf8Bytes, WebSocket, close_code};
 use claveso_protocol::connect::{HELLO_TIMEOUT, IDLE_TIMEOUT, PING_INTERVAL};
 use claveso_protocol::{ClientMessage, Id, ServerMessage};
+use governor::{Quota, RateLimiter};
 use tokio::sync::broadcast;
 use tokio::sync::broadcast::error::RecvError;
 use tokio::time::{Instant, interval, timeout};
@@ -13,6 +16,10 @@ use crate::auth::{AuthUser, LAST_SEEN_RESOLUTION};
     name = "connect.socket",
     skip_all,
     fields(user_id = user.user_id, device_id = user.device_id)
+)]
+#[allow(
+    clippy::too_many_lines,
+    reason = "the select loop reads as one socket state machine"
 )]
 pub async fn serve(
     connect: ConnectService,
@@ -41,6 +48,9 @@ pub async fn serve(
     let mut ping = interval(PING_INTERVAL);
     let mut last_heard = Instant::now();
     let mut last_touched = Instant::now();
+    let commands = RateLimiter::direct(Quota::per_second(
+        NonZeroU32::new(super::MAX_COMMANDS_PER_SECOND).unwrap_or(NonZeroU32::MIN),
+    ));
 
     if let Some(mut attached) = reattach(&connect, &mut socket, device_id, &mut personal).await {
         loop {
@@ -66,11 +76,24 @@ pub async fn serve(
                     }
                     let reply = match message {
                         Message::Text(text) => match serde_json::from_str::<ClientMessage>(&text) {
-                            Ok(ClientMessage::Command { id, expected_seq, command }) => Some(
-                                connect
-                                    .command(user_id, device_id, id, expected_seq, command)
-                                    .await,
-                            ),
+                            Ok(ClientMessage::Command { id, expected_seq, command }) => {
+                                Some(if commands.check().is_err() {
+                                    connect.metrics().connect_command(
+                                        super::machine::command_name(&command),
+                                        "rate_limited",
+                                    );
+                                    rejected(
+                                        connect.seq(device_id),
+                                        Some(id),
+                                        "rate_limited",
+                                        "Too many commands",
+                                    )
+                                } else {
+                                    connect
+                                        .command(user_id, device_id, id, expected_seq, command)
+                                        .await
+                                })
+                            }
                             Ok(ClientMessage::Hello { .. }) => {
                                 Some(invalid(connect.seq(device_id), "already joined"))
                             }
@@ -172,13 +195,17 @@ async fn hello(socket: &mut WebSocket) -> Option<bool> {
     }
 }
 
-fn invalid(seq: u64, message: &str) -> Utf8Bytes {
+fn rejected(seq: u64, id: Option<u64>, code: &str, message: &str) -> Utf8Bytes {
     frame(&ServerMessage::Rejected {
-        id: None,
-        code: "invalid_message".to_owned(),
+        id,
+        code: code.to_owned(),
         message: message.to_owned(),
         seq,
     })
+}
+
+fn invalid(seq: u64, message: &str) -> Utf8Bytes {
+    rejected(seq, None, "invalid_message", message)
 }
 
 async fn close(socket: &mut WebSocket, code: u16, reason: &'static str) {

@@ -15,6 +15,7 @@ use tokio::sync::{Notify, broadcast};
 use tokio::time::MissedTickBehavior;
 use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
+use tracing::Instrument as _;
 
 use crate::connect::StartedTrack;
 use crate::connectors::ConnectorsService;
@@ -71,8 +72,14 @@ struct Inner {
     cancel: CancellationToken,
     tasks: TaskTracker,
     wake: Notify,
-    /// Newest now-playing start seen per user and connector.
-    latest: Mutex<HashMap<(i64, String), i64>>,
+    playing: Mutex<HashMap<i64, Playing>>,
+    playing_wake: Notify,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Playing {
+    track_id: i64,
+    started_at_ms: i64,
 }
 
 impl std::fmt::Debug for ListensService {
@@ -103,7 +110,8 @@ impl ListensService {
             cancel: CancellationToken::new(),
             tasks: TaskTracker::new(),
             wake: Notify::new(),
-            latest: Mutex::new(HashMap::new()),
+            playing: Mutex::new(HashMap::new()),
+            playing_wake: Notify::new(),
         }))
     }
 
@@ -218,6 +226,10 @@ impl ListensService {
 
     /// Drains due rows, then reports now-playing events, until shutdown.
     pub fn start(&self, started: broadcast::Receiver<StartedTrack>) {
+        let worker = self.clone();
+        self.0
+            .tasks
+            .spawn(async move { worker.now_playing().await });
         let service = self.clone();
         self.0.tasks.spawn(async move {
             let mut ticks = tokio::time::interval(DRAIN_INTERVAL);
@@ -230,10 +242,7 @@ impl ListensService {
                     () = service.0.wake.notified() => service.drain().await,
                     event = started.recv(), if listening => {
                         match event {
-                            Ok(event) => {
-                                let now_playing = service.clone();
-                                service.0.tasks.spawn(async move { now_playing.report(event).await });
-                            }
+                            Ok(event) => service.queue_now_playing(&event),
                             Err(broadcast::error::RecvError::Lagged(_)) => {}
                             Err(broadcast::error::RecvError::Closed) => listening = false,
                         }
@@ -503,7 +512,114 @@ impl ListensService {
         }
     }
 
-    async fn report(&self, started: StartedTrack) {
+    fn queue_now_playing(&self, started: &StartedTrack) {
+        let mut playing = self
+            .0
+            .playing
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        for &user_id in &started.user_ids {
+            let slot = Playing {
+                track_id: started.track_id,
+                started_at_ms: started.started_at_ms,
+            };
+            if playing
+                .get(&user_id)
+                .is_none_or(|seen| seen.started_at_ms <= slot.started_at_ms)
+            {
+                playing.insert(user_id, slot);
+            }
+        }
+        drop(playing);
+        self.0.playing_wake.notify_one();
+    }
+
+    fn take_now_playing(&self) -> Vec<(i64, Playing)> {
+        self.0
+            .playing
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .drain()
+            .collect()
+    }
+
+    async fn now_playing(&self) {
+        loop {
+            tokio::select! {
+                () = self.0.cancel.cancelled() => return,
+                () = self.0.playing_wake.notified() => self.report_now_playing().await,
+            }
+        }
+    }
+
+    #[tracing::instrument(name = "listens.now_playing", skip_all, fields(users = tracing::field::Empty))]
+    async fn report_now_playing(&self) {
+        let pending = self.take_now_playing();
+        if pending.is_empty() {
+            return;
+        }
+        tracing::Span::current().record("users", pending.len());
+        let mut tracks: HashMap<i64, Option<TrackRef>> = HashMap::new();
+        let mut reports = tokio::task::JoinSet::new();
+        for (user_id, started) in pending {
+            let cached = tracks.get(&started.track_id).cloned();
+            let track = if let Some(cached) = cached {
+                cached
+            } else {
+                let fetched = self.fetch_track(started.track_id).await;
+                tracks.insert(started.track_id, fetched.clone());
+                fetched
+            };
+            let Some(track) = track else {
+                continue;
+            };
+            let now_playing = NowPlaying {
+                track,
+                started_at_ms: started.started_at_ms,
+            };
+            let service = self.clone();
+            reports.spawn(
+                async move { service.report_to_connectors(user_id, now_playing).await }
+                    .instrument(tracing::Span::current()),
+            );
+        }
+        while reports.join_next().await.is_some() {}
+    }
+
+    async fn report_to_connectors(&self, user_id: i64, now_playing: NowPlaying) {
+        for connector_id in self.0.connectors.listen_connectors() {
+            let Some(account) = self.account(user_id, &connector_id).await else {
+                continue;
+            };
+            match self
+                .0
+                .connectors
+                .now_playing(&connector_id, &account, now_playing.clone())
+                .await
+            {
+                Ok(Outcome::Unauthorized) => {
+                    let paused = self
+                        .0
+                        .connectors
+                        .mark_needs_relink(
+                            user_id,
+                            &connector_id,
+                            "the service rejected the credentials",
+                        )
+                        .await;
+                    if let Err(err) = paused {
+                        tracing::warn!(connector = connector_id, error = %err, "cannot pause a broken account");
+                    }
+                }
+                Ok(_) => {}
+                Err(err) => {
+                    tracing::debug!(connector = connector_id, error = %err, "now playing not sent");
+                }
+            }
+        }
+    }
+
+    async fn fetch_track(&self, track_id: i64) -> Option<TrackRef> {
         let row = sqlx::query!(
             r#"SELECT t.title, t.duration_ms, t.isrc, t.musicbrainz_recording_id,
                       t.track_number, al.title AS "album?",
@@ -513,63 +629,25 @@ impl ListensService {
                         ORDER BY ta.position LIMIT 1) AS "artist?"
                FROM tracks t LEFT JOIN albums al ON al.id = t.album_id
               WHERE t.id = ?"#,
-            started.track_id,
+            track_id,
         )
         .with_operation("SELECT", "tracks")
         .fetch_optional(self.0.db.pool())
         .await;
         let Ok(Some(row)) = row else {
-            return;
+            return None;
         };
-        let now_playing = NowPlaying {
-            track: TrackRef {
-                title: row.title,
-                artist: row.artist.unwrap_or_default(),
-                album: row.album,
-                duration_ms: row.duration_ms,
-                musicbrainz_recording_id: row.musicbrainz_recording_id,
-                isrc: row.isrc,
-                track_number: row
-                    .track_number
-                    .and_then(|number| u32::try_from(number).ok()),
-            },
-            started_at_ms: started.started_at_ms,
-        };
-        for user_id in started.user_ids {
-            for connector_id in self.0.connectors.listen_connectors() {
-                if !self.is_latest(user_id, &connector_id, started.started_at_ms) {
-                    continue;
-                }
-                let Some(account) = self.account(user_id, &connector_id).await else {
-                    continue;
-                };
-                match self
-                    .0
-                    .connectors
-                    .now_playing(&connector_id, &account, now_playing.clone())
-                    .await
-                {
-                    Ok(Outcome::Unauthorized) => {
-                        let paused = self
-                            .0
-                            .connectors
-                            .mark_needs_relink(
-                                user_id,
-                                &connector_id,
-                                "the service rejected the credentials",
-                            )
-                            .await;
-                        if let Err(err) = paused {
-                            tracing::warn!(connector = connector_id, error = %err, "cannot pause a broken account");
-                        }
-                    }
-                    Ok(_) => {}
-                    Err(err) => {
-                        tracing::debug!(connector = connector_id, error = %err, "now playing not sent");
-                    }
-                }
-            }
-        }
+        Some(TrackRef {
+            title: row.title,
+            artist: row.artist.unwrap_or_default(),
+            album: row.album,
+            duration_ms: row.duration_ms,
+            musicbrainz_recording_id: row.musicbrainz_recording_id,
+            isrc: row.isrc,
+            track_number: row
+                .track_number
+                .and_then(|number| u32::try_from(number).ok()),
+        })
     }
 
     async fn account(&self, user_id: i64, connector_id: &str) -> Option<Account> {
@@ -586,16 +664,6 @@ impl ListensService {
                 None
             }
         }
-    }
-
-    fn is_latest(&self, user_id: i64, connector_id: &str, started_at_ms: i64) -> bool {
-        let mut latest = self.0.latest.lock().unwrap_or_else(PoisonError::into_inner);
-        let key = (user_id, connector_id.to_owned());
-        if latest.get(&key).is_some_and(|seen| *seen > started_at_ms) {
-            return false;
-        }
-        latest.insert(key, started_at_ms);
-        true
     }
 }
 
@@ -643,6 +711,72 @@ mod tests {
         assert_eq!(backoff_ms(40, 0), 3_600_000);
         let jittered = backoff_ms(0, u64::MAX);
         assert!((30_000..=45_000).contains(&jittered), "{jittered}");
+    }
+
+    #[tokio::test]
+    async fn now_playing_bursts_coalesce_to_the_newest_start_per_user() {
+        let fixture = fixture().await;
+        let service = fixture.state.listens();
+        let started = |track_id, started_at_ms| StartedTrack {
+            user_ids: vec![fixture.user],
+            track_id,
+            started_at_ms,
+        };
+
+        service.queue_now_playing(&started(1, 10));
+        service.queue_now_playing(&started(2, 20));
+        service.queue_now_playing(&started(1, 15));
+
+        assert_eq!(
+            service.take_now_playing(),
+            vec![(
+                fixture.user,
+                Playing {
+                    track_id: 2,
+                    started_at_ms: 20
+                }
+            )]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_started_track_reaches_the_linked_account() {
+        let fixture = fixture().await;
+        let mut config = serde_json::Map::new();
+        config.insert("now_playing".to_owned(), serde_json::json!("unauthorized"));
+        fixture
+            .state
+            .connectors()
+            .set_server_config("fake", &config)
+            .await
+            .unwrap();
+        let (events, started) = broadcast::channel(8);
+        fixture.state.listens().start(started);
+        events
+            .send(StartedTrack {
+                user_ids: vec![fixture.user],
+                track_id: fixture.track,
+                started_at_ms: 1,
+            })
+            .unwrap();
+
+        let mut reached = false;
+        for _ in 0..40 {
+            let status: String = sqlx::query_scalar(
+                "SELECT status FROM connector_accounts WHERE user_id = ? AND connector_id = 'fake'",
+            )
+            .bind(fixture.user)
+            .fetch_one(fixture.state.db().pool())
+            .await
+            .unwrap();
+            if status == "needs_relink" {
+                reached = true;
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        fixture.state.listens().shutdown().await;
+        assert!(reached, "the now-playing event reaches the connector");
     }
 
     struct Fixture {
