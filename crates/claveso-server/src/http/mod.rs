@@ -8,23 +8,29 @@ pub mod health;
 pub mod history;
 pub mod info;
 pub mod libraries;
+pub mod limits;
 pub mod listens;
 pub mod observe;
 pub mod playlists;
+pub mod serve;
 pub mod session;
 pub mod streaming;
 
+use std::time::Duration;
+
+use axum::extract::DefaultBodyLimit;
 use axum::http::HeaderValue;
 use axum::middleware;
 use axum::routing::get;
 use axum::{Json, Router};
 use claveso_protocol::{ApiError, ApiErrorResponse, FieldError};
+use tower::limit::ConcurrencyLimitLayer;
 use tower_http::compression::predicate::{NotForContentType, Predicate as _};
 use tower_http::compression::{CompressionLayer, DefaultPredicate};
 use tower_http::cors::{AllowOrigin, CorsLayer};
 use utoipa::openapi::security::{HttpAuthScheme, HttpBuilder, SecurityScheme};
 use utoipa::{Modify, OpenApi};
-use utoipa_axum::router::OpenApiRouter;
+use utoipa_axum::router::{OpenApiRouter, UtoipaMethodRouterExt as _};
 use utoipa_axum::routes;
 use utoipa_scalar::{Scalar, Servable as _};
 
@@ -74,6 +80,10 @@ impl Modify for SecurityAddon {
 pub struct ApiDoc;
 
 pub fn build_router(state: AppState) -> Result<Router, ServerError> {
+    build_router_with(state, limits::REQUEST_TIMEOUT)
+}
+
+fn build_router_with(state: AppState, request_timeout: Duration) -> Result<Router, ServerError> {
     let cors = build_cors_layer(&state.config().server.cors_allowed_origins)?;
     let openapi_enabled = state.config().openapi.enabled;
     let public_url = state.config().server.public_url.clone();
@@ -120,11 +130,20 @@ pub fn build_router(state: AppState) -> Result<Router, ServerError> {
         .routes(routes!(session::remove_member))
         .routes(routes!(session::end))
         .routes(routes!(session::leave))
-        .routes(routes!(history::record, history::list, history::delete))
+        .routes(
+            routes!(history::record, history::list, history::delete)
+                .layer(DefaultBodyLimit::max(limits::MAX_HISTORY_BODY_BYTES)),
+        )
         .routes(routes!(listens::get_rule, listens::set_rule))
         .routes(routes!(catalog::search))
-        .routes(routes!(playlists::list, playlists::create))
-        .routes(routes!(playlists::get, playlists::patch, playlists::delete))
+        .routes(
+            routes!(playlists::list, playlists::create)
+                .layer(DefaultBodyLimit::max(limits::MAX_PLAYLIST_BODY_BYTES)),
+        )
+        .routes(
+            routes!(playlists::get, playlists::patch, playlists::delete)
+                .layer(DefaultBodyLimit::max(limits::MAX_PLAYLIST_BODY_BYTES)),
+        )
         .routes(routes!(connectors::list_connectors))
         .routes(routes!(connectors::list_connections))
         .routes(routes!(
@@ -155,6 +174,12 @@ pub fn build_router(state: AppState) -> Result<Router, ServerError> {
 
     Ok(router
         .fallback(error::not_found_fallback)
+        .layer(DefaultBodyLimit::max(limits::MAX_BODY_BYTES))
+        .layer(ConcurrencyLimitLayer::new(limits::MAX_CONCURRENT_REQUESTS))
+        .layer(middleware::from_fn_with_state(
+            request_timeout,
+            limits::timeout,
+        ))
         .layer(observe)
         .layer(
             CompressionLayer::new()
@@ -288,6 +313,133 @@ mod tests {
         let envelope: ApiResponse<ServerInfo> = json_body(response).await;
         assert!(!envelope.data.features.transcoding);
         assert_eq!(envelope.data.transcode_profiles, Vec::new());
+    }
+
+    #[tokio::test]
+    async fn request_bodies_have_explicit_limits() {
+        let state = test_state(Config::default()).await;
+        state
+            .auth()
+            .create_user("alice", "password", false)
+            .await
+            .unwrap();
+        let (token, _) = state
+            .auth()
+            .sign_in("alice", "password", "phone")
+            .await
+            .unwrap();
+        let app = build_router(state).unwrap();
+
+        let oversized = app
+            .clone()
+            .oneshot(
+                Request::post("/api/v1/auth/sign-in")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .extension(axum::extract::ConnectInfo(
+                        "192.0.2.1:1".parse::<std::net::SocketAddr>().unwrap(),
+                    ))
+                    .body(Body::from(" ".repeat(limits::MAX_BODY_BYTES + 1)))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(oversized.status(), StatusCode::PAYLOAD_TOO_LARGE);
+
+        let entries: Vec<_> = (0..500)
+            .map(|index| {
+                serde_json::json!({
+                    "client_id": "x".repeat(200),
+                    "track_id": index.to_string(),
+                    "kind": "play",
+                    "started_at": 0,
+                    "listened_ms": 0,
+                })
+            })
+            .collect();
+        let body = serde_json::json!({ "entries": entries }).to_string();
+        assert!(body.len() > limits::MAX_BODY_BYTES);
+        let response = app
+            .oneshot(
+                Request::post("/api/v1/history")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                    .body(Body::from(body))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    }
+
+    #[tokio::test]
+    async fn the_request_timeout_is_wired_into_the_router() {
+        let state = test_state(Config::default()).await;
+        state
+            .auth()
+            .create_user("alice", "password", false)
+            .await
+            .unwrap();
+        let sign_in = |app: &Router| {
+            app.clone().oneshot(
+                Request::post("/api/v1/auth/sign-in")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .extension(axum::extract::ConnectInfo(
+                        "192.0.2.1:1".parse::<std::net::SocketAddr>().unwrap(),
+                    ))
+                    .body(Body::from(
+                        serde_json::json!({
+                            "username": "alice",
+                            "password": "wrong",
+                            "device_name": "phone",
+                        })
+                        .to_string(),
+                    ))
+                    .unwrap(),
+            )
+        };
+
+        let impatient = build_router_with(state.clone(), Duration::from_millis(1)).unwrap();
+        assert_eq!(
+            sign_in(&impatient).await.unwrap().status(),
+            StatusCode::REQUEST_TIMEOUT
+        );
+
+        let patient = build_router(state).unwrap();
+        assert_eq!(
+            sign_in(&patient).await.unwrap().status(),
+            StatusCode::UNAUTHORIZED
+        );
+    }
+
+    #[tokio::test]
+    async fn the_stream_exemption_matches_the_real_route() {
+        let app = build_router(test_state(Config::default()).await).unwrap();
+        let spec: serde_json::Value = json_body(
+            app.oneshot(
+                Request::get("/api/openapi.json")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap(),
+        )
+        .await;
+        let paths = spec["paths"].as_object().unwrap();
+        let stream_paths: Vec<_> = paths
+            .keys()
+            .filter(|path| path.ends_with("/stream"))
+            .collect();
+        assert_eq!(stream_paths, ["/api/v1/tracks/{id}/stream"]);
+
+        let concrete = |path: &str| {
+            Request::get(path.replace("{id}", "1"))
+                .body(Body::empty())
+                .unwrap()
+        };
+        assert!(limits::is_stream(&concrete(stream_paths[0])));
+        for path in paths.keys().filter(|path| *path != stream_paths[0]) {
+            assert!(!limits::is_stream(&concrete(path)), "{path}");
+        }
     }
 
     #[tokio::test]

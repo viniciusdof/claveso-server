@@ -545,6 +545,9 @@ async fn sign_in_submit(
     if let Err(message) = rate_limit(&state, SignInChannel::Web, peer, &headers) {
         return failed(StatusCode::TOO_MANY_REQUESTS, message);
     }
+    if let Err(message) = account_limit(&state, SignInChannel::Web, form.username.trim()) {
+        return failed(StatusCode::TOO_MANY_REQUESTS, message);
+    }
 
     let result = state
         .auth()
@@ -585,14 +588,32 @@ fn rate_limit(
     headers: &HeaderMap,
 ) -> Result<(), String> {
     let client = client_ip(peer.ip(), headers, &state.config().server.trusted_proxies);
-    state
-        .sign_in_limiter()
-        .check(channel, client)
-        .map_err(|wait| {
-            state.metrics().sign_in(channel, SignInOutcome::RateLimited);
-            let secs = wait.as_secs() + u64::from(wait.subsec_nanos() > 0);
-            format!("Too many attempts. Try again in {secs} s.")
-        })
+    refuse(
+        state,
+        channel,
+        state.sign_in_limiter().check(channel, client),
+    )
+}
+
+/// `Err` is the message to show.
+fn account_limit(state: &AppState, channel: SignInChannel, username: &str) -> Result<(), String> {
+    refuse(
+        state,
+        channel,
+        state.sign_in_limiter().check_account(channel, username),
+    )
+}
+
+fn refuse(
+    state: &AppState,
+    channel: SignInChannel,
+    checked: Result<(), Duration>,
+) -> Result<(), String> {
+    checked.map_err(|wait| {
+        state.metrics().sign_in(channel, SignInOutcome::RateLimited);
+        let secs = wait.as_secs() + u64::from(wait.subsec_nanos() > 0);
+        format!("Too many attempts. Try again in {secs} s.")
+    })
 }
 
 fn signed_in(

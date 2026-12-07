@@ -1,3 +1,4 @@
+use std::hash::Hash;
 use std::net::{IpAddr, SocketAddr};
 use std::num::NonZeroU32;
 use std::sync::atomic::{AtomicI64, Ordering};
@@ -39,22 +40,30 @@ struct LimitersInner {
 
 struct Buckets {
     quota: NonZeroU32,
-    by_channel: [Bucket; SignInChannel::ALL.len()],
+    by_channel: [Bucket<IpAddr>; SignInChannel::ALL.len()],
+    by_account: [Bucket<String>; SignInChannel::ALL.len()],
 }
 
-struct Bucket {
-    limiter: DefaultKeyedRateLimiter<IpAddr>,
+struct Bucket<K: Clone + Eq + Hash> {
+    limiter: DefaultKeyedRateLimiter<K>,
     last_cleanup_ms: AtomicI64,
+}
+
+impl<K: Clone + Eq + Hash> Bucket<K> {
+    fn new(quota: NonZeroU32) -> Self {
+        Self {
+            limiter: RateLimiter::keyed(Quota::per_minute(quota)),
+            last_cleanup_ms: AtomicI64::new(now_ms()),
+        }
+    }
 }
 
 impl Buckets {
     fn new(quota: NonZeroU32) -> Self {
         Self {
             quota,
-            by_channel: std::array::from_fn(|_| Bucket {
-                limiter: RateLimiter::keyed(Quota::per_minute(quota)),
-                last_cleanup_ms: AtomicI64::new(now_ms()),
-            }),
+            by_channel: std::array::from_fn(|_| Bucket::new(quota)),
+            by_account: std::array::from_fn(|_| Bucket::new(quota)),
         }
     }
 }
@@ -95,26 +104,42 @@ impl AuthLimiters {
 
     /// `Err` is the time to wait.
     pub(crate) fn check(&self, channel: SignInChannel, ip: IpAddr) -> Result<(), Duration> {
-        let buckets = self.buckets();
-        let Bucket {
-            limiter,
-            last_cleanup_ms,
-        } = &buckets.by_channel[channel as usize];
-
-        let now = now_ms();
-        let last = last_cleanup_ms.load(Ordering::Relaxed);
-        if now - last >= CLEANUP_INTERVAL_MS
-            && last_cleanup_ms
-                .compare_exchange(last, now, Ordering::Relaxed, Ordering::Relaxed)
-                .is_ok()
-        {
-            limiter.retain_recent();
-        }
-
-        limiter
-            .check_key(&client_key(ip))
-            .map_err(|not_until| not_until.wait_time_from(limiter.clock().now()))
+        check(
+            &self.buckets().by_channel[channel as usize],
+            &client_key(ip),
+        )
     }
+
+    pub(crate) fn check_account(
+        &self,
+        channel: SignInChannel,
+        account: &str,
+    ) -> Result<(), Duration> {
+        let key = account
+            .chars()
+            .take(MAX_USERNAME_CHARS)
+            .collect::<String>()
+            .to_lowercase();
+        check(&self.buckets().by_account[channel as usize], &key)
+    }
+}
+
+fn check<K: Clone + Eq + Hash>(bucket: &Bucket<K>, key: &K) -> Result<(), Duration> {
+    let now = now_ms();
+    let last = bucket.last_cleanup_ms.load(Ordering::Relaxed);
+    if now - last >= CLEANUP_INTERVAL_MS
+        && bucket
+            .last_cleanup_ms
+            .compare_exchange(last, now, Ordering::Relaxed, Ordering::Relaxed)
+            .is_ok()
+    {
+        bucket.limiter.retain_recent();
+    }
+
+    bucket
+        .limiter
+        .check_key(key)
+        .map_err(|not_until| not_until.wait_time_from(bucket.limiter.clock().now()))
 }
 
 impl std::fmt::Debug for AuthLimiters {
@@ -250,6 +275,15 @@ pub async fn sign_in(
     }
     if !details.is_empty() {
         return Err(HttpError::validation(details));
+    }
+    if let Err(wait) = state
+        .sign_in_limiter()
+        .check_account(SignInChannel::Api, username)
+    {
+        state
+            .metrics()
+            .sign_in(SignInChannel::Api, SignInOutcome::RateLimited);
+        return Err(HttpError::too_many_requests(wait));
     }
 
     let result = state
@@ -708,16 +742,20 @@ mod tests {
     #[tokio::test]
     async fn sign_in_is_rate_limited_per_client() {
         let (app, _) = app().await;
-        let bad = json!({ "username": "alice", "password": "nope", "device_name": "phone" });
+        let bad = |username: String| json!({ "username": username, "password": "nope", "device_name": "phone" });
 
-        for _ in 0..Settings::default().auth.sign_in_attempts_per_minute.get() {
-            let (status, _) = send(&app, sign_in_request_from(&bad, "192.0.2.7:1")).await;
+        for attempt in 0..Settings::default().auth.sign_in_attempts_per_minute.get() {
+            let body = bad(format!("user{attempt}"));
+            let (status, _) = send(&app, sign_in_request_from(&body, "192.0.2.7:1")).await;
             assert_eq!(status, StatusCode::UNAUTHORIZED);
         }
 
         let response = app
             .clone()
-            .oneshot(sign_in_request_from(&bad, "192.0.2.7:2"))
+            .oneshot(sign_in_request_from(
+                &bad("fresh".to_owned()),
+                "192.0.2.7:2",
+            ))
             .await
             .unwrap();
         assert_eq!(response.status(), StatusCode::TOO_MANY_REQUESTS);
@@ -729,8 +767,54 @@ mod tests {
         assert!((1..=60).contains(&retry_after), "{retry_after}");
 
         // Other clients keep their own quota.
-        let (status, _) = send(&app, sign_in_request_from(&bad, "192.0.2.8:1")).await;
+        let (status, _) = send(
+            &app,
+            sign_in_request_from(&bad("fresh".to_owned()), "192.0.2.8:1"),
+        )
+        .await;
         assert_eq!(status, StatusCode::UNAUTHORIZED);
+    }
+
+    #[tokio::test]
+    async fn sign_in_is_rate_limited_per_account_across_clients() {
+        let (app, _) = app().await;
+        let bad = json!({ "username": "Alice", "password": "nope", "device_name": "phone" });
+        let quota = Settings::default().auth.sign_in_attempts_per_minute.get();
+
+        for attempt in 0..quota {
+            let peer = format!("198.51.100.{}:1", attempt + 1);
+            let (status, _) = send(&app, sign_in_request_from(&bad, &peer)).await;
+            assert_eq!(status, StatusCode::UNAUTHORIZED);
+        }
+
+        let (status, _) = send(&app, sign_in_request_from(&bad, "198.51.100.200:1")).await;
+        assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
+    }
+
+    #[tokio::test]
+    async fn the_account_bucket_key_is_bounded() {
+        let (app, _) = app().await;
+        let quota = Settings::default().auth.sign_in_attempts_per_minute.get();
+        let base = "x".repeat(MAX_USERNAME_CHARS);
+
+        for attempt in 0..quota {
+            let body = json!({
+                "username": format!("{base}{attempt}"),
+                "password": "nope",
+                "device_name": "phone",
+            });
+            let peer = format!("198.18.0.{}:1", attempt + 1);
+            let (status, _) = send(&app, sign_in_request_from(&body, &peer)).await;
+            assert_eq!(status, StatusCode::UNAUTHORIZED);
+        }
+
+        let body = json!({
+            "username": format!("{base}last"),
+            "password": "nope",
+            "device_name": "phone",
+        });
+        let (status, _) = send(&app, sign_in_request_from(&body, "198.18.0.200:1")).await;
+        assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
     }
 
     #[tokio::test]
@@ -772,22 +856,23 @@ mod tests {
             Database::open_in_memory().await.unwrap(),
         );
         let app = build_router(state).unwrap();
-        let bad = json!({ "username": "alice", "password": "nope", "device_name": "phone" });
-        let via_proxy = |client: &str| {
-            let mut request = sign_in_request_from(&bad, "10.0.0.1:443");
+        let bad = |username: String| json!({ "username": username, "password": "nope", "device_name": "phone" });
+        let via_proxy = |client: &str, body: &Value| {
+            let mut request = sign_in_request_from(body, "10.0.0.1:443");
             request
                 .headers_mut()
                 .insert("x-forwarded-for", client.parse().unwrap());
             request
         };
 
-        for _ in 0..Settings::default().auth.sign_in_attempts_per_minute.get() {
-            send(&app, via_proxy("198.51.100.1")).await;
+        for attempt in 0..Settings::default().auth.sign_in_attempts_per_minute.get() {
+            let body = bad(format!("user{attempt}"));
+            send(&app, via_proxy("198.51.100.1", &body)).await;
         }
-        let (status, _) = send(&app, via_proxy("198.51.100.1")).await;
+        let (status, _) = send(&app, via_proxy("198.51.100.1", &bad("fresh".to_owned()))).await;
         assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
 
-        let (status, _) = send(&app, via_proxy("198.51.100.2")).await;
+        let (status, _) = send(&app, via_proxy("198.51.100.2", &bad("fresh".to_owned()))).await;
         assert_eq!(status, StatusCode::UNAUTHORIZED);
     }
 

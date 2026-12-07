@@ -31,11 +31,9 @@ pub mod telemetry;
 mod testing;
 pub mod web;
 
-use std::future::IntoFuture as _;
 use std::time::Duration;
 
 use tokio::net::TcpListener;
-use tokio_util::sync::CancellationToken;
 
 use crate::config::Config;
 use crate::db::Database;
@@ -97,8 +95,7 @@ async fn serve(addr: std::net::SocketAddr, state: AppState) -> Result<(), Server
     let router = http::build_router(state.clone())?;
 
     let listener = TcpListener::bind(addr).await?;
-    let local_addr = listener.local_addr()?;
-    tracing::info!(%local_addr, "claveso-server listening");
+    tracing::info!(local_addr = %listener.local_addr()?, "claveso-server listening");
     match state.auth().has_users().await {
         Ok(false) => tracing::warn!(
             setup_code = state.auth().setup_code(),
@@ -108,19 +105,13 @@ async fn serve(addr: std::net::SocketAddr, state: AppState) -> Result<(), Server
         Err(err) => tracing::error!(error = %err, "failed to check for users"),
     }
 
-    // For the sign_in rate limiter.
-    let app = router.into_make_service_with_connect_info::<std::net::SocketAddr>();
-    let signalled = CancellationToken::new();
-    let server = axum::serve(listener, app)
-        .with_graceful_shutdown(shutdown::shutdown_signal(state, signalled.clone()))
-        .into_future();
-    let deadline = async {
-        signalled.cancelled().await;
-        tokio::time::sleep(DRAIN_TIMEOUT).await;
-    };
-    tokio::select! {
-        result = server => result?,
-        () = deadline => tracing::warn!("connections still open after the drain timeout; closing them"),
-    }
+    http::serve::serve(
+        listener,
+        router,
+        http::serve::Limits::default(),
+        shutdown::shutdown_signal(state),
+        DRAIN_TIMEOUT,
+    )
+    .await;
     Ok(())
 }
