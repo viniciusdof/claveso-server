@@ -46,9 +46,9 @@ css-check:
 toolchain-check:
     #!/usr/bin/env bash
     set -euo pipefail
-    pinned="$(sed -n 's/^rust = { version = "\([^"]*\)".*/\1/p' mise.toml)"
+    pinned="$(mise current rust 2>/dev/null || true)"
     if [ -z "$pinned" ]; then
-        echo "could not read the rust version from mise.toml" >&2
+        echo "could not resolve the rust version from mise" >&2
         exit 1
     fi
     grep -q "rust:${pinned}-bookworm" Dockerfile || {
