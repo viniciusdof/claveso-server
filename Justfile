@@ -97,11 +97,12 @@ _sqlx-prepare flags:
     sqlx migrate run --source crates/claveso-server/migrations
     cargo sqlx prepare --workspace {{flags}} -- --all-targets --all-features
 
-# Run nextest, doctests, and web JS unit tests.
+# Run nextest, doctests, web JS unit tests, and release script tests.
 test:
     cargo nextest run --all-targets --all-features
     cargo test --doc --all-features
     deno test crates/claveso-server/tests/web/split_test.js crates/claveso-server/tests/web/components_test.js
+    scripts/release-version.test.sh
 
 # Run Astral browser tests for the web UI against the compiled server.
 test-browser:
@@ -172,10 +173,11 @@ ci: fmt-check lint spell css-check toolchain-check unused-deps db-check test bui
 changelog:
     git cliff --unreleased --strip header
 
-# Bump version, update CHANGELOG.md, commit, and tag (no push).
-release version="":
+# Push `release/vX.Y.Z` from origin/main (version from git-cliff unless given); CI opens the release PR.
+release-pr version="":
     #!/usr/bin/env bash
     set -euo pipefail
+    git fetch --quiet --tags --force origin main
     if [ "$(git branch --show-current)" != "main" ]; then
         echo "release from main" >&2
         exit 1
@@ -184,29 +186,26 @@ release version="":
         echo "the working tree is not clean" >&2
         exit 1
     fi
-    just ci
+    if [ "$(git rev-parse HEAD)" != "$(git rev-parse origin/main)" ]; then
+        echo "main is not at origin/main" >&2
+        exit 1
+    fi
     version="{{version}}"
     if [ -z "$version" ]; then
         version="$(git cliff --bumped-version 2>/dev/null)"
     fi
-    version="${version#v}"
-    tag="v$version"
-    if ! [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$ ]]; then
-        echo "not a version: $version" >&2
-        exit 1
-    fi
-    if git rev-parse -q --verify "refs/tags/$tag" >/dev/null; then
-        echo "$tag already exists" >&2
-        exit 1
-    fi
-    perl -0pi -e 's/(\[workspace\.package\]\nversion = ")[^"]*"/${1}'"$version"'"/' Cargo.toml
-    if ! grep -q "^version = \"$version\"$" Cargo.toml; then
-        echo "could not write the version to Cargo.toml" >&2
-        exit 1
-    fi
-    cargo update --workspace
-    git cliff --tag "$tag" -o CHANGELOG.md
-    git add Cargo.toml Cargo.lock CHANGELOG.md
-    git commit -m "chore(release): $tag"
-    git tag -a "$tag" -m "$tag"
-    echo "Tagged $tag. Push it with: git push origin main $tag"
+    tag="v${version#v}"
+    scripts/release-version.sh new "$tag"
+    git cliff --unreleased --tag "$tag" --strip header
+    read -r -p "Open the release PR for $tag? [y/N] " answer
+    [ "$answer" = "y" ] || exit 1
+    git push --force origin "origin/main:refs/heads/release/$tag"
+
+# Check that a tag matches the Cargo.toml and Cargo.lock versions.
+release-check tag:
+    scripts/release-version.sh check {{tag}}
+
+# Build a release binary and package it like CI does into dist/.
+package:
+    cargo build --release --locked -p claveso-server
+    scripts/package.sh target/release/claveso-server "$(uname -s | tr A-Z a-z)-$(uname -m | sed 's/x86_64/amd64/;s/aarch64/arm64/')" dist

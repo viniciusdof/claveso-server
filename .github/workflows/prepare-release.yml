@@ -1,0 +1,54 @@
+name: Prepare release
+
+on:
+  push:
+    branches: ["release/v*"]
+
+concurrency:
+  group: prepare-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  prepare:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+      pull-requests: write
+    env:
+      BRANCH: ${{ github.ref_name }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: # zizmor: ignore[artipacked] pushes the release branch
+          ref: main
+          fetch-depth: 0
+      - uses: jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92 # v5.5.0
+        with:
+          install_args: rust mr-boxington git-cliff
+          cache: false
+      - name: Rebuild the branch as main plus the release commit
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          scripts/release-prepare.sh "${BRANCH#release/}"
+          git push --force origin "HEAD:refs/heads/$BRANCH"
+      - name: Open or update the pull request
+        run: |
+          set -euo pipefail
+          tag=${BRANCH#release/}
+          git cliff --unreleased --tag "$tag" --strip header --output notes.md
+          state=$(gh pr view "$BRANCH" --json state --jq .state 2>/dev/null || true)
+          if [[ $state == OPEN ]]; then
+            gh pr edit "$BRANCH" --title "chore(release): $tag" --body-file notes.md
+          else
+            gh pr create --base main --head "$BRANCH" --title "chore(release): $tag" --body-file notes.md
+          fi

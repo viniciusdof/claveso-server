@@ -6,20 +6,68 @@ on:
   pull_request:
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 permissions:
   contents: read
 
+defaults:
+  run:
+    shell: bash
+
 jobs:
-  ci:
+  check:
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     env:
       ASTRAL_BIN_ARGS: --no-sandbox
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - uses: jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92 # v5.5.0
       - uses: jdx/mr-boxington-action@03efec5a4a796908e6d590288858f9781069173b # v1.8.1
       - run: just ci
+
+  release-gate:
+    needs: [check]
+    if: github.event_name == 'push'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      release: ${{ steps.gate.outputs.release }}
+      tag: ${{ steps.gate.outputs.tag }}
+      version: ${{ steps.gate.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - id: gate
+        run: scripts/release-version.sh gate | tee -a "$GITHUB_OUTPUT"
+
+  package:
+    needs: [check, release-gate]
+    if: >-
+      !cancelled() && needs.check.result == 'success' && needs.release-gate.result != 'failure'
+      && (github.event_name == 'push' || startsWith(github.head_ref, 'release/v'))
+    permissions:
+      contents: read
+      packages: write
+    uses: $/.github/workflows/package.yml
+    with:
+      publish: ${{ needs.release-gate.outputs.release == 'true' }}
+      version: ${{ needs.release-gate.outputs.version }}
+
+  publish:
+    needs: [release-gate, package]
+    if: needs.release-gate.outputs.release == 'true'
+    permissions:
+      contents: write
+      packages: write
+      id-token: write
+      attestations: write
+    uses: $/.github/workflows/publish.yml
+    with:
+      tag: ${{ needs.release-gate.outputs.tag }}

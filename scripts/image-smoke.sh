@@ -16,9 +16,4 @@ grep -q 'uid=10001' <<<"$uid"
 
 "$runtime" run -d --name "$name" -p 127.0.0.1::"$port" "$image" >/dev/null
 mapped=$("$runtime" port "$name" "$port"/tcp | cut -d: -f2)
-for _ in $(seq 1 30); do
-    curl -fsS --max-time 2 "http://127.0.0.1:$mapped/healthz" >/dev/null && break
-    sleep 1
-done
-curl -fsS --max-time 2 "http://127.0.0.1:$mapped/healthz"
-curl -fsS --max-time 2 "http://127.0.0.1:$mapped/readyz"
+"$(dirname "$0")/http-smoke.sh" "http://127.0.0.1:$mapped"

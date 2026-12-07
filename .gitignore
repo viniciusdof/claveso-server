@@ -6,4 +6,5 @@ target
 hk.local.pkl
 /data/
 .env
+/dist/
 pitchfork.local.toml
