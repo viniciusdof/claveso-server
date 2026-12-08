@@ -9,7 +9,7 @@ COPY --from=build /src/target/release/claveso-server /claveso-server
 FROM debian:bookworm-slim AS runtime
 
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends ca-certificates ffmpeg \
+    && apt-get install -y --no-install-recommends ca-certificates curl ffmpeg \
     && rm -rf /var/lib/apt/lists/* \
     && useradd --uid 10001 --create-home claveso \
     && mkdir /data \
@@ -28,4 +28,7 @@ ENV CLAVESO_SERVER_HOST=0.0.0.0 \
 USER claveso
 WORKDIR /data
 EXPOSE 3000
+VOLUME ["/data", "/music"]
+HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
+    CMD curl -fsS http://127.0.0.1:3000/readyz || exit 1
 ENTRYPOINT ["claveso-server"]

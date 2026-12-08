@@ -16,4 +16,16 @@ grep -q 'uid=10001' <<<"$uid"
 
 "$runtime" run -d --name "$name" -p 127.0.0.1::"$port" "$image" >/dev/null
 mapped=$("$runtime" port "$name" "$port"/tcp | cut -d: -f2)
+
+health=unknown
+for _ in $(seq 1 60); do
+  health=$("$runtime" inspect --format '{{.State.Health.Status}}' "$name" 2>/dev/null || echo unknown)
+  if [ "$health" = healthy ]; then break; fi
+  sleep 1
+done
+if [ "$health" != healthy ]; then
+  echo "image health check did not turn healthy (last: $health)" >&2
+  exit 1
+fi
+
 "$(dirname "$0")/http-smoke.sh" "http://127.0.0.1:$mapped"
