@@ -17,7 +17,7 @@ use tokio_util::task::TaskTracker;
 use tracing::Instrument as _;
 
 use crate::catalog::embedded_lyrics;
-use crate::connectors::ConnectorsService;
+use crate::connectors::{ConnectorsService, LyricsClaims, SecretsError};
 use crate::db::{Database, now_ms};
 use crate::library::resolve_inside;
 use crate::metrics::Metrics;
@@ -30,6 +30,8 @@ const REMOTE_BATCH: i64 = 20;
 const SHUTDOWN_WAIT: Duration = Duration::from_secs(3);
 /// Below this match score a remote result is treated as not found.
 const MIN_MATCH_SCORE: u8 = 70;
+/// How long a picked candidate can be stored after its search.
+const CANDIDATE_TTL: Duration = Duration::from_mins(10);
 
 #[derive(Debug, Error)]
 pub enum LyricsError {
@@ -44,6 +46,9 @@ pub enum LyricsError {
 
     #[error("lyrics task failed: {0}")]
     Task(#[from] tokio::task::JoinError),
+
+    #[error("cannot sign a lyrics choice: {0}")]
+    Token(#[from] SecretsError),
 
     #[error("{0}")]
     Rejected(String),
@@ -142,6 +147,7 @@ impl LyricsService {
         let Some(query) = self.query_for(viewer, track_id).await? else {
             return Ok(None);
         };
+        let expires_ms = now_ms() + i64::try_from(CANDIDATE_TTL.as_millis()).unwrap_or(i64::MAX);
         let mut candidates = Vec::new();
         for connector_id in self.0.connectors.lyrics_sources() {
             let span = tracing::info_span!("lyrics.search", connector = connector_id, track_id);
@@ -157,35 +163,55 @@ impl LyricsService {
                     .lyrics_remote(&connector_id, outcome_label(found));
             }
             if let Ok(Outcome::Found(found)) = outcome {
-                candidates.extend(found.into_iter().map(|candidate| LyricsCandidate {
-                    connector_id: connector_id.clone(),
-                    remote_id: candidate.remote_id,
-                    title: candidate.title,
-                    artist: candidate.artist,
-                    synced: candidate.synced,
-                    score: candidate.score,
-                }));
+                for candidate in found {
+                    let token = self.0.connectors.sign_lyrics(&LyricsClaims {
+                        track_id,
+                        connector_id: connector_id.clone(),
+                        remote_id: candidate.remote_id.clone(),
+                        expires_ms,
+                    })?;
+                    candidates.push(LyricsCandidate {
+                        connector_id: connector_id.clone(),
+                        remote_id: candidate.remote_id,
+                        title: candidate.title,
+                        artist: candidate.artist,
+                        synced: candidate.synced,
+                        score: candidate.score,
+                        token,
+                    });
+                }
             }
         }
         Ok(Some(candidates))
     }
 
-    /// Fetches and stores one candidate the user picked.
-    #[tracing::instrument(skip(self), fields(track_id, connector = connector_id), err(level = "info"))]
+    /// Fetches and stores the candidate whose search token the user picked.
+    #[tracing::instrument(skip(self, token), fields(track_id), err(level = "info"))]
     pub async fn save_remote(
         &self,
         viewer: Option<i64>,
         track_id: i64,
-        connector_id: &str,
-        remote_id: &str,
+        token: &str,
     ) -> Result<Option<Lyrics>, LyricsError> {
+        let claims = self
+            .0
+            .connectors
+            .verify_lyrics(token, now_ms())
+            .map_err(|_| {
+                LyricsError::Rejected("Pick a candidate from a fresh search".to_owned())
+            })?;
+        if claims.track_id != track_id {
+            return Err(LyricsError::Rejected(
+                "That search belongs to another track".to_owned(),
+            ));
+        }
         if self.query_for(viewer, track_id).await?.is_none() {
             return Ok(None);
         }
         let outcome = self
             .0
             .connectors
-            .fetch_lyrics(connector_id, remote_id)
+            .fetch_lyrics(&claims.connector_id, &claims.remote_id)
             .await
             .map_err(|err| LyricsError::Rejected(err.to_string()))?;
         match outcome {
@@ -195,9 +221,10 @@ impl LyricsService {
                         "the connector returned no usable lyrics".to_owned(),
                     ));
                 };
-                self.store_found(track_id, connector_id, &lyrics).await;
+                self.store_found(track_id, &claims.connector_id, &lyrics, viewer)
+                    .await;
                 Ok(Some(Lyrics {
-                    source: connector_id.to_owned(),
+                    source: claims.connector_id,
                     text,
                 }))
             }
@@ -340,7 +367,8 @@ impl LyricsService {
                         continue;
                     }
                     self.0.metrics.lyrics_remote(connector_id, "found");
-                    self.store_found(track_id, connector_id, &lyrics).await;
+                    self.store_found(track_id, connector_id, &lyrics, None)
+                        .await;
                     return;
                 }
                 Ok(outcome) => {
@@ -489,18 +517,20 @@ impl LyricsService {
         track_id: i64,
         connector_id: &str,
         lyrics: &claveso_connector::Lyrics,
+        saved_by: Option<i64>,
     ) {
         if let Err(err) = sqlx::query!(
             "INSERT INTO remote_lyrics
-               (track_id, connector_id, outcome, body, fetched_at)
-             VALUES (?1, ?2, 'found', ?3, ?4)
+               (track_id, connector_id, outcome, body, fetched_at, saved_by)
+             VALUES (?1, ?2, 'found', ?3, ?4, ?5)
              ON CONFLICT (track_id, connector_id) DO UPDATE SET
                outcome = 'found', body = excluded.body,
-               fetched_at = excluded.fetched_at",
+               fetched_at = excluded.fetched_at, saved_by = excluded.saved_by",
             track_id,
             connector_id,
             lyrics.body,
             now_ms(),
+            saved_by,
         )
         .with_operation("INSERT", "remote_lyrics")
         .execute(self.0.db.pool())
@@ -508,6 +538,15 @@ impl LyricsService {
         {
             tracing::warn!(connector = connector_id, error = %err, "cannot cache remote lyrics");
         }
+    }
+
+    /// Forgets every cached remote result for one track, so the next pass searches again.
+    pub async fn reset_remote(&self, track_id: i64) -> Result<(), LyricsError> {
+        sqlx::query!("DELETE FROM remote_lyrics WHERE track_id = ?", track_id)
+            .with_operation("DELETE", "remote_lyrics")
+            .execute(self.0.db.pool())
+            .await?;
+        Ok(())
     }
 
     async fn store_miss(&self, track_id: i64, connector_id: &str) {
@@ -770,6 +809,18 @@ mod tests {
         assert_eq!(row, ("not_found".to_owned(), None));
     }
 
+    async fn first_token(fixture: &Fixture) -> String {
+        fixture
+            .state
+            .lyrics()
+            .search(Some(fixture.user), fixture.track)
+            .await
+            .unwrap()
+            .unwrap()[0]
+            .token
+            .clone()
+    }
+
     #[tokio::test]
     async fn a_hostile_remote_body_is_never_stored() {
         let fixture = fixture().await;
@@ -782,11 +833,12 @@ mod tests {
                 .await
                 .unwrap();
         assert_eq!(row, ("not_found".to_owned(), None));
+        let token = first_token(&fixture).await;
         assert!(matches!(
             fixture
                 .state
                 .lyrics()
-                .save_remote(Some(fixture.user), fixture.track, "fake", "fake-1")
+                .save_remote(Some(fixture.user), fixture.track, &token)
                 .await,
             Err(LyricsError::Rejected(_))
         ));
@@ -872,10 +924,11 @@ mod tests {
         let fixture = fixture().await;
         set_lyrics(&fixture.state, "found").await;
 
+        let token = first_token(&fixture).await;
         let saved = fixture
             .state
             .lyrics()
-            .save_remote(Some(fixture.user), fixture.track, "fake", "fake-1")
+            .save_remote(Some(fixture.user), fixture.track, &token)
             .await
             .unwrap()
             .unwrap();
@@ -899,10 +952,91 @@ mod tests {
             fixture
                 .state
                 .lyrics()
-                .save_remote(Some(outsider), fixture.track, "fake", "fake-1")
+                .save_remote(Some(outsider), fixture.track, &token)
                 .await
                 .unwrap()
                 .is_none()
         );
+    }
+
+    #[tokio::test]
+    async fn a_lyrics_choice_only_saves_the_track_it_was_searched_for() {
+        let fixture = fixture().await;
+        set_lyrics(&fixture.state, "found").await;
+        let token = first_token(&fixture).await;
+
+        assert!(matches!(
+            fixture
+                .state
+                .lyrics()
+                .save_remote(Some(fixture.user), fixture.track + 1, &token)
+                .await,
+            Err(LyricsError::Rejected(_))
+        ));
+        let rows: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM remote_lyrics")
+            .fetch_one(fixture.state.db().pool())
+            .await
+            .unwrap();
+        assert_eq!(rows, 0);
+    }
+
+    #[tokio::test]
+    async fn a_forged_or_expired_choice_is_refused() {
+        let fixture = fixture().await;
+        set_lyrics(&fixture.state, "found").await;
+        for token in [
+            "not.a.token".to_owned(),
+            fixture
+                .state
+                .connectors()
+                .sign_lyrics(&LyricsClaims {
+                    track_id: fixture.track,
+                    connector_id: "fake".to_owned(),
+                    remote_id: "fake-1".to_owned(),
+                    expires_ms: now_ms() - 1,
+                })
+                .unwrap(),
+        ] {
+            assert!(matches!(
+                fixture
+                    .state
+                    .lyrics()
+                    .save_remote(Some(fixture.user), fixture.track, &token)
+                    .await,
+                Err(LyricsError::Rejected(_))
+            ));
+        }
+    }
+
+    #[tokio::test]
+    async fn a_manual_pick_records_who_saved_it_and_admins_can_reset_it() {
+        let fixture = fixture().await;
+        set_lyrics(&fixture.state, "found").await;
+        let token = first_token(&fixture).await;
+        fixture
+            .state
+            .lyrics()
+            .save_remote(Some(fixture.user), fixture.track, &token)
+            .await
+            .unwrap()
+            .unwrap();
+
+        let saved_by: Option<i64> = sqlx::query_scalar("SELECT saved_by FROM remote_lyrics")
+            .fetch_one(fixture.state.db().pool())
+            .await
+            .unwrap();
+        assert_eq!(saved_by, Some(fixture.user));
+
+        fixture
+            .state
+            .lyrics()
+            .reset_remote(fixture.track)
+            .await
+            .unwrap();
+        let rows: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM remote_lyrics")
+            .fetch_one(fixture.state.db().pool())
+            .await
+            .unwrap();
+        assert_eq!(rows, 0);
     }
 }

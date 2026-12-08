@@ -235,16 +235,16 @@ pub struct LyricsCandidate {
     pub synced: bool,
     /// Match confidence, 0 to 100.
     pub score: u8,
+    /// Signed proof that this candidate came from a search for this track; expires.
+    pub token: String,
 }
 
 /// A remote lyrics candidate chosen by the user.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct SaveRemoteLyrics {
-    /// Connector that returned the candidate.
-    pub connector_id: String,
-    /// Source-specific identifier from the search result.
-    pub remote_id: String,
+    /// Token from the candidate this replaces.
+    pub token: String,
 }
 
 /// Lyrics lines, with start times when synced.

@@ -369,7 +369,7 @@ pub async fn get_track_lyrics(
     path = "/api/v1/tracks/{id}/lyrics/search",
     operation_id = "searchTrackLyrics",
     summary = "Search remote lyrics sources",
-    description = "Candidates from every enabled lyrics connector, in the configured order. Nothing is saved; the caller picks one.",
+    description = "Candidates from every enabled lyrics connector, in the configured order. Nothing is saved; each token can be used to save that candidate for 10 minutes.",
     tag = "catalog",
     security(("bearer_auth" = [])),
     params(("id" = Id, Path, description = "Track id")),
@@ -402,7 +402,7 @@ pub async fn get_track_lyrics_search(
     path = "/api/v1/tracks/{id}/lyrics/remote",
     operation_id = "saveRemoteLyrics",
     summary = "Store a remote lyrics result",
-    description = "Fetches the chosen candidate through its connector and caches it for this track.",
+    description = "Fetches the candidate whose token the caller picked in a recent search and caches it for everyone with access to this track. The token is valid for 10 minutes.",
     tag = "catalog",
     security(("bearer_auth" = [])),
     params(("id" = Id, Path, description = "Track id")),
@@ -411,8 +411,8 @@ pub async fn get_track_lyrics_search(
         (status = 200, description = "Stored lyrics", body = ApiResponse<Lyrics>),
         (status = 400, description = "Malformed id or body", body = ApiErrorResponse),
         (status = 401, description = "Missing, invalid or revoked token", body = ApiErrorResponse),
-        (status = 404, description = "No such track, connector or candidate", body = ApiErrorResponse),
-        (status = 422, description = "The connector could not return usable lyrics", body = ApiErrorResponse)
+        (status = 404, description = "No such track or candidate", body = ApiErrorResponse),
+        (status = 422, description = "The token expired, belongs to another track, or the connector returned nothing usable", body = ApiErrorResponse)
     )
 )]
 pub async fn save_track_lyrics(
@@ -425,12 +425,7 @@ pub async fn save_track_lyrics(
     let Json(request) = body?;
     match state
         .lyrics()
-        .save_remote(
-            track_viewer(&state, &user, id),
-            id,
-            &request.connector_id,
-            &request.remote_id,
-        )
+        .save_remote(track_viewer(&state, &user, id), id, &request.token)
         .await
     {
         Ok(Some(lyrics)) => Ok(Json(ApiResponse::new(lyrics))),
@@ -442,6 +437,42 @@ pub async fn save_track_lyrics(
         )),
         Err(err) => Err(HttpError::internal(&err)),
     }
+}
+
+#[utoipa::path(
+    delete,
+    path = "/api/v1/tracks/{id}/lyrics",
+    operation_id = "resetTrackLyrics",
+    summary = "Forget the cached remote lyrics of a track",
+    description = "Admins only. Clears every cached remote result for the track; the next background pass searches again.",
+    tag = "catalog",
+    security(("bearer_auth" = [])),
+    params(("id" = Id, Path, description = "Track id")),
+    responses(
+        (status = 204, description = "Cache cleared"),
+        (status = 400, description = "Malformed id", body = ApiErrorResponse),
+        (status = 401, description = "Missing, invalid or revoked token", body = ApiErrorResponse),
+        (status = 403, description = "Not an admin", body = ApiErrorResponse)
+    )
+)]
+pub async fn reset_track_lyrics(
+    State(state): State<AppState>,
+    user: AuthUser,
+    id: Result<Path<Id>, PathRejection>,
+) -> Result<StatusCode, HttpError> {
+    if !user.is_admin {
+        return Err(HttpError::new(
+            StatusCode::FORBIDDEN,
+            "forbidden",
+            "Only admins can reset shared lyrics",
+        ));
+    }
+    state
+        .lyrics()
+        .reset_remote(id?.0.get())
+        .await
+        .map_err(|err| HttpError::internal(&err))?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 #[utoipa::path(
@@ -554,6 +585,14 @@ mod tests {
         let status = response.status();
         let bytes = response.into_body().collect().await.unwrap().to_bytes();
         (status, serde_json::from_slice(&bytes).unwrap())
+    }
+
+    async fn delete(app: &axum::Router, uri: &str, token: &str) -> StatusCode {
+        let request = Request::delete(uri)
+            .header(header::AUTHORIZATION, format!("Bearer {token}"))
+            .body(Body::empty())
+            .unwrap();
+        app.clone().oneshot(request).await.unwrap().status()
     }
 
     #[tokio::test]
@@ -726,8 +765,16 @@ mod tests {
         );
     }
 
-    #[tokio::test]
-    async fn remote_lyrics_search_lists_candidates_and_hides_other_libraries() {
+    struct RemoteLyrics {
+        app: axum::Router,
+        track: i64,
+        alice: String,
+        bob: String,
+        root: String,
+        _dir: TempDir,
+    }
+
+    async fn remote_lyrics_fixture() -> RemoteLyrics {
         let state = AppState::new(
             Config::default(),
             Settings::default(),
@@ -744,6 +791,9 @@ mod tests {
             .await
             .unwrap();
         let dir = TempDir::new();
+        state
+            .connectors()
+            .init_secrets(std::path::Path::new(dir.path()));
         let root = dir.child("music");
         put(
             std::path::Path::new(&root),
@@ -772,6 +822,16 @@ mod tests {
             .sign_in("bob", "password", "phone")
             .await
             .unwrap();
+        state
+            .auth()
+            .create_user("root", "password", true)
+            .await
+            .unwrap();
+        let (root_token, _) = state
+            .auth()
+            .sign_in("root", "password", "phone")
+            .await
+            .unwrap();
         state.connectors().reload().await.unwrap();
         state.connectors().set_enabled("fake", true).await.unwrap();
         let mut config = serde_json::Map::new();
@@ -781,24 +841,39 @@ mod tests {
             .set_server_config("fake", &config)
             .await
             .unwrap();
-        let app = build_router(state).unwrap();
+        RemoteLyrics {
+            app: build_router(state).unwrap(),
+            track,
+            alice: alice_token,
+            bob: bob_token,
+            root: root_token,
+            _dir: dir,
+        }
+    }
+
+    #[tokio::test]
+    async fn remote_lyrics_search_lists_candidates_and_hides_other_libraries() {
+        let f = remote_lyrics_fixture().await;
+        let (alice_token, bob_token, root_token) = (&f.alice, &f.bob, &f.root);
+        let (app, track) = (&f.app, f.track);
 
         let uri = format!("/api/v1/tracks/{track}/lyrics/search");
-        let (status, body) = get(&app, &uri, Some(&alice_token)).await;
+        let (status, body) = get(app, &uri, Some(alice_token)).await;
         assert_eq!(status, StatusCode::OK);
         assert_eq!(body["data"][0]["connector_id"], "fake");
         assert_eq!(body["data"][0]["remote_id"], "fake-1");
         assert_eq!(body["data"][0]["synced"], true);
+        let candidate = body["data"][0]["token"].as_str().unwrap().to_owned();
         assert_eq!(
-            get(&app, &uri, Some(&bob_token)).await.0,
+            get(app, &uri, Some(bob_token)).await.0,
             StatusCode::NOT_FOUND,
             "no access to the library"
         );
         let (status, body) = put_json(
-            &app,
+            app,
             &format!("/api/v1/tracks/{track}/lyrics/remote"),
-            &alice_token,
-            serde_json::json!({ "connector_id": "fake", "remote_id": "fake-1" }),
+            alice_token,
+            serde_json::json!({ "token": candidate }),
         )
         .await;
         assert_eq!(status, StatusCode::OK);
@@ -806,15 +881,32 @@ mod tests {
         assert_eq!(body["data"]["kind"], "synced");
         assert_eq!(
             get(
-                &app,
+                app,
                 &format!("/api/v1/tracks/{track}/lyrics"),
-                Some(&alice_token)
+                Some(alice_token)
             )
             .await
             .0,
             StatusCode::OK
         );
-        let (_, spec) = get(&app, "/api/openapi.json", None).await;
+
+        let lyrics = format!("/api/v1/tracks/{track}/lyrics");
+        assert_eq!(
+            delete(app, &lyrics, alice_token).await,
+            StatusCode::FORBIDDEN,
+            "only admins reset shared lyrics"
+        );
+        assert_eq!(
+            delete(app, &lyrics, root_token).await,
+            StatusCode::NO_CONTENT
+        );
+        assert_eq!(
+            get(app, &lyrics, Some(alice_token)).await.0,
+            StatusCode::NOT_FOUND,
+            "the cached result is gone"
+        );
+
+        let (_, spec) = get(app, "/api/openapi.json", None).await;
         assert_eq!(
             spec["paths"]["/api/v1/tracks/{id}/lyrics/search"]["get"]["operationId"],
             "searchTrackLyrics"
@@ -822,6 +914,10 @@ mod tests {
         assert_eq!(
             spec["paths"]["/api/v1/tracks/{id}/lyrics/remote"]["put"]["operationId"],
             "saveRemoteLyrics"
+        );
+        assert_eq!(
+            spec["paths"]["/api/v1/tracks/{id}/lyrics"]["delete"]["operationId"],
+            "resetTrackLyrics"
         );
     }
 

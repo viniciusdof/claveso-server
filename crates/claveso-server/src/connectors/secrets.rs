@@ -6,6 +6,7 @@ use base64::Engine as _;
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use hkdf::Hkdf;
 use hmac::{Hmac, Mac};
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use sha2::Sha256;
 use thiserror::Error;
@@ -19,6 +20,8 @@ const KEY_FILE: &str = "secret.key";
 const CREDENTIALS_INFO: &[u8] = b"claveso connector credentials v1";
 /// Subkey purpose for OAuth state signatures.
 const STATE_INFO: &[u8] = b"claveso connector oauth state v1";
+/// Subkey purpose for lyrics choice signatures.
+const LYRICS_INFO: &[u8] = b"claveso lyrics choice v1";
 
 #[derive(Debug, Error)]
 pub enum SecretsError {
@@ -39,6 +42,12 @@ pub enum SecretsError {
 
     #[error("OAuth state is malformed, expired or signed with another key")]
     InvalidState,
+
+    #[error("lyrics choice is malformed, expired or signed with another key")]
+    InvalidLyrics,
+
+    #[error("the server secret key is not loaded")]
+    NotLoaded,
 }
 
 /// Who a ciphertext belongs to; changing it makes decryption fail.
@@ -70,11 +79,25 @@ pub struct StateClaims {
     pub expires_ms: i64,
 }
 
+/// Claims carried by a signed lyrics choice.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LyricsClaims {
+    /// Track the candidate was searched for.
+    pub track_id: i64,
+    /// Connector that returned the candidate.
+    pub connector_id: String,
+    /// Source-specific identifier of the candidate.
+    pub remote_id: String,
+    /// Expiry in Unix milliseconds.
+    pub expires_ms: i64,
+}
+
 /// The server secret key, split into per-purpose subkeys.
 #[derive(Clone)]
 pub struct Secrets {
     credentials: [u8; KEY_BYTES],
     state: [u8; KEY_BYTES],
+    lyrics: [u8; KEY_BYTES],
 }
 
 impl std::fmt::Debug for Secrets {
@@ -122,11 +145,18 @@ impl Secrets {
         let hkdf = Hkdf::<Sha256>::new(Some(b"claveso connector key"), root);
         let mut credentials = [0u8; KEY_BYTES];
         let mut state = [0u8; KEY_BYTES];
+        let mut lyrics = [0u8; KEY_BYTES];
         hkdf.expand(CREDENTIALS_INFO, &mut credentials)
             .map_err(|_| SecretsError::InvalidKey)?;
         hkdf.expand(STATE_INFO, &mut state)
             .map_err(|_| SecretsError::InvalidKey)?;
-        Ok(Self { credentials, state })
+        hkdf.expand(LYRICS_INFO, &mut lyrics)
+            .map_err(|_| SecretsError::InvalidKey)?;
+        Ok(Self {
+            credentials,
+            state,
+            lyrics,
+        })
     }
 
     /// Encrypts one value, bound to its connector and owner.
@@ -184,39 +214,50 @@ impl Secrets {
 
     /// Signs the state handed to an OAuth service.
     pub fn sign_state(&self, claims: &StateClaims) -> Result<String, SecretsError> {
-        let payload = serde_json::to_vec(claims).map_err(|_| SecretsError::InvalidState)?;
-        let payload = URL_SAFE_NO_PAD.encode(payload);
-        let signature = self.signature(payload.as_bytes())?;
-        Ok(format!("{payload}.{}", URL_SAFE_NO_PAD.encode(signature)))
+        Self::sign(&self.state, claims).ok_or(SecretsError::InvalidState)
     }
 
     /// Verifies a state signature and its expiry.
     pub fn verify_state(&self, token: &str, now_ms: i64) -> Result<StateClaims, SecretsError> {
-        let (payload, signature) = token.split_once('.').ok_or(SecretsError::InvalidState)?;
-        let signature = URL_SAFE_NO_PAD
-            .decode(signature)
-            .map_err(|_| SecretsError::InvalidState)?;
-        let mut mac =
-            Hmac::<Sha256>::new_from_slice(&self.state).map_err(|_| SecretsError::InvalidState)?;
-        mac.update(payload.as_bytes());
-        mac.verify_slice(&signature)
-            .map_err(|_| SecretsError::InvalidState)?;
-        let bytes = URL_SAFE_NO_PAD
-            .decode(payload)
-            .map_err(|_| SecretsError::InvalidState)?;
         let claims: StateClaims =
-            serde_json::from_slice(&bytes).map_err(|_| SecretsError::InvalidState)?;
+            Self::verify(&self.state, token).ok_or(SecretsError::InvalidState)?;
         if claims.expires_ms < now_ms {
             return Err(SecretsError::InvalidState);
         }
         Ok(claims)
     }
 
-    fn signature(&self, payload: &[u8]) -> Result<Vec<u8>, SecretsError> {
-        let mut mac =
-            Hmac::<Sha256>::new_from_slice(&self.state).map_err(|_| SecretsError::InvalidState)?;
-        mac.update(payload);
-        Ok(mac.finalize().into_bytes().to_vec())
+    /// Signs a lyrics choice returned by a search.
+    pub fn sign_lyrics(&self, claims: &LyricsClaims) -> Result<String, SecretsError> {
+        Self::sign(&self.lyrics, claims).ok_or(SecretsError::InvalidLyrics)
+    }
+
+    /// Verifies a lyrics choice and its expiry.
+    pub fn verify_lyrics(&self, token: &str, now_ms: i64) -> Result<LyricsClaims, SecretsError> {
+        let claims: LyricsClaims =
+            Self::verify(&self.lyrics, token).ok_or(SecretsError::InvalidLyrics)?;
+        if claims.expires_ms < now_ms {
+            return Err(SecretsError::InvalidLyrics);
+        }
+        Ok(claims)
+    }
+
+    fn sign<T: Serialize>(key: &[u8; KEY_BYTES], claims: &T) -> Option<String> {
+        let payload = URL_SAFE_NO_PAD.encode(serde_json::to_vec(claims).ok()?);
+        let mut mac = Hmac::<Sha256>::new_from_slice(key).ok()?;
+        mac.update(payload.as_bytes());
+        let signature = URL_SAFE_NO_PAD.encode(mac.finalize().into_bytes());
+        Some(format!("{payload}.{signature}"))
+    }
+
+    fn verify<T: DeserializeOwned>(key: &[u8; KEY_BYTES], token: &str) -> Option<T> {
+        let (payload, signature) = token.split_once('.')?;
+        let signature = URL_SAFE_NO_PAD.decode(signature).ok()?;
+        let mut mac = Hmac::<Sha256>::new_from_slice(key).ok()?;
+        mac.update(payload.as_bytes());
+        mac.verify_slice(&signature).ok()?;
+        let bytes = URL_SAFE_NO_PAD.decode(payload).ok()?;
+        serde_json::from_slice(&bytes).ok()
     }
 }
 

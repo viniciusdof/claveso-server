@@ -365,5 +365,6 @@ CREATE TABLE remote_lyrics (
     outcome      TEXT    NOT NULL CHECK (outcome IN ('found', 'not_found')),
     body         TEXT,
     fetched_at   INTEGER NOT NULL,
+    saved_by     INTEGER REFERENCES users (id) ON DELETE SET NULL,
     PRIMARY KEY (track_id, connector_id)
 ) STRICT, WITHOUT ROWID;

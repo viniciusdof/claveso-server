@@ -121,6 +121,7 @@ fn build_router_with(state: AppState, request_timeout: Duration) -> Result<Route
         .routes(routes!(catalog::get_track_lyrics))
         .routes(routes!(catalog::get_track_lyrics_search))
         .routes(routes!(catalog::save_track_lyrics))
+        .routes(routes!(catalog::reset_track_lyrics))
         .routes(routes!(streaming::stream_track))
         .routes(routes!(connect::connect))
         .routes(routes!(session::invite, session::invitations))

@@ -33,7 +33,7 @@ use tokio::sync::watch;
 use tracing::Instrument as _;
 
 pub use gate::GateHealth;
-pub use secrets::{Owner, Secrets, SecretsError, StateClaims};
+pub use secrets::{LyricsClaims, Owner, Secrets, SecretsError, StateClaims};
 
 use crate::db::{Database, now_ms};
 use crate::http::error::{HttpError, field_error};
@@ -490,6 +490,22 @@ impl ConnectorsService {
             .read()
             .unwrap_or_else(PoisonError::into_inner)
             .clone()
+    }
+
+    pub(crate) fn sign_lyrics(&self, claims: &LyricsClaims) -> Result<String, SecretsError> {
+        self.secrets()
+            .ok_or(SecretsError::NotLoaded)?
+            .sign_lyrics(claims)
+    }
+
+    pub(crate) fn verify_lyrics(
+        &self,
+        token: &str,
+        now_ms: i64,
+    ) -> Result<LyricsClaims, SecretsError> {
+        self.secrets()
+            .ok_or(SecretsError::NotLoaded)?
+            .verify_lyrics(token, now_ms)
     }
 
     fn require_secrets(&self) -> Result<Secrets, ConnectorsError> {
