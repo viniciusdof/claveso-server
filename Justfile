@@ -130,7 +130,7 @@ run *args:
 
 # Build the container image from the working tree.
 image:
-    podman build -t claveso .
+    podman build --format docker -t claveso .
 
 # Smoke-test a built image: health, non-root user, ffmpeg and license.
 image-smoke image="claveso":
