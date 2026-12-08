@@ -195,6 +195,7 @@ CREATE TABLE unreadable_files (
 ) STRICT, WITHOUT ROWID;
 
 CREATE INDEX tracks_album_id_idx ON tracks (album_id);
+CREATE INDEX tracks_missing_idx ON tracks (library_id, missing_at) WHERE missing_at IS NOT NULL;
 
 CREATE TABLE track_artists (
     track_id   INTEGER NOT NULL REFERENCES tracks (id) ON DELETE CASCADE,
@@ -258,6 +259,18 @@ END;
 
 CREATE TRIGGER tracks_fts_delete AFTER DELETE ON tracks BEGIN
     DELETE FROM tracks_fts WHERE rowid = old.id;
+END;
+
+CREATE TRIGGER artists_fts_delete AFTER DELETE ON artists BEGIN
+    DELETE FROM artists_fts WHERE rowid = old.id;
+END;
+
+CREATE TRIGGER artists_external_ids_delete AFTER DELETE ON artists BEGIN
+    DELETE FROM external_ids WHERE entity_kind = 'artist' AND entity_id = old.id;
+END;
+
+CREATE TRIGGER albums_external_ids_delete AFTER DELETE ON albums BEGIN
+    DELETE FROM external_ids WHERE entity_kind = 'album' AND entity_id = old.id;
 END;
 
 CREATE TABLE playlists (

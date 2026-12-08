@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "DELETE FROM genres\n             WHERE id IN (SELECT g.id FROM genres g\n                          WHERE NOT EXISTS (SELECT 1 FROM track_genres tg\n                                            WHERE tg.genre_id = g.id)\n                          LIMIT ?)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": []
+  },
+  "hash": "0074b4a99e6dfc610fa3ac302b76a2957668738de879940550396d468143ea28"
+}

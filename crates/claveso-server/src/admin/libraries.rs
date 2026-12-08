@@ -399,6 +399,7 @@ pub(super) async fn delete(
 ) -> Response {
     match state.libraries().delete(id).await {
         Ok(()) => {
+            crate::catalog::prune_and_record(state.db(), state.metrics(), None).await;
             if let Err(err) = state.artwork().remove_orphans().await {
                 tracing::warn!(error = %err, "cannot remove cached covers");
             }

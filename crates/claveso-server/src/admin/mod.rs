@@ -220,6 +220,46 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn deleting_a_library_collects_its_catalog_rows() {
+        let (app, state, admin_cookie) = signed_in(Config::default()).await;
+        let me = Some(admin_cookie.as_str());
+        let dir = TempDir::new();
+        crate::testing::put(
+            std::path::Path::new(dir.path()),
+            "a/1.flac",
+            "silence.flac",
+            &[
+                (lofty::prelude::ItemKey::TrackArtist, "Ann"),
+                (lofty::prelude::ItemKey::Genre, "Rock"),
+            ],
+        );
+        let library = state
+            .libraries()
+            .create("Music", dir.path(), None)
+            .await
+            .unwrap();
+        let stored = state.libraries().get(library).await.unwrap();
+        crate::testing::scan(state.db(), &stored).await;
+
+        let (status, headers, _) = send(
+            &app,
+            post_form(&format!("/admin/libraries/{library}/delete"), "", me),
+        )
+        .await;
+        assert_eq!(status, StatusCode::SEE_OTHER);
+        assert_eq!(location(&headers), "/admin/libraries");
+
+        for table in ["artists", "genres"] {
+            let count: i64 =
+                sqlx::query_scalar(sqlx::AssertSqlSafe(format!("SELECT COUNT(*) FROM {table}")))
+                    .fetch_one(state.db().pool())
+                    .await
+                    .unwrap();
+            assert_eq!(count, 0, "{table}");
+        }
+    }
+
+    #[tokio::test]
     async fn access_can_be_toggled_from_either_side() {
         let (app, state, admin_cookie) = signed_in(Config::default()).await;
         let me = Some(admin_cookie.as_str());
@@ -328,19 +368,30 @@ mod tests {
         let (_, _, page) = send(&app, get_with("/admin/settings/scanning", me)).await;
         assert!(page.contains("Scan interval (minutes)"), "{page}");
         assert!(page.contains("name=\"scan.interval_minutes\""));
+        assert!(page.contains("Purge missing tracks after (days)"), "{page}");
+        assert!(page.contains("name=\"scan.missing_track_days\""));
 
         let (status, headers, _) = send(
             &app,
-            post_form("/admin/settings/scanning", "scan.interval_minutes=15", me),
+            post_form(
+                "/admin/settings/scanning",
+                "scan.interval_minutes=15&scan.missing_track_days=30",
+                me,
+            ),
         )
         .await;
         assert_eq!(status, StatusCode::SEE_OTHER);
         assert_eq!(location(&headers), "/admin/settings/scanning?saved=true");
         assert_eq!(state.settings().current().scan.interval_minutes, 15);
+        assert_eq!(state.settings().current().scan.missing_track_days, 30);
 
         let (status, _, page) = send(
             &app,
-            post_form("/admin/settings/scanning", "scan.interval_minutes=soon", me),
+            post_form(
+                "/admin/settings/scanning",
+                "scan.interval_minutes=soon&scan.missing_track_days=0",
+                me,
+            ),
         )
         .await;
         assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);

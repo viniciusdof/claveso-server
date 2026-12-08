@@ -137,12 +137,14 @@ impl StorageSettings {
 pub struct ScanSettings {
     /// Minutes between scans of every library, starting at boot; 0 turns them off.
     pub interval_minutes: u32,
+    pub missing_track_days: u32,
 }
 
 impl Default for ScanSettings {
     fn default() -> Self {
         Self {
             interval_minutes: 60,
+            missing_track_days: 0,
         }
     }
 }
@@ -151,6 +153,12 @@ impl ScanSettings {
     #[must_use]
     pub fn interval(&self) -> Option<Duration> {
         (self.interval_minutes > 0).then(|| Duration::from_mins(u64::from(self.interval_minutes)))
+    }
+
+    #[must_use]
+    pub fn purge_cutoff(&self, now_ms: i64) -> Option<i64> {
+        (self.missing_track_days > 0)
+            .then(|| now_ms.saturating_sub(i64::from(self.missing_track_days) * 86_400_000))
     }
 }
 
@@ -276,6 +284,7 @@ pub enum SettingKey {
     MaxConcurrentTranscodes,
     MaxTranscodesPerUser,
     ScanIntervalMinutes,
+    MissingTrackDays,
     ArtistSeparators,
     RoleSeparators,
     GenreSeparators,
@@ -291,7 +300,7 @@ pub enum SettingKey {
 }
 
 impl SettingKey {
-    pub const ALL: [Self; 21] = [
+    pub const ALL: [Self; 22] = [
         Self::MinPasswordChars,
         Self::SignInAttemptsPerMinute,
         Self::WebSignInIdleMinutes,
@@ -301,6 +310,7 @@ impl SettingKey {
         Self::MaxConcurrentTranscodes,
         Self::MaxTranscodesPerUser,
         Self::ScanIntervalMinutes,
+        Self::MissingTrackDays,
         Self::ArtistSeparators,
         Self::RoleSeparators,
         Self::GenreSeparators,
@@ -328,6 +338,7 @@ impl SettingKey {
             Self::MaxConcurrentTranscodes => "streaming.max_concurrent_transcodes",
             Self::MaxTranscodesPerUser => "streaming.max_transcodes_per_user",
             Self::ScanIntervalMinutes => "scan.interval_minutes",
+            Self::MissingTrackDays => "scan.missing_track_days",
             Self::ArtistSeparators => "tags.artist_separators",
             Self::RoleSeparators => "tags.role_separators",
             Self::GenreSeparators => "tags.genre_separators",
@@ -371,6 +382,7 @@ impl SettingKey {
             }
             Self::MaxTranscodesPerUser => settings.streaming.max_transcodes_per_user.get().into(),
             Self::ScanIntervalMinutes => settings.scan.interval_minutes.into(),
+            Self::MissingTrackDays => settings.scan.missing_track_days.into(),
             Self::ArtistSeparators => tags.artist_separators.clone().into(),
             Self::RoleSeparators => tags.role_separators.clone().into(),
             Self::GenreSeparators => tags.genre_separators.clone().into(),
@@ -403,6 +415,7 @@ impl SettingKey {
                 settings.streaming.max_transcodes_per_user = parse(value)?;
             }
             Self::ScanIntervalMinutes => settings.scan.interval_minutes = parse(value)?,
+            Self::MissingTrackDays => settings.scan.missing_track_days = parse(value)?,
             Self::ArtistSeparators => tags.artist_separators = parse_strings(value)?,
             Self::RoleSeparators => tags.role_separators = parse_strings(value)?,
             Self::GenreSeparators => tags.genre_separators = parse_strings(value)?,
@@ -904,6 +917,7 @@ mod tests {
         assert_eq!(settings.streaming.max_transcodes_per_user.get(), 2);
         assert_eq!(settings.storage.transcode_cache_max_mb, 1024);
         assert_eq!(settings.scan.interval(), Some(Duration::from_mins(60)));
+        assert_eq!(settings.scan.missing_track_days, 0);
         assert_eq!(settings.tags.split_exceptions, Vec::<String>::new());
         assert_eq!(
             settings.listens,
@@ -920,7 +934,23 @@ mod tests {
     fn zero_scan_interval_turns_scheduling_off() {
         let scan = ScanSettings {
             interval_minutes: 0,
+            missing_track_days: 0,
         };
         assert_eq!(scan.interval(), None);
+    }
+
+    #[test]
+    fn missing_tracks_are_purged_only_with_a_days_setting() {
+        let never = ScanSettings::default();
+        assert_eq!(never.purge_cutoff(1_000_000_000_000), None);
+
+        let after_ten_days = ScanSettings {
+            missing_track_days: 10,
+            ..ScanSettings::default()
+        };
+        assert_eq!(
+            after_ten_days.purge_cutoff(1_000_000_000_000),
+            Some(1_000_000_000_000 - 10 * 86_400_000)
+        );
     }
 }

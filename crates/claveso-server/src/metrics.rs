@@ -3,7 +3,7 @@ use std::time::Duration;
 use axum::http::{Method, StatusCode};
 
 use crate::auth::AuthError;
-use crate::catalog::ScanReport;
+use crate::catalog::{PruneReport, ScanReport};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SignInChannel {
@@ -58,6 +58,7 @@ pub struct Metrics {
     sign_ins: opentelemetry::metrics::Counter<u64>,
     scan_duration: opentelemetry::metrics::Histogram<f64>,
     scan_files: opentelemetry::metrics::Counter<u64>,
+    catalog_pruned: opentelemetry::metrics::Counter<u64>,
     analysis_duration: opentelemetry::metrics::Histogram<f64>,
     artwork: opentelemetry::metrics::Counter<u64>,
     lyrics: opentelemetry::metrics::Counter<u64>,
@@ -129,6 +130,10 @@ impl Metrics {
             scan_files: meter
                 .u64_counter("claveso.scan.files")
                 .with_description("Files seen by library scans, by outcome")
+                .build(),
+            catalog_pruned: meter
+                .u64_counter("claveso.catalog.pruned.rows")
+                .with_description("Catalog rows removed by garbage collection, by kind")
                 .build(),
             artwork: meter
                 .u64_counter("claveso.artwork.requests")
@@ -269,6 +274,22 @@ impl Metrics {
                     files,
                     &[KeyValue::new("claveso.scan.file_outcome", outcome)],
                 );
+            }
+        }
+    }
+
+    pub fn pruned(&self, report: &PruneReport) {
+        use opentelemetry::KeyValue;
+
+        for (kind, rows) in [
+            ("tracks", report.tracks),
+            ("albums", report.albums),
+            ("artists", report.artists),
+            ("genres", report.genres),
+        ] {
+            if rows > 0 {
+                self.catalog_pruned
+                    .add(rows, &[KeyValue::new("claveso.catalog.kind", kind)]);
             }
         }
     }

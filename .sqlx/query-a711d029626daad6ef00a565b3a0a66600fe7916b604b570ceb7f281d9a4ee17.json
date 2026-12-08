@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "DELETE FROM artists\n               WHERE id IN (SELECT ar.id FROM artists ar\n                            WHERE NOT EXISTS (SELECT 1 FROM track_artists ta\n                                              WHERE ta.artist_id = ar.id)\n                              AND NOT EXISTS (SELECT 1 FROM album_artists aa\n                                              WHERE aa.artist_id = ar.id)\n                              AND NOT EXISTS (SELECT 1 FROM library_artists la\n                                              WHERE la.artist_id = ar.id)\n                            LIMIT ?)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": []
+  },
+  "hash": "a711d029626daad6ef00a565b3a0a66600fe7916b604b570ceb7f281d9a4ee17"
+}

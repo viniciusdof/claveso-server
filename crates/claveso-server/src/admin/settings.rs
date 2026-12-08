@@ -35,7 +35,10 @@ fn keys(section: &str) -> &'static [SettingKey] {
             SettingKey::WebSignInMaxHours,
             SettingKey::DeviceTokenIdleDays,
         ],
-        "scanning" => &[SettingKey::ScanIntervalMinutes],
+        "scanning" => &[
+            SettingKey::ScanIntervalMinutes,
+            SettingKey::MissingTrackDays,
+        ],
         "tags" => &[
             SettingKey::ArtistSeparators,
             SettingKey::RoleSeparators,
@@ -99,6 +102,10 @@ const fn describe(key: SettingKey) -> (&'static str, &'static str) {
         SettingKey::ScanIntervalMinutes => (
             "Scan interval (minutes)",
             "Scans every library this often; 0 turns scheduled scans off.",
+        ),
+        SettingKey::MissingTrackDays => (
+            "Purge missing tracks after (days)",
+            "Deletes a file missing from the disk for longer than this, with its playlist and history links; 0 keeps it forever.",
         ),
         SettingKey::ArtistSeparators => (
             "Artist separators",

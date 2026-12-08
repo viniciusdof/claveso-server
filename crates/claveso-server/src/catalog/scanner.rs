@@ -288,6 +288,7 @@ impl Scanner {
         let cancelled = matches!(result, Err(ScanError::Cancelled));
         let status = match result {
             Ok(report) => {
+                self.prune(library_id, &report).await;
                 self.0
                     .metrics
                     .scan(ScanOutcome::Completed, elapsed, Some(&report));
@@ -324,6 +325,20 @@ impl Scanner {
         if rescan {
             let _started = self.start(library_id);
         }
+    }
+
+    async fn prune(&self, library_id: i64, report: &ScanReport) {
+        let purge = if report.found == 0 {
+            None
+        } else {
+            self.0
+                .settings
+                .current()
+                .scan
+                .purge_cutoff(now_ms())
+                .map(|before| (library_id, before))
+        };
+        super::prune_and_record(&self.0.db, &self.0.metrics, purge).await;
     }
 
     fn state(&self) -> MutexGuard<'_, State> {
@@ -499,6 +514,87 @@ mod tests {
             "the queued scan started"
         );
         finished(&scanner, id).await;
+        scanner.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn a_finished_scan_purges_tracks_missing_past_the_setting() {
+        let mut settings = Settings::default();
+        settings.scan.missing_track_days = 1;
+        let (scanner, id, dir) = scanner_with(settings).await;
+        std::fs::copy(fixture("silence.mp3"), dir.join("b.mp3")).unwrap();
+        assert!(scanner.start(id));
+        finished(&scanner, id).await;
+
+        std::fs::remove_file(dir.join("a.flac")).unwrap();
+        assert!(scanner.start(id));
+        finished(&scanner, id).await;
+        sqlx::query("UPDATE tracks SET missing_at = 1")
+            .execute(scanner.0.db.pool())
+            .await
+            .unwrap();
+
+        assert!(scanner.start(id));
+        finished(&scanner, id).await;
+
+        let tracks: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM tracks")
+            .fetch_one(scanner.0.db.pool())
+            .await
+            .unwrap();
+        assert_eq!(tracks, 1, "the missing track was purged");
+        scanner.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn a_scan_that_finds_no_files_keeps_tracks_missing() {
+        let mut settings = Settings::default();
+        settings.scan.missing_track_days = 1;
+        let (scanner, id, dir) = scanner_with(settings).await;
+        assert!(scanner.start(id));
+        finished(&scanner, id).await;
+
+        std::fs::remove_file(dir.join("a.flac")).unwrap();
+        assert!(scanner.start(id));
+        finished(&scanner, id).await;
+        sqlx::query("UPDATE tracks SET missing_at = 1")
+            .execute(scanner.0.db.pool())
+            .await
+            .unwrap();
+
+        assert!(scanner.start(id));
+        finished(&scanner, id).await;
+
+        let tracks: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM tracks")
+            .fetch_one(scanner.0.db.pool())
+            .await
+            .unwrap();
+        assert_eq!(tracks, 1, "a scan that found no files purges nothing");
+        scanner.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn the_default_setting_keeps_missing_tracks() {
+        let (scanner, id, dir) = scanner_with_library().await;
+        std::fs::copy(fixture("silence.mp3"), dir.join("b.mp3")).unwrap();
+        assert!(scanner.start(id));
+        finished(&scanner, id).await;
+
+        std::fs::remove_file(dir.join("a.flac")).unwrap();
+        assert!(scanner.start(id));
+        finished(&scanner, id).await;
+        sqlx::query("UPDATE tracks SET missing_at = 1")
+            .execute(scanner.0.db.pool())
+            .await
+            .unwrap();
+
+        assert!(scanner.start(id));
+        finished(&scanner, id).await;
+
+        let tracks: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM tracks")
+            .fetch_one(scanner.0.db.pool())
+            .await
+            .unwrap();
+        assert_eq!(tracks, 2, "the default never purges");
         scanner.shutdown().await;
     }
 

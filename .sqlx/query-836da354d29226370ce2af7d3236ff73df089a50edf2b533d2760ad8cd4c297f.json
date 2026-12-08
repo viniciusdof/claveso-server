@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE playlists SET revision = revision + 1\n             WHERE id IN (SELECT DISTINCT playlist_id FROM playlist_tracks\n                          WHERE track_id IN (SELECT value FROM json_each(?1)))",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": []
+  },
+  "hash": "836da354d29226370ce2af7d3236ff73df089a50edf2b533d2760ad8cd4c297f"
+}

@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "DELETE FROM albums\n             WHERE id IN (SELECT al.id FROM albums al\n                          WHERE NOT EXISTS (SELECT 1 FROM tracks t WHERE t.album_id = al.id)\n                          LIMIT ?)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": []
+  },
+  "hash": "2e363de9d3187e22ceaf069fc7d8e36c791503536de06fc24ff5823022e96a34"
+}
