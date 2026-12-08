@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT id AS \"id!\" FROM albums NOT INDEXED\n               WHERE library_id = ?1 AND missing_at IS NULL AND id > ?2\n               ORDER BY id LIMIT ?3",
+  "describe": {
+    "columns": [
+      {
+        "name": "id!",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "albums",
+            "name": "id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "4e987df2d98e976d120ea85414d7e26c9845b4187dbfc2daa6ce24331c7d1b58"
+}

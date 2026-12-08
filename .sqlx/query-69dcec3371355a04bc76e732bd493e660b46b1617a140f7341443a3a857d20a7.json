@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "DELETE FROM history_entries\n                 WHERE id IN (SELECT id FROM history_entries\n                              WHERE user_id = ?1 AND (?2 IS NULL OR started_at < ?2)\n                              LIMIT ?3)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": []
+  },
+  "hash": "69dcec3371355a04bc76e732bd493e660b46b1617a140f7341443a3a857d20a7"
+}

@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE tracks SET missing_at = NULL, updated_at = ?1\n             WHERE id IN (SELECT value FROM json_each(?2))",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": []
+  },
+  "hash": "d0893c83f7ce9fdbef8b85b012cf05599d737daae49ab84b57bdbc1a4ca2d8b8"
+}

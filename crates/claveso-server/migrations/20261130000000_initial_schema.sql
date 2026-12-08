@@ -297,6 +297,7 @@ CREATE TABLE history_entries (
 CREATE INDEX history_entries_user_id_started_at_idx ON history_entries (user_id, started_at);
 CREATE INDEX history_entries_track_id_idx ON history_entries (track_id);
 CREATE INDEX history_entries_device_id_idx ON history_entries (device_id);
+CREATE INDEX history_entries_started_at_idx ON history_entries (started_at);
 
 CREATE TABLE settings (
     key        TEXT    PRIMARY KEY,

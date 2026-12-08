@@ -313,8 +313,9 @@ impl AuthService {
         if row
             .last_seen_at
             .is_none_or(|seen| now - seen >= LAST_SEEN_RESOLUTION_MS)
+            && let Err(err) = self.touch_device(row.device_id).await
         {
-            self.touch_device(row.device_id).await?;
+            tracing::warn!(error = %err, "cannot record device activity");
         }
 
         Ok(AuthUser {
@@ -486,6 +487,27 @@ pub(crate) mod tests {
         assert_eq!(user.user_id, user_id);
         assert_eq!(user.username, "Alice");
         assert!(user.is_admin);
+
+        assert_eq!(auth.authenticate(&token).await.unwrap(), user);
+    }
+
+    #[tokio::test]
+    async fn a_busy_devices_table_does_not_reject_a_valid_token() {
+        let auth = service().await;
+        auth.create_user("alice", "s3cret!!", false).await.unwrap();
+        let (token, user) = auth.sign_in("alice", "s3cret!!", "phone").await.unwrap();
+        sqlx::query("UPDATE devices SET last_seen_at = ?")
+            .bind(crate::db::now_ms() - 600_000)
+            .execute(auth.db.pool())
+            .await
+            .unwrap();
+        sqlx::query(
+            "CREATE TRIGGER fail_touch BEFORE UPDATE ON devices
+             BEGIN SELECT RAISE(ABORT, 'locked'); END",
+        )
+        .execute(auth.db.pool())
+        .await
+        .unwrap();
 
         assert_eq!(auth.authenticate(&token).await.unwrap(), user);
     }

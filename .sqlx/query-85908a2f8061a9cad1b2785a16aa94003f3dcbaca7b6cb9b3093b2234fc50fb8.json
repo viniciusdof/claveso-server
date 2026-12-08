@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "DELETE FROM albums\n                 WHERE id IN (SELECT id FROM albums WHERE library_id = ? LIMIT ?)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": []
+  },
+  "hash": "85908a2f8061a9cad1b2785a16aa94003f3dcbaca7b6cb9b3093b2234fc50fb8"
+}

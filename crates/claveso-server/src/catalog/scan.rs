@@ -233,6 +233,14 @@ async fn save_fingerprint(
     Ok(())
 }
 
+const RECONCILE_BATCH: usize = 500;
+const ALBUM_BATCH: usize = 200;
+const ARTIST_BATCH: i64 = 5_000;
+
+fn id_list(ids: impl IntoIterator<Item = i64>) -> String {
+    serde_json::Value::from(ids.into_iter().collect::<Vec<_>>()).to_string()
+}
+
 async fn reconcile(
     cache: &mut Cache,
     library_id: i64,
@@ -243,34 +251,75 @@ async fn reconcile(
     report: &mut ScanReport,
 ) -> Result<(), ScanError> {
     let now = now_ms();
-    let mut tx = cache.db.begin_write().await?;
-    for row in restore {
-        cache.touched_albums.extend(row.album_id);
+    for chunk in restore.chunks(RECONCILE_BATCH) {
+        for row in chunk {
+            cache.touched_albums.extend(row.album_id);
+        }
+        let ids = id_list(chunk.iter().map(|row| row.id));
+        let mut tx = cache.db.begin_write().await?;
         sqlx::query!(
-            "UPDATE tracks SET missing_at = NULL, updated_at = ? WHERE id = ?",
+            "UPDATE tracks SET missing_at = NULL, updated_at = ?1
+             WHERE id IN (SELECT value FROM json_each(?2))",
             now,
-            row.id
+            ids,
         )
         .with_operation("UPDATE", "tracks")
         .execute(&mut tx)
         .await?;
-        report.restored += 1;
+        tx.commit().await?;
+        report.restored += u64::try_from(chunk.len()).unwrap_or(u64::MAX);
+        tokio::task::yield_now().await;
     }
-    for row in vanished.into_values().flatten().filter(|row| !row.missing) {
-        cache.touched_albums.extend(row.album_id);
-        sqlx::query!("UPDATE tracks SET missing_at = ? WHERE id = ?", now, row.id)
-            .with_operation("UPDATE", "tracks")
-            .execute(&mut tx)
-            .await?;
-        report.missing += 1;
+
+    let missing: Vec<Existing> = vanished
+        .into_values()
+        .flatten()
+        .filter(|row| !row.missing)
+        .collect();
+    for chunk in missing.chunks(RECONCILE_BATCH) {
+        for row in chunk {
+            cache.touched_albums.extend(row.album_id);
+        }
+        let ids = id_list(chunk.iter().map(|row| row.id));
+        let mut tx = cache.db.begin_write().await?;
+        sqlx::query!(
+            "UPDATE tracks SET missing_at = ?1 WHERE id IN (SELECT value FROM json_each(?2))",
+            now,
+            ids,
+        )
+        .with_operation("UPDATE", "tracks")
+        .execute(&mut tx)
+        .await?;
+        tx.commit().await?;
+        report.missing += u64::try_from(chunk.len()).unwrap_or(u64::MAX);
+        tokio::task::yield_now().await;
     }
+
+    let mut tx = cache.db.begin_write().await?;
     sync_album_presence(&mut tx, library_id, now).await?;
+    tx.commit().await?;
+    tokio::task::yield_now().await;
+
     if !cache.touched_albums.is_empty() {
-        sync_album_attributes(&mut tx, cache, library_id).await?;
+        let touched: Vec<i64> = cache.touched_albums.iter().copied().collect();
+        for chunk in touched.chunks(ALBUM_BATCH) {
+            let mut tx = cache.db.begin_write().await?;
+            sync_album_attributes(&mut tx, chunk, cache, library_id).await?;
+            tx.commit().await?;
+            tokio::task::yield_now().await;
+        }
     }
-    sync_library_artists(&mut tx, library_id).await?;
-    sync_album_covers(&mut tx, library_id, walked).await?;
-    sync_track_lyrics(&mut tx, library_id, walked).await?;
+
+    sync_library_artists(&cache.db, library_id).await?;
+    tokio::task::yield_now().await;
+
+    sync_album_covers(&cache.db, library_id, walked).await?;
+    tokio::task::yield_now().await;
+
+    sync_track_lyrics(&cache.db, library_id, walked).await?;
+    tokio::task::yield_now().await;
+
+    let mut tx = cache.db.begin_write().await?;
     sync_unreadable_files(&mut tx, library_id, failures).await?;
     tx.commit().await?;
     Ok(())
@@ -937,11 +986,11 @@ async fn sync_album_presence(tx: &mut Tx, library_id: i64, now: i64) -> Result<(
 
 async fn sync_album_attributes(
     tx: &mut Tx,
+    albums: &[i64],
     cache: &mut Cache,
     library_id: i64,
 ) -> Result<(), ScanError> {
-    let touched = serde_json::Value::from(cache.touched_albums.iter().copied().collect::<Vec<_>>())
-        .to_string();
+    let touched = id_list(albums.iter().copied());
     let tracks = sqlx::query!(
         r#"SELECT t.album_id AS "album_id!", t.album_title, t.album_sort_title, t.release_date,
                   t.is_compilation AS "is_compilation: bool", t.album_artist_ids,
@@ -1102,32 +1151,90 @@ async fn save_album(tx: &mut Tx, saved: &SavedAlbum, retitled: bool) -> Result<(
     Ok(())
 }
 
-async fn sync_library_artists(tx: &mut Tx, library_id: i64) -> Result<(), sqlx::Error> {
+async fn sync_library_artists(db: &Database, library_id: i64) -> Result<(), sqlx::Error> {
     sqlx::query!(
         "DELETE FROM library_artists WHERE library_id = ?",
         library_id
     )
     .with_operation("DELETE", "library_artists")
-    .execute(&mut *tx)
+    .execute(db.pool())
     .await?;
-    sqlx::query!(
-        "INSERT INTO library_artists (library_id, artist_id, role)
-         SELECT ?1, ta.artist_id, ta.role FROM track_artists ta
-         JOIN tracks t ON t.id = ta.track_id
-         WHERE t.library_id = ?1 AND t.missing_at IS NULL
-         UNION
-         SELECT ?1, aa.artist_id, 'album_artist' FROM album_artists aa
-         JOIN albums al ON al.id = aa.album_id
-         WHERE al.library_id = ?1 AND al.missing_at IS NULL",
-        library_id,
-    )
-    .with_operation("INSERT", "library_artists")
-    .execute(&mut *tx)
-    .await?;
+    tokio::task::yield_now().await;
+
+    let mut after = i64::MIN;
+    loop {
+        // Without the hint the keyset query sorts the whole library per chunk.
+        let ids: Vec<i64> = sqlx::query_scalar!(
+            r#"SELECT id AS "id!" FROM tracks NOT INDEXED
+               WHERE library_id = ?1 AND missing_at IS NULL AND id > ?2
+               ORDER BY id LIMIT ?3"#,
+            library_id,
+            after,
+            ARTIST_BATCH,
+        )
+        .with_operation("SELECT", "tracks")
+        .fetch_all(db.pool())
+        .await?;
+        let Some(end) = ids.last().copied() else {
+            break;
+        };
+        let mut tx = db.begin_write().await?;
+        sqlx::query!(
+            "INSERT INTO library_artists (library_id, artist_id, role)
+             SELECT ?1, ta.artist_id, ta.role FROM track_artists ta
+             WHERE ta.track_id IN (SELECT value FROM json_each(?2))
+             ON CONFLICT DO NOTHING",
+            library_id,
+            id_list(ids),
+        )
+        .with_operation("INSERT", "library_artists")
+        .execute(&mut tx)
+        .await?;
+        tx.commit().await?;
+        after = end;
+        tokio::task::yield_now().await;
+    }
+
+    let mut after = i64::MIN;
+    loop {
+        let ids: Vec<i64> = sqlx::query_scalar!(
+            r#"SELECT id AS "id!" FROM albums NOT INDEXED
+               WHERE library_id = ?1 AND missing_at IS NULL AND id > ?2
+               ORDER BY id LIMIT ?3"#,
+            library_id,
+            after,
+            ARTIST_BATCH,
+        )
+        .with_operation("SELECT", "albums")
+        .fetch_all(db.pool())
+        .await?;
+        let Some(end) = ids.last().copied() else {
+            break;
+        };
+        let mut tx = db.begin_write().await?;
+        sqlx::query!(
+            "INSERT INTO library_artists (library_id, artist_id, role)
+             SELECT ?1, aa.artist_id, 'album_artist' FROM album_artists aa
+             WHERE aa.album_id IN (SELECT value FROM json_each(?2))
+             ON CONFLICT DO NOTHING",
+            library_id,
+            id_list(ids),
+        )
+        .with_operation("INSERT", "library_artists")
+        .execute(&mut tx)
+        .await?;
+        tx.commit().await?;
+        after = end;
+        tokio::task::yield_now().await;
+    }
     Ok(())
 }
 
-async fn sync_album_covers(tx: &mut Tx, library_id: i64, walked: &Walk) -> Result<(), sqlx::Error> {
+async fn sync_album_covers(
+    db: &Database,
+    library_id: i64,
+    walked: &Walk,
+) -> Result<(), sqlx::Error> {
     let rows = sqlx::query!(
         r#"SELECT t.album_id AS "album_id!", t.relative_path, t.has_cover AS "has_cover: bool",
                   al.cover_path
@@ -1137,8 +1244,9 @@ async fn sync_album_covers(tx: &mut Tx, library_id: i64, walked: &Walk) -> Resul
         library_id,
     )
     .with_operation("SELECT", "tracks")
-    .fetch_all(&mut *tx)
+    .fetch_all(db.pool())
     .await?;
+    let mut changes: Vec<(i64, Option<String>)> = Vec::new();
     for album in rows.chunk_by(|a, b| a.album_id == b.album_id) {
         let tracks: Vec<(&str, bool)> = album
             .iter()
@@ -1154,19 +1262,31 @@ async fn sync_album_covers(tx: &mut Tx, library_id: i64, walked: &Walk) -> Resul
         if unreadable || cover.as_deref() == album[0].cover_path.as_deref() {
             continue;
         }
-        sqlx::query!(
-            "UPDATE albums SET cover_path = ? WHERE id = ?",
-            cover,
-            album[0].album_id,
-        )
-        .with_operation("UPDATE", "albums")
-        .execute(&mut *tx)
-        .await?;
+        changes.push((album[0].album_id, cover));
+    }
+    for chunk in changes.chunks(RECONCILE_BATCH) {
+        let mut tx = db.begin_write().await?;
+        for (album_id, cover) in chunk {
+            sqlx::query!(
+                "UPDATE albums SET cover_path = ? WHERE id = ?",
+                cover,
+                album_id,
+            )
+            .with_operation("UPDATE", "albums")
+            .execute(&mut tx)
+            .await?;
+        }
+        tx.commit().await?;
+        tokio::task::yield_now().await;
     }
     Ok(())
 }
 
-async fn sync_track_lyrics(tx: &mut Tx, library_id: i64, walked: &Walk) -> Result<(), sqlx::Error> {
+async fn sync_track_lyrics(
+    db: &Database,
+    library_id: i64,
+    walked: &Walk,
+) -> Result<(), sqlx::Error> {
     let rows = sqlx::query!(
         r#"SELECT id AS "id!", relative_path, lyrics_path,
                   has_embedded_lyrics AS "embedded: bool"
@@ -1174,8 +1294,9 @@ async fn sync_track_lyrics(tx: &mut Tx, library_id: i64, walked: &Walk) -> Resul
         library_id,
     )
     .with_operation("SELECT", "tracks")
-    .fetch_all(&mut *tx)
+    .fetch_all(db.pool())
     .await?;
+    let mut changes: Vec<(i64, Option<String>)> = Vec::new();
     for row in rows {
         let path = Path::new(&row.relative_path);
         if walked.unreadable.iter().any(|dir| path.starts_with(dir)) {
@@ -1185,14 +1306,22 @@ async fn sync_track_lyrics(tx: &mut Tx, library_id: i64, walked: &Walk) -> Resul
         if lyrics.as_deref() == row.lyrics_path.as_deref() {
             continue;
         }
-        sqlx::query!(
-            "UPDATE tracks SET lyrics_path = ? WHERE id = ?",
-            lyrics,
-            row.id
-        )
-        .with_operation("UPDATE", "tracks")
-        .execute(&mut *tx)
-        .await?;
+        changes.push((row.id, lyrics));
+    }
+    for chunk in changes.chunks(RECONCILE_BATCH) {
+        let mut tx = db.begin_write().await?;
+        for (track_id, lyrics) in chunk {
+            sqlx::query!(
+                "UPDATE tracks SET lyrics_path = ? WHERE id = ?",
+                lyrics,
+                track_id,
+            )
+            .with_operation("UPDATE", "tracks")
+            .execute(&mut tx)
+            .await?;
+        }
+        tx.commit().await?;
+        tokio::task::yield_now().await;
     }
     Ok(())
 }

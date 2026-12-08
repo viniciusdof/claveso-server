@@ -6,6 +6,7 @@ use thiserror::Error;
 
 const MAX_NAME_CHARS: usize = 100;
 pub const MAX_LISTED_DIRS: usize = 500;
+const DELETE_BATCH: i64 = 500;
 
 #[derive(Debug, Error)]
 pub enum LibraryError {
@@ -189,6 +190,38 @@ impl LibraryService {
 
     #[tracing::instrument(skip(self), err(level = "info"))]
     pub async fn delete(&self, id: i64) -> Result<(), LibraryError> {
+        loop {
+            let deleted = sqlx::query!(
+                "DELETE FROM tracks
+                 WHERE id IN (SELECT id FROM tracks WHERE library_id = ? LIMIT ?)",
+                id,
+                DELETE_BATCH,
+            )
+            .with_operation("DELETE", "tracks")
+            .execute(self.db.pool())
+            .await?
+            .rows_affected();
+            if deleted == 0 {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+        loop {
+            let deleted = sqlx::query!(
+                "DELETE FROM albums
+                 WHERE id IN (SELECT id FROM albums WHERE library_id = ? LIMIT ?)",
+                id,
+                DELETE_BATCH,
+            )
+            .with_operation("DELETE", "albums")
+            .execute(self.db.pool())
+            .await?
+            .rows_affected();
+            if deleted == 0 {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
         let deleted = sqlx::query!("DELETE FROM libraries WHERE id = ?", id)
             .with_operation("DELETE", "libraries")
             .execute(self.db.pool())
@@ -494,6 +527,69 @@ mod tests {
 
     async fn service() -> LibraryService {
         LibraryService::new(Database::open_in_memory().await.unwrap())
+    }
+
+    #[tokio::test]
+    async fn deletion_spans_more_rows_than_one_batch() {
+        let service = service().await;
+        sqlx::query(
+            "INSERT INTO libraries (id, name, root_path, created_at, updated_at)
+             VALUES (1, 'Music', '/music', 0, 0)",
+        )
+        .execute(service.db.pool())
+        .await
+        .unwrap();
+        sqlx::query(
+            "WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM n WHERE x < 600)
+             INSERT INTO albums (id, library_id, title, pid, created_at, updated_at)
+             SELECT x, 1, 'Album ' || x, 'p' || x, 0, 0 FROM n",
+        )
+        .execute(service.db.pool())
+        .await
+        .unwrap();
+        sqlx::query(
+            "WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM n WHERE x < 700)
+             INSERT INTO tracks
+               (id, library_id, album_id, relative_path, title, duration_ms, format,
+                file_size_bytes, file_modified_at, pid, created_at, updated_at)
+             SELECT x, 1, NULL, 'f' || x, 'Track ' || x, 1000, 'flac', 1, 0, 'p' || x, 0, 0
+             FROM n",
+        )
+        .execute(service.db.pool())
+        .await
+        .unwrap();
+
+        service.delete(1).await.unwrap();
+
+        for (table, rows) in [
+            (
+                "tracks",
+                sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM tracks")
+                    .fetch_one(service.db.pool())
+                    .await
+                    .unwrap(),
+            ),
+            (
+                "albums",
+                sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM albums")
+                    .fetch_one(service.db.pool())
+                    .await
+                    .unwrap(),
+            ),
+            (
+                "libraries",
+                sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM libraries")
+                    .fetch_one(service.db.pool())
+                    .await
+                    .unwrap(),
+            ),
+        ] {
+            assert_eq!(rows, 0, "{table}");
+        }
+        assert!(matches!(
+            service.delete(1).await,
+            Err(LibraryError::NotFound)
+        ));
     }
 
     #[tokio::test]

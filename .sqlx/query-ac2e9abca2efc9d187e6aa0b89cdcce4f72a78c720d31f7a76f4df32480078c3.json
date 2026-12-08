@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT id AS \"id!\" FROM tracks NOT INDEXED\n               WHERE library_id = ?1 AND missing_at IS NULL AND id > ?2\n               ORDER BY id LIMIT ?3",
+  "describe": {
+    "columns": [
+      {
+        "name": "id!",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "tracks",
+            "name": "id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "ac2e9abca2efc9d187e6aa0b89cdcce4f72a78c720d31f7a76f4df32480078c3"
+}

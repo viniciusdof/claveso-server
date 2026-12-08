@@ -22,6 +22,8 @@ pub enum HistoryError {
     Listens(#[from] ListensError),
 }
 
+const DELETE_BATCH: i64 = 1_000;
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NewEntry {
     pub client_id: Uuid,
@@ -140,27 +142,52 @@ impl HistoryService {
     pub async fn delete_older_than(&self, retention: Duration) -> Result<u64, HistoryError> {
         let cutoff =
             now_ms().saturating_sub(i64::try_from(retention.as_millis()).unwrap_or(i64::MAX));
-        Ok(
-            sqlx::query!("DELETE FROM history_entries WHERE started_at < ?", cutoff)
-                .with_operation("DELETE", "history_entries")
-                .execute(self.db.pool())
-                .await?
-                .rows_affected(),
-        )
+        let mut total = 0;
+        loop {
+            let deleted = sqlx::query!(
+                "DELETE FROM history_entries
+                 WHERE id IN (SELECT id FROM history_entries WHERE started_at < ? LIMIT ?)",
+                cutoff,
+                DELETE_BATCH,
+            )
+            .with_operation("DELETE", "history_entries")
+            .execute(self.db.pool())
+            .await?
+            .rows_affected();
+            total += deleted;
+            if deleted == 0 {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+        Ok(total)
     }
 
     /// Everything with no `before`; returns how many were deleted.
     #[tracing::instrument(skip(self), err(level = "info"))]
     pub async fn delete_own(&self, user_id: i64, before: Option<i64>) -> Result<u64, HistoryError> {
-        Ok(sqlx::query!(
-            "DELETE FROM history_entries WHERE user_id = ?1 AND (?2 IS NULL OR started_at < ?2)",
-            user_id,
-            before,
-        )
-        .with_operation("DELETE", "history_entries")
-        .execute(self.db.pool())
-        .await?
-        .rows_affected())
+        let mut total = 0;
+        loop {
+            let deleted = sqlx::query!(
+                "DELETE FROM history_entries
+                 WHERE id IN (SELECT id FROM history_entries
+                              WHERE user_id = ?1 AND (?2 IS NULL OR started_at < ?2)
+                              LIMIT ?3)",
+                user_id,
+                before,
+                DELETE_BATCH,
+            )
+            .with_operation("DELETE", "history_entries")
+            .execute(self.db.pool())
+            .await?
+            .rows_affected();
+            total += deleted;
+            if deleted == 0 {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+        Ok(total)
     }
 
     #[tracing::instrument(skip(self), err(level = "info"))]
@@ -278,6 +305,48 @@ mod tests {
             limit: 10,
         };
         assert_eq!(history.list(1, page).await.unwrap().total, 2);
+    }
+
+    async fn insert_old_entries(db: &Database, count: i64) {
+        sqlx::query(
+            "WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM n WHERE x < ?1)
+             INSERT INTO history_entries
+               (client_id, user_id, kind, started_at, listened_ms, created_at)
+             SELECT CAST(printf('c%015d', x) AS BLOB), 1, 'play', x, 1000, x FROM n",
+        )
+        .bind(count)
+        .execute(db.pool())
+        .await
+        .unwrap();
+    }
+
+    #[tokio::test]
+    async fn deletions_span_more_rows_than_one_batch() {
+        let db = Database::open_in_memory().await.unwrap();
+        sqlx::query(
+            "INSERT INTO users (id, username, password_hash, created_at, updated_at)
+             VALUES (1, 'alice', 'hash', 0, 0)",
+        )
+        .execute(db.pool())
+        .await
+        .unwrap();
+        insert_old_entries(&db, 1200).await;
+        let history = service(&db);
+
+        assert_eq!(history.delete_own(1, None).await.unwrap(), 1200);
+        insert_old_entries(&db, 1200).await;
+        assert_eq!(
+            history
+                .delete_older_than(Duration::from_hours(24))
+                .await
+                .unwrap(),
+            1200
+        );
+        let page = PageRequest {
+            offset: 0,
+            limit: 10,
+        };
+        assert_eq!(history.list(1, page).await.unwrap().total, 0);
     }
 
     #[tokio::test]

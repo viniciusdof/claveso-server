@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO library_artists (library_id, artist_id, role)\n             SELECT ?1, ta.artist_id, ta.role FROM track_artists ta\n             WHERE ta.track_id IN (SELECT value FROM json_each(?2))\n             ON CONFLICT DO NOTHING",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": []
+  },
+  "hash": "822bdaf1c65d09ff7ab89624871a700d143535a9e0d4053ef1c7eb8e132e92f6"
+}
