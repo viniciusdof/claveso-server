@@ -1,5 +1,6 @@
 use std::path::{Path, PathBuf};
 
+use crate::catalog::scan::id_list;
 use crate::db::{Database, now_ms};
 use sqlx_otel::QueryAnnotateExt as _;
 use thiserror::Error;
@@ -190,20 +191,30 @@ impl LibraryService {
 
     #[tracing::instrument(skip(self), err(level = "info"))]
     pub async fn delete(&self, id: i64) -> Result<(), LibraryError> {
+        let now = now_ms();
         loop {
-            let deleted = sqlx::query!(
-                "DELETE FROM tracks
-                 WHERE id IN (SELECT id FROM tracks WHERE library_id = ? LIMIT ?)",
+            let ids: Vec<i64> = sqlx::query_scalar!(
+                "SELECT id FROM tracks WHERE library_id = ? LIMIT ?",
                 id,
                 DELETE_BATCH,
             )
-            .with_operation("DELETE", "tracks")
-            .execute(self.db.pool())
-            .await?
-            .rows_affected();
-            if deleted == 0 {
+            .with_operation("SELECT", "tracks")
+            .fetch_all(self.db.pool())
+            .await?;
+            if ids.is_empty() {
                 break;
             }
+            let ids = id_list(ids);
+            let mut tx = self.db.begin_write().await?;
+            crate::playlists::bump_removed_tracks(&mut tx, &ids, now).await?;
+            sqlx::query!(
+                "DELETE FROM tracks WHERE id IN (SELECT value FROM json_each(?1))",
+                ids,
+            )
+            .with_operation("DELETE", "tracks")
+            .execute(&mut tx)
+            .await?;
+            tx.commit().await?;
             tokio::task::yield_now().await;
         }
         loop {
@@ -559,6 +570,22 @@ mod tests {
         .await
         .unwrap();
 
+        let alice = user(&service.db, "alice").await;
+        sqlx::query(
+            "INSERT INTO playlists (id, user_id, name, revision, created_at, updated_at)
+             VALUES (1, ?, 'Mix', 0, 0, 0)",
+        )
+        .bind(alice)
+        .execute(service.db.pool())
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO playlist_tracks (playlist_id, position, track_id) VALUES (1, 0, 700)",
+        )
+        .execute(service.db.pool())
+        .await
+        .unwrap();
+
         service.delete(1).await.unwrap();
 
         for (table, rows) in [
@@ -586,6 +613,21 @@ mod tests {
         ] {
             assert_eq!(rows, 0, "{table}");
         }
+        let entries: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM playlist_tracks")
+            .fetch_one(service.db.pool())
+            .await
+            .unwrap();
+        assert_eq!(entries, 0, "every batched removal drops its entries");
+        let (revision, updated_at): (i64, i64) =
+            sqlx::query_as("SELECT revision, updated_at FROM playlists WHERE id = 1")
+                .fetch_one(service.db.pool())
+                .await
+                .unwrap();
+        assert!(
+            revision >= 1,
+            "a batched removal invalidates older revisions"
+        );
+        assert!(updated_at > 0, "a batched removal counts as an update");
         assert!(matches!(
             service.delete(1).await,
             Err(LibraryError::NotFound)

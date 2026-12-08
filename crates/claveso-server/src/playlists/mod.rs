@@ -362,6 +362,24 @@ async fn write_tracks(tx: &mut Tx, playlist_id: i64, ids: &[i64]) -> Result<(), 
     Ok(())
 }
 
+pub(crate) async fn bump_removed_tracks(
+    tx: &mut Tx,
+    ids: &str,
+    now: i64,
+) -> Result<(), sqlx::Error> {
+    sqlx::query!(
+        "UPDATE playlists SET revision = revision + 1, updated_at = ?1
+         WHERE id IN (SELECT DISTINCT playlist_id FROM playlist_tracks
+                      WHERE track_id IN (SELECT value FROM json_each(?2)))",
+        now,
+        ids,
+    )
+    .with_operation("UPDATE", "playlists")
+    .execute(&mut *tx)
+    .await?;
+    Ok(())
+}
+
 fn valid_name(name: &str) -> Result<&str, PlaylistError> {
     let name = name.trim();
     if name.is_empty() || name.chars().count() > MAX_PLAYLIST_NAME_CHARS {
@@ -796,6 +814,11 @@ mod tests {
             .playlist
             .id
             .get();
+        sqlx::query("UPDATE playlists SET updated_at = 0 WHERE id = ?")
+            .bind(id)
+            .execute(f.db.pool())
+            .await
+            .unwrap();
         f.libraries.delete(f.jazz).await.unwrap();
         let detail = f.service.get(f.alice, id).await.unwrap().unwrap();
         let shown: Vec<(usize, Id)> = detail
@@ -804,5 +827,23 @@ mod tests {
             .map(|e| (e.position, e.track_id))
             .collect();
         assert_eq!(shown, [(0, f.rock_track)]);
+        assert_eq!(
+            detail.playlist.revision, 1,
+            "a cascaded removal must invalidate older revisions"
+        );
+        assert!(
+            detail.playlist.updated_at > 0,
+            "a cascaded removal counts as an update"
+        );
+        assert!(matches!(
+            f.service
+                .patch(
+                    f.alice,
+                    id,
+                    &patch(0, r#"[{"op":"rename","name":"Stale"}]"#)
+                )
+                .await,
+            Err(PlaylistError::Conflict)
+        ));
     }
 }

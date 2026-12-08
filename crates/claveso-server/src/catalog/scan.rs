@@ -237,7 +237,7 @@ const RECONCILE_BATCH: usize = 500;
 const ALBUM_BATCH: usize = 200;
 const ARTIST_BATCH: i64 = 5_000;
 
-pub(super) fn id_list(ids: impl IntoIterator<Item = i64>) -> String {
+pub(crate) fn id_list(ids: impl IntoIterator<Item = i64>) -> String {
     serde_json::Value::from(ids.into_iter().collect::<Vec<_>>()).to_string()
 }
 

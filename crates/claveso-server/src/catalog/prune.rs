@@ -1,6 +1,6 @@
 use sqlx_otel::QueryAnnotateExt as _;
 
-use crate::db::Database;
+use crate::db::{Database, now_ms};
 use crate::metrics::Metrics;
 
 const PRUNE_BATCH: i64 = 500;
@@ -39,15 +39,7 @@ async fn purge_tracks(db: &Database, library_id: i64, before: i64) -> Result<u64
         }
         let ids = super::scan::id_list(ids.iter().copied());
         let mut tx = db.begin_write().await?;
-        sqlx::query!(
-            "UPDATE playlists SET revision = revision + 1
-             WHERE id IN (SELECT DISTINCT playlist_id FROM playlist_tracks
-                          WHERE track_id IN (SELECT value FROM json_each(?1)))",
-            ids,
-        )
-        .with_operation("UPDATE", "playlists")
-        .execute(&mut tx)
-        .await?;
+        crate::playlists::bump_removed_tracks(&mut tx, &ids, now_ms()).await?;
         let deleted = sqlx::query!(
             "DELETE FROM tracks WHERE id IN (SELECT value FROM json_each(?1))",
             ids,
@@ -346,6 +338,15 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(revisions, [1, 0], "only the list that lost a track changes");
+        let updated: Vec<i64> = sqlx::query_scalar("SELECT updated_at FROM playlists ORDER BY id")
+            .fetch_all(db.pool())
+            .await
+            .unwrap();
+        assert!(
+            updated[0] > 0,
+            "the list that lost a track counts as updated"
+        );
+        assert_eq!(updated[1], 0, "the other list is untouched");
         assert_eq!(count(&db, "playlist_tracks").await, 0);
     }
 
