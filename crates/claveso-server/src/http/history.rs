@@ -91,7 +91,7 @@ pub async fn record(
     if !details.is_empty() {
         return Err(HttpError::validation(details));
     }
-    let access = state.connect().access(user.user_id, user.device_id);
+    let access = state.connect().access(user.user_id, user.device_id).await;
     let recorded = state
         .history()
         .record(access.listener, user.device_id, &access.queued, &entries)

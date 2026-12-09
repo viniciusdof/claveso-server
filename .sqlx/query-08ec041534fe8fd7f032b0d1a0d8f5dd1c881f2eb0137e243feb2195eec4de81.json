@@ -1,0 +1,21 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT DISTINCT CAST(json_extract(entry.value, '$[1]') AS INTEGER) AS \"track_id!: i64\"\n               FROM json_each(?1) entry\n               JOIN tracks t ON t.id = CAST(json_extract(entry.value, '$[1]') AS INTEGER)\n               JOIN library_permissions p ON p.library_id = t.library_id\n                                         AND p.user_id = CAST(json_extract(entry.value, '$[0]') AS INTEGER)\n               WHERE t.missing_at IS NULL",
+  "describe": {
+    "columns": [
+      {
+        "name": "track_id!: i64",
+        "ordinal": 0,
+        "type_info": "Null",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "08ec041534fe8fd7f032b0d1a0d8f5dd1c881f2eb0137e243feb2195eec4de81"
+}

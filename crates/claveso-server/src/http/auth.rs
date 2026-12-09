@@ -357,6 +357,7 @@ pub async fn revoke_device(
 ) -> Result<StatusCode, HttpError> {
     let id = id?.0.get();
     if state.auth().revoke_device(user.user_id, id).await? {
+        state.connect().revoke_device(id);
         Ok(StatusCode::NO_CONTENT)
     } else {
         Err(HttpError::not_found("Device not found"))
@@ -575,6 +576,7 @@ pub async fn sign_out(
         .auth()
         .revoke_device(user.user_id, user.device_id)
         .await?;
+    state.connect().revoke_device(user.device_id);
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -670,7 +672,12 @@ pub async fn change_password(
         )
         .await
     {
-        Ok(()) => Ok(StatusCode::NO_CONTENT),
+        Ok(()) => {
+            state
+                .connect()
+                .forget_user_devices(user.user_id, Some(user.device_id));
+            Ok(StatusCode::NO_CONTENT)
+        }
         Err(AuthError::WrongCredentials) => Err(HttpError::validation(vec![field_error(
             "current_password",
             "invalid",

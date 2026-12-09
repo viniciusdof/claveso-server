@@ -166,7 +166,10 @@ async fn password_submit(
         )
         .await;
     match result {
-        Ok(()) => Redirect::to("/account/password?changed=true").into_response(),
+        Ok(()) => {
+            state.connect().forget_user_devices(user.user.user_id, None);
+            Redirect::to("/account/password?changed=true").into_response()
+        }
         Err(err @ (AuthError::WrongCredentials | AuthError::PasswordTooShort(_))) => {
             let message = match err {
                 AuthError::WrongCredentials => "The current password does not match.".to_owned(),
@@ -264,7 +267,10 @@ async fn revoke_device(
         .revoke_device(user.user.user_id, device_id)
         .await
     {
-        Ok(true) => Redirect::to("/account/devices").into_response(),
+        Ok(true) => {
+            state.connect().revoke_device(device_id);
+            Redirect::to("/account/devices").into_response()
+        }
         Ok(false) => HttpError::not_found("Device not found").into_response(),
         Err(err) => HttpError::from(err).into_response(),
     }

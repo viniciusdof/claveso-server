@@ -562,6 +562,65 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn revoking_a_device_closes_its_socket_at_once() {
+        let h = household().await;
+        let (mut phone, welcome) = open(&h.url, &h.alice, true).await;
+        let phone_id = welcome_device(&welcome);
+
+        let revoke = format!("/api/v1/devices/{phone_id}");
+        assert_eq!(rest(&h, "DELETE", &revoke, &h.alice, None).await.0, 204);
+
+        let Some(Message::Close(Some(frame))) = next(&mut phone, Duration::from_secs(2)).await
+        else {
+            panic!("expected the revoked device to be closed");
+        };
+        assert_eq!(frame.code, CloseCode::Policy);
+    }
+
+    #[tokio::test]
+    async fn a_guest_losing_access_stops_lending_their_queue() {
+        let h = household().await;
+        let (mut phone, welcome) = open(&h.url, &h.alice, true).await;
+        let phone_id = welcome_device(&welcome);
+        let (mut laptop, _) = open(&h.url, &h.bob, false).await;
+        join_as_contributor(&h, &mut laptop).await;
+        command(
+            &mut phone,
+            1,
+            None,
+            SessionCommand::TransferTo {
+                device_id: phone_id,
+            },
+        )
+        .await;
+        let play = SessionCommand::PlayQueue {
+            tracks: vec![h.alice_track],
+            start_index: 0,
+        };
+        command(&mut phone, 2, None, play).await;
+        accepted(&mut phone, 2).await;
+        let enqueue = SessionCommand::Enqueue {
+            tracks: vec![h.bob_track],
+        };
+        command(&mut laptop, 3, None, enqueue).await;
+        accepted(&mut laptop, 3).await;
+
+        let track = format!("/api/v1/tracks/{}", h.bob_track);
+        assert_eq!(rest(&h, "GET", &track, &h.alice, None).await.0, 200);
+
+        let library: i64 = sqlx::query_scalar("SELECT id FROM libraries WHERE name = 'bob'")
+            .fetch_one(h.state.db().pool())
+            .await
+            .unwrap();
+        h.state.libraries().set_access(library, &[]).await.unwrap();
+        assert_eq!(
+            rest(&h, "GET", &track, &h.alice, None).await.0,
+            404,
+            "the queue no longer lends a track its queuer cannot reach"
+        );
+    }
+
+    #[tokio::test]
     async fn shutdown_closes_sockets_as_going_away() {
         let f = fixture(30).await;
         let (mut phone, _) = open(&f.url, &f.phone, true).await;

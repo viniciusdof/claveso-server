@@ -197,6 +197,27 @@ impl CatalogService {
         Ok(usize::try_from(found).is_ok_and(|found| found == distinct.len()))
     }
 
+    #[tracing::instrument(skip(self, queued), fields(pairs = queued.len()), err(level = "info"))]
+    pub async fn playable_tracks(&self, queued: &[(i64, i64)]) -> Result<Vec<i64>, sqlx::Error> {
+        if queued.is_empty() {
+            return Ok(Vec::new());
+        }
+        let pairs: Vec<[i64; 2]> = queued.iter().map(|(track, user)| [*user, *track]).collect();
+        let pairs = serde_json::Value::from(pairs).to_string();
+        sqlx::query_scalar!(
+            r#"SELECT DISTINCT CAST(json_extract(entry.value, '$[1]') AS INTEGER) AS "track_id!: i64"
+               FROM json_each(?1) entry
+               JOIN tracks t ON t.id = CAST(json_extract(entry.value, '$[1]') AS INTEGER)
+               JOIN library_permissions p ON p.library_id = t.library_id
+                                         AND p.user_id = CAST(json_extract(entry.value, '$[0]') AS INTEGER)
+               WHERE t.missing_at IS NULL"#,
+            pairs,
+        )
+        .with_operation("SELECT", "tracks")
+        .fetch_all(self.db.pool())
+        .await
+    }
+
     #[tracing::instrument(skip(self), err(level = "info"))]
     pub async fn track_duration(&self, track_id: i64) -> Result<Option<u64>, sqlx::Error> {
         let duration = sqlx::query_scalar!(

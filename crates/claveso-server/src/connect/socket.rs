@@ -9,7 +9,7 @@ use tokio::sync::broadcast::error::RecvError;
 use tokio::time::{Instant, interval, timeout};
 
 use super::ConnectService;
-use super::service::{Attached, Joining, frame};
+use super::service::{Attached, Joined, Joining, frame};
 use crate::auth::{AuthUser, LAST_SEEN_RESOLUTION};
 
 #[tracing::instrument(
@@ -35,7 +35,11 @@ pub async fn serve(
     connect.metrics().connect_socket(1);
     let device_id = Id::from(user.device_id);
     let user_id = Id::from(user.user_id);
-    let joined = connect.join(Joining {
+    let Joined {
+        mut home,
+        mut personal,
+        cancel,
+    } = connect.join(Joining {
         user_id,
         username: user.username.clone(),
         device_id,
@@ -43,8 +47,6 @@ pub async fn serve(
         player,
         shared,
     });
-    let mut home = joined.home;
-    let mut personal = joined.personal;
     let mut ping = interval(PING_INTERVAL);
     let mut last_heard = Instant::now();
     let mut last_touched = Instant::now();
@@ -57,6 +59,10 @@ pub async fn serve(
             tokio::select! {
                 () = connect.cancelled() => {
                     close(&mut socket, close_code::AWAY, "server shutting down").await;
+                    break;
+                }
+                () = cancel.cancelled() => {
+                    close(&mut socket, close_code::POLICY, "device revoked").await;
                     break;
                 }
                 moved = home.changed() => {
@@ -153,6 +159,7 @@ async fn reattach(
     device_id: Id,
     personal: &mut Option<broadcast::Receiver<Utf8Bytes>>,
 ) -> Option<Attached> {
+    *personal = connect.notifications(device_id);
     // Queued invitations predate the welcome's snapshot, which already has their final state.
     if let Some(receiver) = personal {
         while receiver.try_recv().is_ok() {}

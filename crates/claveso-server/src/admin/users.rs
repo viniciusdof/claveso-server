@@ -177,7 +177,10 @@ pub(super) async fn delete(
     Path(user_id): Path<i64>,
 ) -> Response {
     match state.auth().delete_user(admin.user.user_id, user_id).await {
-        Ok(()) => Redirect::to("/admin/users").into_response(),
+        Ok(()) => {
+            state.connect().forget_user(user_id);
+            Redirect::to("/admin/users").into_response()
+        }
         Err(err) => failed(&state, &admin, err, String::new(), None).await,
     }
 }
@@ -209,8 +212,14 @@ pub(super) async fn set_password(
         .set_password(user_id, &form.password, Keep::Nothing)
         .await
     {
-        Ok(()) if user_id == admin.user.user_id => Redirect::to("/sign-in").into_response(),
-        Ok(()) => Redirect::to("/admin/users").into_response(),
+        Ok(()) => {
+            state.connect().forget_user_devices(user_id, None);
+            if user_id == admin.user.user_id {
+                Redirect::to("/sign-in").into_response()
+            } else {
+                Redirect::to("/admin/users").into_response()
+            }
+        }
         Err(err) => failed(&state, &admin, err, String::new(), None).await,
     }
 }
@@ -496,7 +505,10 @@ pub(super) async fn revoke_device(
     Path((user_id, device_id)): Path<(i64, i64)>,
 ) -> Response {
     match state.auth().revoke_device(user_id, device_id).await {
-        Ok(true) => Redirect::to(&format!("/admin/users/{user_id}")).into_response(),
+        Ok(true) => {
+            state.connect().revoke_device(device_id);
+            Redirect::to(&format!("/admin/users/{user_id}")).into_response()
+        }
         Ok(false) => HttpError::not_found("Device not found").into_response(),
         Err(err) => HttpError::from(err).into_response(),
     }

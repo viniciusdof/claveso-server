@@ -82,7 +82,14 @@ struct World {
 
 struct Session {
     state: SessionState,
+    queuers: Vec<Id>,
     updates: broadcast::Sender<Utf8Bytes>,
+}
+
+enum QueueUpdate {
+    Replace(usize),
+    Extend(usize),
+    Remove(usize),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -100,6 +107,7 @@ struct Presence {
     session: Id,
     link: Link,
     home: watch::Sender<Id>,
+    cancel: CancellationToken,
 }
 
 enum Link {
@@ -141,6 +149,7 @@ pub struct Access {
 pub struct Joined {
     pub home: watch::Receiver<Id>,
     pub personal: Option<broadcast::Receiver<Utf8Bytes>>,
+    pub cancel: CancellationToken,
 }
 
 pub struct Attached {
@@ -283,8 +292,20 @@ impl ConnectService {
     }
 
     #[must_use]
-    pub fn access(&self, user_id: i64, device_id: i64) -> Access {
-        self.world().access(Id::from(user_id), Id::from(device_id))
+    pub async fn access(&self, user_id: i64, device_id: i64) -> Access {
+        let (listener, queued) = self.world().access(Id::from(user_id), Id::from(device_id));
+        let pairs: Vec<(i64, i64)> = queued
+            .into_iter()
+            .map(|(track, queuer)| (track, queuer.get()))
+            .collect();
+        let queued = match self.0.catalog.playable_tracks(&pairs).await {
+            Ok(allowed) => allowed,
+            Err(err) => {
+                tracing::warn!(error = %err, "cannot check queued tracks");
+                Vec::new()
+            }
+        };
+        Access { listener, queued }
     }
 
     #[must_use]
@@ -292,12 +313,66 @@ impl ConnectService {
         self.world().seq_of(device_id)
     }
 
+    #[must_use]
+    pub fn notifications(&self, device_id: Id) -> Option<broadcast::Receiver<Utf8Bytes>> {
+        let mut world = self.world();
+        let presence = world.devices.get(&device_id)?;
+        if presence.device.shared {
+            return None;
+        }
+        let user_id = presence.device.user_id;
+        Some(
+            world
+                .users
+                .entry(user_id)
+                .or_insert_with(|| broadcast::channel(UPDATE_BUFFER).0)
+                .subscribe(),
+        )
+    }
+
+    pub fn revoke_device(&self, device_id: i64) {
+        if let Some(presence) = self.world().devices.get(&Id::from(device_id)) {
+            presence.cancel.cancel();
+        }
+    }
+
+    pub fn forget_user_devices(&self, user_id: i64, keep: Option<i64>) {
+        let user = Id::from(user_id);
+        let now = now_ms();
+        let mut world = self.world();
+        let devices: Vec<Id> = world
+            .devices
+            .values()
+            .filter(|p| p.device.user_id == user && keep != Some(p.device.device_id.get()))
+            .map(|p| p.device.device_id)
+            .collect();
+        for device in devices {
+            world.forget_device(device, now);
+        }
+    }
+
+    pub fn forget_user(&self, user_id: i64) {
+        let user = Id::from(user_id);
+        let now = now_ms();
+        let mut world = self.world();
+        let devices: Vec<Id> = world
+            .devices
+            .values()
+            .filter(|p| p.device.user_id == user)
+            .map(|p| p.device.device_id)
+            .collect();
+        for device in devices {
+            world.forget_device(device, now);
+        }
+        world.forget_user(user, now);
+    }
+
     #[tracing::instrument(skip(self, device), fields(device_id = %device.device_id, shared = device.shared))]
     pub fn join(&self, device: Joining) -> Joined {
         let mut world = self.world();
         let user_id = device.user_id;
         let shared = device.shared;
-        let home = world.join(device, now_ms());
+        let (home, cancel) = world.join(device, now_ms());
         let personal = (!shared).then(|| {
             world
                 .users
@@ -305,7 +380,11 @@ impl ConnectService {
                 .or_insert_with(|| broadcast::channel(UPDATE_BUFFER).0)
                 .subscribe()
         });
-        Joined { home, personal }
+        Joined {
+            home,
+            personal,
+            cancel,
+        }
     }
 
     #[must_use]
@@ -570,7 +649,7 @@ struct Applied {
 }
 
 impl World {
-    fn join(&mut self, device: Joining, now: i64) -> watch::Receiver<Id> {
+    fn join(&mut self, device: Joining, now: i64) -> (watch::Receiver<Id>, CancellationToken) {
         let id = device.device_id;
         if let Some(presence) = self.devices.get_mut(&id) {
             if let Link::Connected { sockets } = &mut presence.link {
@@ -581,25 +660,28 @@ impl World {
                 presence.device.name = device.name;
                 presence.device.player = player;
                 let home = presence.home.subscribe();
+                let cancel = presence.cancel.clone();
                 if changed {
                     self.announce_devices(id);
                 }
-                return home;
+                return (home, cancel);
             }
             presence.link = Link::Connected { sockets: 1 };
             let changed = presence.device != device;
             let from = presence.session;
             presence.device.clone_from(&device);
             let home = presence.home.subscribe();
+            let cancel = presence.cancel.clone();
             let target = self.target(&device);
             self.move_device(id, target, now, None);
             if changed || from != target {
                 self.announce_devices(id);
             }
-            return home;
+            return (home, cancel);
         }
         let target = self.target(&device);
         let (home, receiver) = watch::channel(target);
+        let cancel = CancellationToken::new();
         self.devices.insert(
             id,
             Presence {
@@ -607,10 +689,11 @@ impl World {
                 session: target,
                 link: Link::Connected { sockets: 1 },
                 home,
+                cancel: cancel.clone(),
             },
         );
         self.announce_devices(id);
-        receiver
+        (receiver, cancel)
     }
 
     /// Where a device belongs right now, creating that session if needed.
@@ -675,6 +758,7 @@ impl World {
             id,
             Session {
                 state,
+                queuers: Vec::new(),
                 updates: broadcast::channel(UPDATE_BUFFER).0,
             },
         );
@@ -779,6 +863,12 @@ impl World {
             seed,
             duration,
         };
+        let queued = match &command {
+            SessionCommand::PlayQueue { tracks, .. } => Some(QueueUpdate::Replace(tracks.len())),
+            SessionCommand::Enqueue { tracks } => Some(QueueUpdate::Extend(tracks.len())),
+            SessionCommand::Remove { index } => Some(QueueUpdate::Remove(*index)),
+            _ => None,
+        };
         let previous = session.state.active_device;
         let previous_track = session
             .state
@@ -793,6 +883,16 @@ impl World {
         let applied = !changes.is_empty();
         if applied {
             session.state = state;
+            match queued {
+                Some(QueueUpdate::Replace(len)) => session.queuers = vec![user_id; len],
+                Some(QueueUpdate::Extend(len)) => {
+                    session.queuers.extend(std::iter::repeat_n(user_id, len));
+                }
+                Some(QueueUpdate::Remove(index)) if index < session.queuers.len() => {
+                    session.queuers.remove(index);
+                }
+                Some(QueueUpdate::Remove(_)) | None => {}
+            }
             session.send(&ServerMessage::Update {
                 seq: session.state.seq,
                 changes,
@@ -898,6 +998,19 @@ impl World {
         };
         tracing::info!(%device_id, "device left its session");
         self.device_left(presence.session, device_id, now, duration);
+        self.drop_device(&presence, device_id);
+    }
+
+    fn forget_device(&mut self, device_id: Id, now: i64) {
+        let Some(presence) = self.devices.remove(&device_id) else {
+            return;
+        };
+        presence.cancel.cancel();
+        self.device_left(presence.session, device_id, now, None);
+        self.drop_device(&presence, device_id);
+    }
+
+    fn drop_device(&mut self, presence: &Presence, device_id: Id) {
         if self.standby.get(&device_id) == Some(&presence.session) {
             self.standby.remove(&device_id);
             self.sessions.remove(&presence.session);
@@ -907,6 +1020,51 @@ impl World {
         } else {
             self.send_devices(presence.session);
         }
+    }
+
+    fn forget_user(&mut self, user_id: Id, now: i64) {
+        let owned: Vec<Id> = self
+            .sessions
+            .iter()
+            .filter(|(_, session)| {
+                jam::owner(&session.state).is_some_and(|owner| owner.user_id == user_id)
+            })
+            .map(|(id, _)| *id)
+            .collect();
+        for session in owned {
+            let members = self.sessions[&session].state.members.clone();
+            let host = members
+                .iter()
+                .find(|m| m.user_id == user_id)
+                .map(|m| UserRef {
+                    user_id: m.user_id,
+                    username: m.username.clone(),
+                });
+            if let Some(host) = &host {
+                for member in members.iter().filter(|m| m.user_id != user_id) {
+                    let _ = self.remove(host, member.user_id, now);
+                }
+            }
+            let shared: Vec<Id> = self
+                .devices
+                .values()
+                .filter(|presence| presence.session == session && presence.device.shared)
+                .map(|presence| presence.device.device_id)
+                .collect();
+            for device in shared {
+                let standby = self.standby_for(device);
+                self.move_device(device, standby, now, None);
+            }
+            self.sessions.remove(&session);
+        }
+        for session in self.sessions.values_mut() {
+            session.state.members.retain(|m| m.user_id != user_id);
+        }
+        self.personal.remove(&user_id);
+        self.guest_in.remove(&user_id);
+        self.users.remove(&user_id);
+        self.invitations
+            .retain(|invite| invite.from != user_id && invite.to != user_id);
     }
 
     fn set_shared(&mut self, device_id: Id, shared: bool, now: i64) {
@@ -995,41 +1153,37 @@ impl World {
         }
     }
 
-    fn access(&self, user_id: Id, device_id: Id) -> Access {
+    fn access(&self, user_id: Id, device_id: Id) -> (i64, Vec<(i64, Id)>) {
         let presence = self.devices.get(&device_id);
         let session_id = presence
             .map(|p| p.session)
             .or_else(|| self.current_of(user_id));
-        let Some(state) = session_id
-            .and_then(|id| self.sessions.get(&id))
-            .map(|session| &session.state)
-        else {
-            return Access {
-                listener: user_id.get(),
-                queued: Vec::new(),
-            };
+        let Some(session) = session_id.and_then(|id| self.sessions.get(&id)) else {
+            return (user_id.get(), Vec::new());
         };
-        let queued = || state.queue.iter().map(|id| id.get()).collect();
+        let state = &session.state;
+        let queued = || {
+            state
+                .queue
+                .iter()
+                .zip(&session.queuers)
+                .map(|(track, queuer)| (track.get(), *queuer))
+                .collect()
+        };
         if presence.is_some_and(|p| p.device.shared) {
             return match jam::owner(state) {
-                Some(owner) => Access {
-                    listener: owner.user_id.get(),
-                    queued: queued(),
-                },
-                None => Access {
-                    listener: user_id.get(),
-                    queued: Vec::new(),
-                },
+                Some(owner) => (owner.user_id.get(), queued()),
+                None => (user_id.get(), Vec::new()),
             };
         }
-        Access {
-            listener: user_id.get(),
-            queued: if jam::has_guests(state) {
+        (
+            user_id.get(),
+            if jam::has_guests(state) {
                 queued()
             } else {
                 Vec::new()
             },
-        }
+        )
     }
 
     fn invite(
@@ -1383,8 +1537,8 @@ mod tests {
         let [alice, bob] = [(1, "alice"), (2, "bob")].map(|(id, name)| user(id, name));
         let speaker = Id::from(10);
         let laptop = Id::from(20);
-        let _speaker = world.join(device(&alice, 10, true), 0);
-        let _laptop = world.join(device(&bob, 20, false), 0);
+        let (_speaker, _) = world.join(device(&alice, 10, true), 0);
+        let (_laptop, _) = world.join(device(&bob, 20, false), 0);
         let transfer = SessionCommand::TransferTo { device_id: speaker };
         let (claimed, _) = world.command(bob.user_id, laptop, transfer, None, 1, 7, None);
         assert!(claimed.unwrap().claimed);
@@ -1420,7 +1574,7 @@ mod tests {
             player: true,
             shared: true,
         };
-        let home = world.join(speaker, 0);
+        let (home, _) = world.join(speaker, 0);
         let standby = *home.borrow();
         assert_eq!(world.standby.get(&Id::from(10)), Some(&standby));
         assert_eq!(world.sessions[&standby].state.members, Vec::new());
@@ -1436,7 +1590,7 @@ mod tests {
         let mut world = World::default();
         let alice = user(1, "alice");
         let device = Id::from(10);
-        let _home = world.join(self::device(&alice, 10, false), 0);
+        let (_home, _) = world.join(self::device(&alice, 10, false), 0);
         let claim = SessionCommand::TransferTo { device_id: device };
         world
             .command(alice.user_id, device, claim, None, 0, 7, None)
@@ -1553,6 +1707,82 @@ mod tests {
             position_ms < 500,
             "the grace window must not count as playback: {position_ms}"
         );
+    }
+
+    #[tokio::test]
+    async fn forgetting_a_user_drops_their_devices_and_session() {
+        let db = Database::open_in_memory().await.unwrap();
+        let (service, alice) = service_with_grace(&db, 30);
+        assert!(service.world().current_of(alice).is_some());
+
+        service.forget_user(alice.get());
+
+        let world = service.world();
+        assert!(world.devices.is_empty());
+        assert!(world.sessions.is_empty());
+        assert!(world.current_of(alice).is_none());
+    }
+
+    #[tokio::test]
+    async fn deleting_a_jam_host_moves_guests_home() {
+        let db = Database::open_in_memory().await.unwrap();
+        let (service, alice) = service_with_grace(&db, 30);
+        let bob = Id::from(2);
+        service.join(Joining {
+            user_id: bob,
+            username: "bob".to_owned(),
+            device_id: Id::from(20),
+            name: "laptop".to_owned(),
+            player: false,
+            shared: false,
+        });
+        let alice_ref = user(1, "alice");
+        let bob_ref = user(2, "bob");
+        let invitation = service
+            .world()
+            .invite(&alice_ref, guest(&bob_ref), 0)
+            .unwrap();
+        service.world().accept(&bob_ref, invitation.id, 1).unwrap();
+
+        service.forget_user(alice.get());
+
+        let world = service.world();
+        assert!(world.guest_in.is_empty());
+        let home = world.current_of(bob).unwrap();
+        assert!(world.sessions.contains_key(&home));
+        assert_eq!(world.devices[&Id::from(20)].session, home);
+        assert!(world.sessions.values().all(|session| {
+            jam::owner(&session.state).is_none_or(|owner| owner.user_id != alice)
+        }));
+    }
+
+    #[tokio::test]
+    async fn losing_a_password_keeps_the_session_but_drops_the_devices() {
+        let db = Database::open_in_memory().await.unwrap();
+        let (service, alice) = service_with_grace(&db, 30);
+
+        service.forget_user_devices(alice.get(), None);
+
+        let world = service.world();
+        assert!(world.devices.is_empty());
+        assert!(
+            world.current_of(alice).is_some(),
+            "the personal session survives until the user comes back"
+        );
+    }
+
+    #[tokio::test]
+    async fn switching_shared_resubscribes_the_invitation_channel() {
+        let db = Database::open_in_memory().await.unwrap();
+        let (service, _) = service_with_grace(&db, 30);
+        let device = Id::from(10);
+        assert!(service.notifications(device).is_some());
+
+        service.set_shared(device.get(), true);
+        assert!(service.notifications(device).is_none());
+
+        service.set_shared(device.get(), false);
+        assert!(service.notifications(device).is_some());
     }
 
     #[tokio::test]

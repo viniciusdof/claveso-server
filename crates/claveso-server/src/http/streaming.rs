@@ -56,7 +56,7 @@ pub async fn stream_track(
 ) -> Result<Response, HttpError> {
     let Query(params) = params?;
     let track_id = id?.0.get();
-    let viewer = crate::http::catalog::track_viewer(&state, &user, track_id);
+    let viewer = crate::http::catalog::track_viewer(&state, &user, track_id).await;
     // ServeFile ignores If-Range; a full response is always a valid answer to it.
     if request.headers().contains_key(header::IF_RANGE) {
         request.headers_mut().remove(header::RANGE);

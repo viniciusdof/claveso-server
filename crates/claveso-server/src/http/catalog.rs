@@ -27,8 +27,8 @@ fn cover_sizes_text() -> String {
 }
 
 /// `None` when the caller's session queue grants the track, else the caller's own libraries.
-pub(crate) fn track_viewer(state: &AppState, user: &AuthUser, track_id: i64) -> Option<i64> {
-    let access = state.connect().access(user.user_id, user.device_id);
+pub(crate) async fn track_viewer(state: &AppState, user: &AuthUser, track_id: i64) -> Option<i64> {
+    let access = state.connect().access(user.user_id, user.device_id).await;
     (!access.queued.contains(&track_id)).then_some(user.user_id)
 }
 
@@ -208,7 +208,11 @@ pub async fn get_album_cover(
 ) -> Result<Response, HttpError> {
     let id = id?.0.get();
     let Query(params) = params?;
-    let queued = state.connect().access(user.user_id, user.device_id).queued;
+    let queued = state
+        .connect()
+        .access(user.user_id, user.device_id)
+        .await
+        .queued;
     let granted = state
         .catalog()
         .album_has_any(id, &queued)
@@ -295,7 +299,7 @@ pub async fn get_track(
     id: Result<Path<Id>, PathRejection>,
 ) -> Result<Json<ApiResponse<Track>>, HttpError> {
     let id = id?.0.get();
-    let viewer = track_viewer(&state, &user, id);
+    let viewer = track_viewer(&state, &user, id).await;
     found(state.catalog().track(viewer, id).await, "Track")
 }
 
@@ -323,7 +327,7 @@ pub async fn get_track_waveform(
     let id = id?.0.get();
     let peaks = state
         .analysis()
-        .waveform(track_viewer(&state, &user, id), id)
+        .waveform(track_viewer(&state, &user, id).await, id)
         .await;
     found(
         peaks.map(|peaks| peaks.map(|peaks| Waveform { peaks })),
@@ -355,7 +359,7 @@ pub async fn get_track_lyrics(
     let id = id?.0.get();
     match state
         .lyrics()
-        .lyrics(track_viewer(&state, &user, id), id)
+        .lyrics(track_viewer(&state, &user, id).await, id)
         .await
     {
         Ok(Some(lyrics)) => Ok(Json(ApiResponse::new(lyrics))),
@@ -388,7 +392,7 @@ pub async fn get_track_lyrics_search(
     let id = id?.0.get();
     match state
         .lyrics()
-        .search(track_viewer(&state, &user, id), id)
+        .search(track_viewer(&state, &user, id).await, id)
         .await
     {
         Ok(Some(candidates)) => Ok(Json(ApiResponse::new(candidates))),
@@ -425,7 +429,7 @@ pub async fn save_track_lyrics(
     let Json(request) = body?;
     match state
         .lyrics()
-        .save_remote(track_viewer(&state, &user, id), id, &request.token)
+        .save_remote(track_viewer(&state, &user, id).await, id, &request.token)
         .await
     {
         Ok(Some(lyrics)) => Ok(Json(ApiResponse::new(lyrics))),
