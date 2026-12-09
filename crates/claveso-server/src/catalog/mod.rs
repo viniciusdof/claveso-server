@@ -197,6 +197,18 @@ impl CatalogService {
         Ok(usize::try_from(found).is_ok_and(|found| found == distinct.len()))
     }
 
+    #[tracing::instrument(skip(self), err(level = "info"))]
+    pub async fn track_duration(&self, track_id: i64) -> Result<Option<u64>, sqlx::Error> {
+        let duration = sqlx::query_scalar!(
+            r#"SELECT duration_ms AS "duration_ms!" FROM tracks WHERE id = ?"#,
+            track_id,
+        )
+        .with_operation("SELECT", "tracks")
+        .fetch_optional(self.db.pool())
+        .await?;
+        Ok(duration.and_then(|ms| u64::try_from(ms).ok()))
+    }
+
     #[tracing::instrument(skip(self, track_ids), fields(tracks = track_ids.len()), err(level = "info"))]
     pub async fn album_has_any(
         &self,

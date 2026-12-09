@@ -345,11 +345,27 @@ impl ConnectService {
     ) -> Utf8Bytes {
         let name = machine::command_name(&command);
         let checked = self.check_tracks(user_id.get(), &command).await;
+        let duration = if matches!(
+            command,
+            SessionCommand::Pause | SessionCommand::TransferTo { .. }
+        ) {
+            self.playing_duration(device_id).await
+        } else {
+            None
+        };
         let seed = getrandom::u64().unwrap_or_else(|_| now_ms().cast_unsigned());
         let (result, seq) = {
             let mut world = self.world();
             match checked {
-                Ok(()) => world.command(user_id, device_id, command, expected_seq, now_ms(), seed),
+                Ok(()) => world.command(
+                    user_id,
+                    device_id,
+                    command,
+                    expected_seq,
+                    now_ms(),
+                    seed,
+                    duration,
+                ),
                 Err(err) => (Err(err), world.seq_of(device_id)),
             }
         };
@@ -393,11 +409,15 @@ impl ConnectService {
         let Some(epoch) = self.world().disconnect(device_id) else {
             return;
         };
+        let left_at = now_ms();
         let grace = self.0.settings.current().connect.presence_grace();
         let service = self.clone();
         self.0.tasks.spawn(async move {
             tokio::select! {
-                () = tokio::time::sleep(grace) => service.world().expire(device_id, epoch, now_ms()),
+                () = tokio::time::sleep(grace) => {
+                    let duration = service.playing_duration(device_id).await;
+                    service.world().expire(device_id, epoch, left_at, duration);
+                }
                 () = service.0.cancel.cancelled() => {}
             }
         });
@@ -526,6 +546,20 @@ impl ConnectService {
     fn world(&self) -> MutexGuard<'_, World> {
         self.0.world.lock().unwrap_or_else(PoisonError::into_inner)
     }
+
+    async fn playing_duration(&self, device_id: Id) -> Option<(Id, u64)> {
+        let track = {
+            let world = self.world();
+            world.playing_track(device_id)
+        }?;
+        match self.0.catalog.track_duration(track.get()).await {
+            Ok(duration) => duration.map(|duration| (track, duration)),
+            Err(err) => {
+                tracing::warn!(error = %err, "cannot read the track duration");
+                None
+            }
+        }
+    }
 }
 
 struct Applied {
@@ -558,7 +592,7 @@ impl World {
             presence.device.clone_from(&device);
             let home = presence.home.subscribe();
             let target = self.target(&device);
-            self.move_device(id, target, now);
+            self.move_device(id, target, now, None);
             if changed || from != target {
                 self.announce_devices(id);
             }
@@ -648,7 +682,7 @@ impl World {
     }
 
     /// The old session sees the device leave; the device's sockets reattach to `to`.
-    fn move_device(&mut self, device_id: Id, to: Id, now: i64) {
+    fn move_device(&mut self, device_id: Id, to: Id, now: i64, duration: Option<(Id, u64)>) {
         let Some(presence) = self.devices.get_mut(&device_id) else {
             return;
         };
@@ -659,7 +693,7 @@ impl World {
         presence.session = to;
         presence.home.send_replace(to);
         let shared = presence.device.shared;
-        self.device_left(from, device_id, now);
+        self.device_left(from, device_id, now, duration);
         if self.standby.get(&device_id) == Some(&from) {
             self.standby.remove(&device_id);
             self.sessions.remove(&from);
@@ -669,11 +703,17 @@ impl World {
         }
     }
 
-    fn device_left(&mut self, session_id: Id, device_id: Id, now: i64) {
+    fn device_left(
+        &mut self,
+        session_id: Id,
+        device_id: Id,
+        now: i64,
+        duration: Option<(Id, u64)>,
+    ) {
         let Some(session) = self.sessions.get_mut(&session_id) else {
             return;
         };
-        let (state, changes) = machine::device_left(&session.state, device_id, now);
+        let (state, changes) = machine::device_left(&session.state, device_id, now, duration);
         if !changes.is_empty() {
             session.state = state;
             session.send(&ServerMessage::Update {
@@ -685,6 +725,7 @@ impl World {
 
     #[allow(
         clippy::too_many_lines,
+        clippy::too_many_arguments,
         reason = "one command path: authorize, apply, update the session, release the device"
     )]
     fn command(
@@ -695,6 +736,7 @@ impl World {
         expected_seq: Option<u64>,
         now: i64,
         seed: u64,
+        duration: Option<(Id, u64)>,
     ) -> (Result<Applied, CommandError>, u64) {
         let Some(presence) = self.devices.get(&device_id) else {
             return (Err(CommandError::UnknownDevice), 0);
@@ -721,7 +763,7 @@ impl World {
             if expected_seq.is_some_and(|expected| expected != seq) {
                 return (Err(CommandError::StaleSeq { current: seq }), seq);
             }
-            self.move_device(*target, session_id, now);
+            self.move_device(*target, session_id, now, duration);
             self.announce_devices(*target);
             claimed = true;
         }
@@ -735,6 +777,7 @@ impl World {
             sender: device_id,
             role,
             seed,
+            duration,
         };
         let previous = session.state.active_device;
         let previous_track = session
@@ -783,7 +826,7 @@ impl World {
         let released = match previous {
             Some(old) if active != Some(old) && self.is_shared(old) => {
                 let standby = self.standby_for(old);
-                self.move_device(old, standby, now);
+                self.move_device(old, standby, now, None);
                 self.announce_devices(old);
                 true
             }
@@ -822,6 +865,12 @@ impl World {
             .map_or(0, |session| session.state.seq)
     }
 
+    fn playing_track(&self, device_id: Id) -> Option<Id> {
+        let session = self.sessions.get(&self.devices.get(&device_id)?.session)?;
+        let index = session.state.playback.index()?;
+        session.state.queue.get(index).copied()
+    }
+
     fn disconnect(&mut self, device_id: Id) -> Option<u64> {
         let epoch = self.next_epoch;
         let presence = self.devices.get_mut(&device_id)?;
@@ -836,7 +885,7 @@ impl World {
         Some(epoch)
     }
 
-    fn expire(&mut self, device_id: Id, epoch: u64, now: i64) {
+    fn expire(&mut self, device_id: Id, epoch: u64, now: i64, duration: Option<(Id, u64)>) {
         let still_away = matches!(
             self.devices.get(&device_id),
             Some(Presence { link: Link::Grace { epoch: current }, .. }) if *current == epoch
@@ -848,7 +897,7 @@ impl World {
             return;
         };
         tracing::info!(%device_id, "device left its session");
-        self.device_left(presence.session, device_id, now);
+        self.device_left(presence.session, device_id, now, duration);
         if self.standby.get(&device_id) == Some(&presence.session) {
             self.standby.remove(&device_id);
             self.sessions.remove(&presence.session);
@@ -874,7 +923,7 @@ impl World {
         } else {
             self.current(device.user_id, &device.username)
         };
-        self.move_device(device_id, target, now);
+        self.move_device(device_id, target, now, None);
         self.send_all_devices();
     }
 
@@ -1161,7 +1210,7 @@ impl World {
             .map(|p| p.device.device_id)
             .collect();
         for device in devices {
-            self.move_device(device, to, now);
+            self.move_device(device, to, now, None);
         }
         self.send_devices(to);
     }
@@ -1222,6 +1271,9 @@ pub(super) fn frame(message: &ServerMessage) -> Utf8Bytes {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    use crate::db::Database;
+    use crate::settings::{ConnectSettings, Settings};
 
     fn user(id: i64, name: &str) -> UserRef {
         UserRef {
@@ -1334,7 +1386,7 @@ mod tests {
         let _speaker = world.join(device(&alice, 10, true), 0);
         let _laptop = world.join(device(&bob, 20, false), 0);
         let transfer = SessionCommand::TransferTo { device_id: speaker };
-        let (claimed, _) = world.command(bob.user_id, laptop, transfer, None, 1, 7);
+        let (claimed, _) = world.command(bob.user_id, laptop, transfer, None, 1, 7, None);
         assert!(claimed.unwrap().claimed);
         let bobs = world.current_of(bob.user_id).unwrap();
         assert_eq!(world.devices[&speaker].session, bobs);
@@ -1374,7 +1426,7 @@ mod tests {
         assert_eq!(world.sessions[&standby].state.members, Vec::new());
 
         let epoch = world.disconnect(Id::from(10)).unwrap();
-        world.expire(Id::from(10), epoch, 1);
+        world.expire(Id::from(10), epoch, 1, None);
         assert!(world.devices.is_empty() && world.standby.is_empty());
         assert!(!world.sessions.contains_key(&standby));
     }
@@ -1387,24 +1439,140 @@ mod tests {
         let _home = world.join(self::device(&alice, 10, false), 0);
         let claim = SessionCommand::TransferTo { device_id: device };
         world
-            .command(alice.user_id, device, claim, None, 0, 7)
+            .command(alice.user_id, device, claim, None, 0, 7, None)
             .0
             .unwrap();
         let play = SessionCommand::PlayQueue {
             tracks: vec![Id::from(100), Id::from(101)],
             start_index: 0,
         };
-        let (applied, _) = world.command(alice.user_id, device, play, None, 1, 7);
+        let (applied, _) = world.command(alice.user_id, device, play, None, 1, 7, None);
         let started = applied.unwrap().started.unwrap();
         assert_eq!(started.track_id, 100);
         assert_eq!(started.user_ids, [alice.user_id.get()]);
 
-        let (applied, _) = world.command(alice.user_id, device, SessionCommand::Pause, None, 2, 7);
+        let (applied, _) = world.command(
+            alice.user_id,
+            device,
+            SessionCommand::Pause,
+            None,
+            2,
+            7,
+            None,
+        );
         assert!(applied.unwrap().started.is_none(), "pausing starts nothing");
 
         let seq = world.seq_of(device);
         let skip = SessionCommand::SkipTo { index: 1 };
-        let (applied, _) = world.command(alice.user_id, device, skip, Some(seq), 3, 7);
+        let (applied, _) = world.command(alice.user_id, device, skip, Some(seq), 3, 7, None);
         assert_eq!(applied.unwrap().started.unwrap().track_id, 101);
+    }
+
+    fn service_with_grace(db: &Database, grace_secs: u32) -> (ConnectService, Id) {
+        let metrics = Metrics::new();
+        let settings = Settings {
+            connect: ConnectSettings {
+                presence_grace_secs: grace_secs,
+            },
+            ..Settings::default()
+        };
+        let settings = SettingsService::new(db.clone(), metrics.clone(), settings);
+        let service = ConnectService::new(
+            AuthService::new(db.clone(), settings.clone()),
+            CatalogService::new(db.clone()),
+            metrics,
+            settings,
+        );
+        let alice = Id::from(1);
+        service.join(Joining {
+            user_id: alice,
+            username: "alice".to_owned(),
+            device_id: Id::from(10),
+            name: "phone".to_owned(),
+            player: true,
+            shared: false,
+        });
+        (service, alice)
+    }
+
+    async fn queue_one_track(db: &Database, duration_ms: i64) -> Id {
+        sqlx::query(
+            "INSERT INTO libraries (id, name, root_path, created_at, updated_at)
+             VALUES (1, 'Music', '/music', 0, 0)",
+        )
+        .execute(db.pool())
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO tracks
+               (id, library_id, relative_path, title, duration_ms, format, file_size_bytes,
+                file_modified_at, pid, created_at, updated_at)
+             VALUES (1, 1, 'a.flac', 'A', ?, 'flac', 1, 0, 'p', 0, 0)",
+        )
+        .bind(duration_ms)
+        .execute(db.pool())
+        .await
+        .unwrap();
+        Id::from(1)
+    }
+
+    fn play(service: &ConnectService, alice: Id, track: Id, now: i64) {
+        let mut world = service.world();
+        let session = world.current_of(alice).unwrap();
+        world
+            .sessions
+            .get_mut(&session)
+            .unwrap()
+            .state
+            .active_device = Some(Id::from(10));
+        let play = SessionCommand::PlayQueue {
+            tracks: vec![track],
+            start_index: 0,
+        };
+        world
+            .command(alice, Id::from(10), play, None, now, 7, None)
+            .0
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_dropped_player_pauses_at_its_socket_close_not_after_the_grace() {
+        let db = Database::open_in_memory().await.unwrap();
+        let (service, alice) = service_with_grace(&db, 1);
+        let track = queue_one_track(&db, 28_000).await;
+        play(&service, alice, track, now_ms());
+        service.leave(Id::from(10));
+        tokio::time::sleep(Duration::from_millis(1_500)).await;
+
+        let world = service.world();
+        let session = world.current_of(alice).unwrap();
+        let Playback::Paused { position_ms, .. } = world.sessions[&session].state.playback else {
+            panic!("the session is not paused");
+        };
+        assert!(
+            position_ms < 500,
+            "the grace window must not count as playback: {position_ms}"
+        );
+    }
+
+    #[tokio::test]
+    async fn pausing_after_the_end_stops_at_the_track_duration() {
+        let db = Database::open_in_memory().await.unwrap();
+        let (service, alice) = service_with_grace(&db, 30);
+        let track = queue_one_track(&db, 28_000).await;
+        play(&service, alice, track, now_ms() - 60_000);
+        service
+            .command(alice, Id::from(10), 1, None, SessionCommand::Pause)
+            .await;
+
+        let world = service.world();
+        let session = world.current_of(alice).unwrap();
+        assert_eq!(
+            world.sessions[&session].state.playback,
+            Playback::Paused {
+                index: 0,
+                position_ms: 28_000
+            }
+        );
     }
 }

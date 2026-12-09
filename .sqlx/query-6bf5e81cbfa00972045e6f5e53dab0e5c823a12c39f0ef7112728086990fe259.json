@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT duration_ms AS \"duration_ms!\" FROM tracks WHERE id = ?",
+  "describe": {
+    "columns": [
+      {
+        "name": "duration_ms!",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "tracks",
+            "name": "duration_ms"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "6bf5e81cbfa00972045e6f5e53dab0e5c823a12c39f0ef7112728086990fe259"
+}

@@ -98,6 +98,7 @@ pub struct Context<'a> {
     pub sender: Id,
     pub role: MemberRole,
     pub seed: u64,
+    pub duration: Option<(Id, u64)>,
 }
 
 pub fn apply(
@@ -120,11 +121,12 @@ pub fn device_left(
     state: &SessionState,
     device_id: Id,
     now_ms: i64,
+    duration: Option<(Id, u64)>,
 ) -> (SessionState, Vec<SessionChange>) {
     let mut next = state.clone();
     if state.active_device == Some(device_id) {
         next.active_device = None;
-        next.playback = paused(state, now_ms);
+        next.playback = paused(state, now_ms, duration);
     }
     revise(state, next)
 }
@@ -181,7 +183,7 @@ fn execute(
             next.playback = playing(start_index, 0, now);
         }
         SessionCommand::Resume => next.playback = resume(state, now)?,
-        SessionCommand::Pause => next.playback = paused(state, now),
+        SessionCommand::Pause => next.playback = paused(state, now, ctx.duration),
         SessionCommand::Seek { position_ms } => {
             next.playback = match state.playback {
                 Playback::Stopped => return Err(CommandError::NothingPlaying),
@@ -258,12 +260,17 @@ fn execute(
     Ok(next)
 }
 
-fn paused(state: &SessionState, now: i64) -> Playback {
+fn paused(state: &SessionState, now: i64, duration: Option<(Id, u64)>) -> Playback {
     match state.playback {
-        Playback::Playing { index, .. } | Playback::Buffering { index, .. } => Playback::Paused {
-            index,
-            position_ms: position(state, now),
-        },
+        Playback::Playing { index, .. } | Playback::Buffering { index, .. } => {
+            let mut position_ms = position(state, now);
+            if let Some((track, duration_ms)) = duration
+                && state.queue.get(index) == Some(&track)
+            {
+                position_ms = position_ms.min(duration_ms);
+            }
+            Playback::Paused { index, position_ms }
+        }
         playback => playback,
     }
 }
@@ -581,6 +588,7 @@ mod tests {
             sender,
             role: MemberRole::Owner,
             seed: 7,
+            duration: None,
         };
         apply(state, command, expected_seq, ctx)
     }
@@ -945,7 +953,7 @@ mod tests {
 
     #[test]
     fn a_departed_active_device_pauses_the_session() {
-        let (state, changes) = device_left(&playing_at(1, 1_000), phone(), 3_000);
+        let (state, changes) = device_left(&playing_at(1, 1_000), phone(), 3_000, None);
         assert_eq!(state.active_device, None);
         assert_eq!(
             state.playback,
@@ -962,9 +970,45 @@ mod tests {
 
         let other = playing_at(1, 1_000);
         assert_eq!(
-            device_left(&other, speaker(), 3_000),
+            device_left(&other, speaker(), 3_000, None),
             (other.clone(), vec![]),
             "other devices leaving change nothing"
+        );
+    }
+
+    #[test]
+    fn a_departed_device_never_pauses_past_the_track() {
+        let state = playing_at(1, 25_000);
+        let duration = Some((state.queue[1], 28_000));
+        let (left, _) = device_left(&state, phone(), 60_000, duration);
+        assert_eq!(
+            left.playback,
+            Playback::Paused {
+                index: 1,
+                position_ms: 28_000
+            }
+        );
+    }
+
+    #[test]
+    fn pausing_never_stores_a_position_past_the_track() {
+        let state = playing_at(0, 25_000);
+        let players = [phone()];
+        let ctx = Context {
+            now_ms: 60_000,
+            players: &players,
+            sender: phone(),
+            role: MemberRole::Owner,
+            seed: 7,
+            duration: Some((state.queue[0], 28_000)),
+        };
+        let (paused, _) = apply(&state, SessionCommand::Pause, Some(state.seq), ctx).unwrap();
+        assert_eq!(
+            paused.playback,
+            Playback::Paused {
+                index: 0,
+                position_ms: 28_000
+            }
         );
     }
 
@@ -1159,6 +1203,7 @@ mod tests {
                 sender,
                 role: MemberRole::Contributor,
                 seed: 7,
+                duration: None,
             };
             apply(&state, command, Some(state.seq), ctx)
         };
