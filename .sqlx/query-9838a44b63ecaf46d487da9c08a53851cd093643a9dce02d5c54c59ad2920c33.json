@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "DELETE FROM listen_outbox\n                 WHERE history_entry_id IN (\n                   SELECT o.history_entry_id FROM listen_outbox o\n                   JOIN history_entries h ON h.id = o.history_entry_id\n                   WHERE h.started_at < ? LIMIT ?)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": []
+  },
+  "hash": "9838a44b63ecaf46d487da9c08a53851cd093643a9dce02d5c54c59ad2920c33"
+}

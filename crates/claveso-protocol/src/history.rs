@@ -24,9 +24,9 @@ pub struct NewHistoryEntry {
     pub track_id: Id,
     /// How it ended.
     pub kind: HistoryKind,
-    /// Unix milliseconds when it started.
+    /// Unix milliseconds when it started; within the last year and at most 5 minutes ahead.
     pub started_at: i64,
-    /// Time actually listened.
+    /// Time actually listened; the server caps it at the track duration plus 5 s.
     pub listened_ms: u64,
 }
 

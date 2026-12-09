@@ -9,10 +9,14 @@ use claveso_protocol::{
 use uuid::Uuid;
 
 use crate::auth::AuthUser;
+use crate::db::now_ms;
 use crate::history::{HistoryError, NewEntry};
 use crate::http::catalog::page_request;
 use crate::http::error::{HttpError, field_error};
 use crate::state::AppState;
+
+const FUTURE_SLACK_MS: i64 = 5 * 60 * 1_000;
+const MAX_AGE_MS: i64 = 365 * 24 * 60 * 60 * 1_000;
 
 impl From<HistoryError> for HttpError {
     fn from(err: HistoryError) -> Self {
@@ -33,7 +37,7 @@ impl From<HistoryError> for HttpError {
         (status = 200, description = "Batch handled", body = ApiResponse<HistoryReceipt>),
         (status = 400, description = "Malformed body", body = ApiErrorResponse),
         (status = 401, description = "Missing, invalid or revoked token", body = ApiErrorResponse),
-        (status = 422, description = "Empty or too large batch, or a bad `client_id` or duration", body = ApiErrorResponse)
+        (status = 422, description = "Empty or too large batch, or a bad `client_id`, `started_at` or duration", body = ApiErrorResponse)
     )
 )]
 pub async fn record(
@@ -49,11 +53,15 @@ pub async fn record(
             &format!("Must hold 1 to {MAX_HISTORY_BATCH} entries"),
         )]));
     }
+    let now = now_ms();
     let mut details = Vec::new();
     let mut entries = Vec::with_capacity(request.entries.len());
     for (index, entry) in request.entries.into_iter().enumerate() {
         let client_id = Uuid::parse_str(&entry.client_id);
         let listened_ms = i64::try_from(entry.listened_ms);
+        let started_at = entry.started_at;
+        let started_at_ok = (now.saturating_sub(MAX_AGE_MS)..=now.saturating_add(FUTURE_SLACK_MS))
+            .contains(&started_at);
         if client_id.is_err() {
             let field = format!("entries[{index}].client_id");
             details.push(field_error(&field, "invalid", "Must be a UUID"));
@@ -62,12 +70,20 @@ pub async fn record(
             let field = format!("entries[{index}].listened_ms");
             details.push(field_error(&field, "out_of_range", "Too large"));
         }
-        if let (Ok(client_id), Ok(listened_ms)) = (client_id, listened_ms) {
+        if !started_at_ok {
+            let field = format!("entries[{index}].started_at");
+            details.push(field_error(
+                &field,
+                "out_of_range",
+                "Must be within the last year and at most 5 minutes ahead",
+            ));
+        }
+        if started_at_ok && let (Ok(client_id), Ok(listened_ms)) = (client_id, listened_ms) {
             entries.push(NewEntry {
                 client_id,
                 track_id: entry.track_id.get(),
                 kind: entry.kind,
-                started_at: entry.started_at,
+                started_at,
                 listened_ms,
             });
         }
@@ -157,6 +173,7 @@ mod tests {
     use tower::ServiceExt as _;
 
     use crate::config::Config;
+    use crate::http::history::{FUTURE_SLACK_MS, MAX_AGE_MS};
 
     use crate::db::Database;
     use crate::http::build_router;
@@ -238,6 +255,11 @@ mod tests {
             .fetch_one(state.db().pool())
             .await
             .unwrap();
+        let duration: i64 = sqlx::query_scalar("SELECT duration_ms FROM tracks WHERE id = ?")
+            .bind(track)
+            .fetch_one(state.db().pool())
+            .await
+            .unwrap();
         let track = track.to_string();
         let (alice_token, alice_device) = state
             .auth()
@@ -253,10 +275,11 @@ mod tests {
 
         let first = "6f1c1f0e-0000-4000-8000-000000000001";
         let second = "6f1c1f0e-0000-4000-8000-000000000002";
+        let now = crate::db::now_ms();
         let batch = json!({ "entries": [
-            entry(first, &track, 1_000),
-            entry(second, &track, 2_000),
-            entry("6f1c1f0e-0000-4000-8000-000000000003", "42", 3_000),
+            entry(first, &track, now - 3_000),
+            entry(second, &track, now - 2_000),
+            entry("6f1c1f0e-0000-4000-8000-000000000003", "42", now - 1_000),
         ]});
         let (status, body) = call(&app, Method::POST, &alice_token, Some(batch.clone())).await;
         assert_eq!(status, StatusCode::OK);
@@ -267,8 +290,7 @@ mod tests {
             json!({ "recorded": 0, "skipped": 3 }),
             "resending stores nothing twice"
         );
-        let foreign =
-            json!({ "entries": [entry("6f1c1f0e-0000-4000-8000-000000000004", &track, 4_000)] });
+        let foreign = json!({ "entries": [entry("6f1c1f0e-0000-4000-8000-000000000004", &track, now - 1_000)] });
         let (_, body) = call(&app, Method::POST, &bob_token, Some(foreign)).await;
         assert_eq!(
             body["data"]["recorded"], 0,
@@ -278,13 +300,13 @@ mod tests {
         let (_, body) = call(&app, Method::GET, &alice_token, None).await;
         assert_eq!(body["data"]["total"], 2);
         let items = body["data"]["items"].as_array().unwrap();
-        assert_eq!(items[0]["started_at"], 2_000);
+        assert_eq!(items[0]["started_at"], now - 2_000);
         assert_eq!(items[0]["device_id"], alice_device.device_id.to_string());
         assert_eq!(items[1]["track_id"], track);
         let (_, body) = call(&app, Method::GET, &bob_token, None).await;
         assert_eq!(body["data"]["total"], 0);
 
-        let invalid = json!({ "entries": [entry("not-a-uuid", &track, 1)] });
+        let invalid = json!({ "entries": [entry("not-a-uuid", &track, now)] });
         let (status, body) = call(&app, Method::POST, &alice_token, Some(invalid)).await;
         assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
         assert_eq!(body["error"]["details"][0]["field"], "entries[0].client_id");
@@ -294,10 +316,52 @@ mod tests {
             StatusCode::UNPROCESSABLE_ENTITY
         );
 
-        deletion_checks(&app, &alice_token, &bob_token).await;
+        started_at_bounds(&app, &alice_token, &track, now).await;
+        deletion_checks(&app, &alice_token, &bob_token, now).await;
+        listens_are_clamped(&app, &alice_token, &track, now, duration).await;
     }
 
-    async fn deletion_checks(app: &axum::Router, alice: &str, bob: &str) {
+    async fn started_at_bounds(app: &axum::Router, token: &str, track: &str, now: i64) {
+        for started_at in [now + FUTURE_SLACK_MS + 60_000, now - MAX_AGE_MS - 60_000] {
+            let entry = json!({ "entries": [
+                entry("6f1c1f0e-0000-4000-8000-000000000005", track, started_at)
+            ] });
+            let (status, body) = call(app, Method::POST, token, Some(entry)).await;
+            assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+            assert_eq!(
+                body["error"]["details"][0]["field"], "entries[0].started_at",
+                "{started_at}"
+            );
+        }
+    }
+
+    async fn listens_are_clamped(
+        app: &axum::Router,
+        token: &str,
+        track: &str,
+        now: i64,
+        duration: i64,
+    ) {
+        let loud = json!({ "entries": [{
+            "client_id": "6f1c1f0e-0000-4000-8000-000000000006",
+            "track_id": track,
+            "kind": "play",
+            "started_at": now,
+            "listened_ms": 5_000_000,
+        }]});
+        assert_eq!(
+            call(app, Method::POST, token, Some(loud)).await.0,
+            StatusCode::OK
+        );
+        let (_, body) = call(app, Method::GET, token, None).await;
+        assert_eq!(
+            body["data"]["items"][0]["listened_ms"],
+            duration + 5_000,
+            "a play cannot outlast its track by more than the slack"
+        );
+    }
+
+    async fn deletion_checks(app: &axum::Router, alice: &str, bob: &str, now: i64) {
         let delete = async |uri: String, token: &str| {
             let request = Request::delete(uri)
                 .header(header::AUTHORIZATION, format!("Bearer {token}"))
@@ -308,7 +372,7 @@ mod tests {
             let bytes = response.into_body().collect().await.unwrap().to_bytes();
             (status, serde_json::from_slice::<Value>(&bytes).unwrap())
         };
-        let (status, body) = delete("/api/v1/history?before=1500".to_owned(), alice).await;
+        let (status, body) = delete(format!("/api/v1/history?before={}", now - 2_500), alice).await;
         assert_eq!(status, StatusCode::OK);
         assert_eq!(body["data"]["deleted"], 1, "only the older entry");
         let (_, body) = call(app, Method::GET, alice, None).await;

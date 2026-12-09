@@ -1,6 +1,6 @@
 mod common;
 
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use claveso_sdk::protocol::Id;
 use claveso_sdk::protocol::{
@@ -219,11 +219,18 @@ async fn records_history_and_lets_admins_scan() {
     let albums = alice.albums(&ListQuery::default()).await.unwrap();
     let track = alice.album(albums.items[0].id).await.unwrap().tracks[0].id;
 
+    let started_at = i64::try_from(
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_millis(),
+    )
+    .unwrap();
     let entry = NewHistoryEntry {
         client_id: "0b7f6e9c-1d2a-4c3b-8e4f-5a6b7c8d9e0f".to_owned(),
         track_id: track,
         kind: HistoryKind::Skip,
-        started_at: 1_000,
+        started_at,
         listened_ms: 12_000,
     };
     let receipt = alice

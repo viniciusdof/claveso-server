@@ -83,6 +83,7 @@ mod tests {
     use crate::connect::{MAX_COMMANDS_PER_SECOND, MAX_SOCKETS_PER_DEVICE, MAX_SOCKETS_PER_USER};
 
     use crate::db::Database;
+    use crate::db::now_ms;
     use crate::http::build_router;
     use crate::settings::Settings;
     use crate::state::AppState;
@@ -720,7 +721,7 @@ mod tests {
             "client_id": uuid::Uuid::new_v4().to_string(),
             "track_id": track,
             "kind": "play",
-            "started_at": 1,
+            "started_at": now_ms(),
             "listened_ms": 1000,
         }]})
     }

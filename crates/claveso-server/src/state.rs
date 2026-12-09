@@ -109,11 +109,12 @@ impl AppState {
                 settings.clone(),
             ),
             connectors,
-            listens,
+            listens: listens.clone(),
             maintenance: Maintenance::new(
                 auth.clone(),
                 artwork.clone(),
                 history.clone(),
+                listens,
                 streaming.clone(),
                 settings.clone(),
                 metrics.clone(),

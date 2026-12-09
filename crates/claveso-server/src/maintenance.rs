@@ -11,6 +11,7 @@ use tracing::Instrument as _;
 use crate::auth::AuthService;
 use crate::catalog::ArtworkService;
 use crate::history::HistoryService;
+use crate::listens::ListensService;
 use crate::metrics::Metrics;
 use crate::settings::SettingsService;
 use crate::streaming::StreamingService;
@@ -25,6 +26,7 @@ struct Inner {
     auth: AuthService,
     artwork: ArtworkService,
     history: HistoryService,
+    listens: ListensService,
     streaming: StreamingService,
     settings: SettingsService,
     metrics: Metrics,
@@ -44,6 +46,7 @@ impl Maintenance {
         auth: AuthService,
         artwork: ArtworkService,
         history: HistoryService,
+        listens: ListensService,
         streaming: StreamingService,
         settings: SettingsService,
         metrics: Metrics,
@@ -52,6 +55,7 @@ impl Maintenance {
             auth,
             artwork,
             history,
+            listens,
             streaming,
             settings,
             metrics,
@@ -80,6 +84,7 @@ impl Maintenance {
             auth,
             artwork,
             history,
+            listens,
             streaming,
             ..
         } = &*self.0;
@@ -92,6 +97,7 @@ impl Maintenance {
             self.step("history", history.delete_older_than(retention))
                 .await;
         }
+        self.step("listen_outbox", listens.expire_stale()).await;
         if let Some(max_bytes) = settings.storage.cover_cache_max_bytes() {
             self.step("cover_cache", artwork.trim_cache(max_bytes))
                 .await;
@@ -182,7 +188,7 @@ mod tests {
             settings_service.clone(),
             Metrics::new(),
         );
-        let history = HistoryService::new(db.clone(), listens);
+        let history = HistoryService::new(db.clone(), listens.clone());
         let streaming = StreamingService::new(
             db.clone(),
             &crate::config::StreamingConfig::default(),
@@ -194,6 +200,7 @@ mod tests {
             auth,
             artwork,
             history,
+            listens,
             streaming,
             settings_service,
             Metrics::new(),

@@ -23,6 +23,7 @@ pub enum HistoryError {
 }
 
 const DELETE_BATCH: i64 = 1_000;
+const LISTENED_SLACK_MS: i64 = 5_000;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NewEntry {
@@ -86,6 +87,10 @@ impl HistoryService {
                 HistoryKind::Play => "play",
                 HistoryKind::Skip => "skip",
             };
+            let duration = durations.get(&playback.track_id).copied().unwrap_or(0);
+            let listened_ms = playback
+                .listened_ms
+                .min(duration.saturating_add(LISTENED_SLACK_MS));
             let inserted = sqlx::query!(
                 "INSERT INTO history_entries
                    (id, client_id, user_id, track_id, device_id, kind, started_at, listened_ms, created_at)
@@ -101,7 +106,7 @@ impl HistoryService {
                 device_id,
                 kind,
                 playback.started_at,
-                playback.listened_ms,
+                listened_ms,
                 now,
                 playback.track_id,
                 granted,
@@ -111,26 +116,26 @@ impl HistoryService {
             .await?;
             let inserted = usize::try_from(inserted.rows_affected()).unwrap_or(0);
             recorded += inserted;
-            if inserted == 1 && playback.kind == HistoryKind::Play {
-                let duration = durations.get(&playback.track_id).copied().unwrap_or(0);
-                if is_listen(playback.kind, playback.listened_ms, duration, &rule) {
-                    sqlx::query!(
-                        "INSERT INTO listen_outbox
+            if inserted == 1
+                && playback.kind == HistoryKind::Play
+                && is_listen(playback.kind, listened_ms, duration, &rule)
+            {
+                sqlx::query!(
+                    "INSERT INTO listen_outbox
                            (history_entry_id, connector_id, user_id, next_attempt_at, created_at)
                          SELECT ?1, a.connector_id, a.user_id, ?2, ?2
                          FROM connector_accounts a
                          WHERE a.user_id = ?3 AND a.send_listens = 1 AND a.status = 'linked'
                            AND a.connector_id IN (SELECT value FROM json_each(?4))
                          ON CONFLICT (history_entry_id, connector_id) DO NOTHING",
-                        id,
-                        now,
-                        user_id,
-                        listen_ids,
-                    )
-                    .with_operation("INSERT", "listen_outbox")
-                    .execute(&mut tx)
-                    .await?;
-                }
+                    id,
+                    now,
+                    user_id,
+                    listen_ids,
+                )
+                .with_operation("INSERT", "listen_outbox")
+                .execute(&mut tx)
+                .await?;
             }
         }
         tx.commit().await?;

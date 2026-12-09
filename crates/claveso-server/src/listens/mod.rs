@@ -26,6 +26,8 @@ use crate::settings::SettingsService;
 const DRAIN_INTERVAL: Duration = Duration::from_secs(10);
 const BATCH: i64 = 50;
 const MAX_ATTEMPTS: i64 = 8;
+const STALE_AFTER_MS: i64 = 30 * 24 * 60 * 60 * 1_000;
+const EXPIRE_BATCH: i64 = 1_000;
 const SHUTDOWN_WAIT: Duration = Duration::from_secs(3);
 
 #[derive(Debug, Error)]
@@ -119,10 +121,13 @@ impl ListensService {
         self.0.wake.notify_one();
     }
 
-    /// Every compiled connector that can receive listens, enabled or not.
+    /// Enabled connectors that can receive listens, or none when outbound is off.
     #[must_use]
     pub fn listen_ids(&self) -> Vec<String> {
-        self.0.connectors.listen_ids()
+        if !self.0.connectors.outbound() {
+            return Vec::new();
+        }
+        self.0.connectors.listen_connectors()
     }
 
     fn server_rule(&self) -> ListenRule {
@@ -273,6 +278,33 @@ impl ListensService {
             });
         }
         while tasks.join_next().await.is_some() {}
+    }
+
+    #[tracing::instrument(name = "listen_outbox.expire", skip_all)]
+    pub async fn expire_stale(&self) -> Result<u64, ListensError> {
+        let cutoff = now_ms().saturating_sub(STALE_AFTER_MS);
+        let mut total = 0;
+        loop {
+            let deleted = sqlx::query!(
+                "DELETE FROM listen_outbox
+                 WHERE history_entry_id IN (
+                   SELECT o.history_entry_id FROM listen_outbox o
+                   JOIN history_entries h ON h.id = o.history_entry_id
+                   WHERE h.started_at < ? LIMIT ?)",
+                cutoff,
+                EXPIRE_BATCH,
+            )
+            .with_operation("DELETE", "listen_outbox")
+            .execute(self.0.db.pool())
+            .await?
+            .rows_affected();
+            total += deleted;
+            if deleted == 0 {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+        Ok(total)
     }
 
     async fn record_queued(&self, connector_id: &str) {
@@ -674,7 +706,7 @@ mod tests {
     use lofty::prelude::ItemKey;
 
     use super::*;
-    use crate::config::Config;
+    use crate::config::{Config, ConnectorsConfig};
     use crate::history::NewEntry;
     use crate::settings::Settings;
     use crate::state::AppState;
@@ -789,9 +821,13 @@ mod tests {
     }
 
     async fn fixture() -> Fixture {
+        fixture_with(Config::default()).await
+    }
+
+    async fn fixture_with(config: Config) -> Fixture {
         let dir = TempDir::new();
         let state = AppState::new(
-            Config::default(),
+            config,
             Settings::default(),
             Database::open_in_memory().await.unwrap(),
         );
@@ -895,6 +931,63 @@ mod tests {
 
         fixture.state.listens().drain().await;
         assert_eq!(outbox(&fixture).await, 0, "the fake connector accepted it");
+    }
+
+    #[tokio::test]
+    async fn disabled_connectors_queue_nothing() {
+        let fixture = fixture().await;
+        fixture
+            .state
+            .connectors()
+            .set_enabled("fake", false)
+            .await
+            .unwrap();
+        record(&fixture, HistoryKind::Play, 120_000).await;
+        assert_eq!(
+            outbox(&fixture).await,
+            0,
+            "a disabled connector queues nothing"
+        );
+
+        fixture
+            .state
+            .connectors()
+            .set_enabled("fake", true)
+            .await
+            .unwrap();
+        record(&fixture, HistoryKind::Play, 120_000).await;
+        assert_eq!(outbox(&fixture).await, 1, "re-enabling queues again");
+    }
+
+    #[tokio::test]
+    async fn the_outbound_switch_stops_queueing() {
+        let fixture = fixture_with(Config {
+            connectors: ConnectorsConfig { outbound: false },
+            ..Config::default()
+        })
+        .await;
+        record(&fixture, HistoryKind::Play, 120_000).await;
+        assert_eq!(outbox(&fixture).await, 0);
+    }
+
+    #[tokio::test]
+    async fn stale_queued_listens_are_expired() {
+        let fixture = fixture().await;
+        record(&fixture, HistoryKind::Play, 120_000).await;
+        assert_eq!(outbox(&fixture).await, 1);
+
+        let day = 24 * 60 * 60 * 1_000;
+        sqlx::query("UPDATE history_entries SET started_at = ?")
+            .bind(now_ms() - 31 * day)
+            .execute(fixture.state.db().pool())
+            .await
+            .unwrap();
+        assert_eq!(fixture.state.listens().expire_stale().await.unwrap(), 1);
+        assert_eq!(outbox(&fixture).await, 0);
+
+        record(&fixture, HistoryKind::Play, 120_000).await;
+        assert_eq!(fixture.state.listens().expire_stale().await.unwrap(), 0);
+        assert_eq!(outbox(&fixture).await, 1, "recent listens stay queued");
     }
 
     #[tokio::test]

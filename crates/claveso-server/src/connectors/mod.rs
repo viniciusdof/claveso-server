@@ -876,17 +876,6 @@ impl ConnectorsService {
         Ok(result.rows_affected() > 0)
     }
 
-    /// Every compiled connector that can receive listens, enabled or not.
-    #[must_use]
-    pub fn listen_ids(&self) -> Vec<String> {
-        self.snapshot()
-            .entries()
-            .iter()
-            .filter(|entry| entry.manifest().supports(Capability::Listens))
-            .map(|entry| entry.manifest().id.clone())
-            .collect()
-    }
-
     /// Enabled connectors that accept listens, in registration order.
     pub fn listen_connectors(&self) -> Vec<String> {
         self.snapshot()
