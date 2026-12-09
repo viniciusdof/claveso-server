@@ -222,8 +222,12 @@ CREATE TABLE track_analysis (
     waveform         BLOB,
     error            TEXT,
     analyzed_at      INTEGER NOT NULL,
+    next_attempt_at  INTEGER,
     CHECK ((error IS NULL) = (energy IS NOT NULL AND true_peak IS NOT NULL AND waveform IS NOT NULL))
 ) STRICT;
+
+CREATE INDEX track_analysis_retry_idx ON track_analysis (next_attempt_at)
+    WHERE next_attempt_at IS NOT NULL;
 
 CREATE TABLE genres (
     id   INTEGER PRIMARY KEY,

@@ -1,6 +1,6 @@
 {
   "db_name": "SQLite",
-  "query": "SELECT t.id AS \"id!\", l.root_path, t.relative_path, t.file_modified_at,\n                      t.file_size_bytes\n               FROM tracks t\n               JOIN libraries l ON l.id = t.library_id\n               LEFT JOIN track_analysis a ON a.track_id = t.id\n               WHERE t.missing_at IS NULL\n                 AND (a.track_id IS NULL OR a.file_modified_at != t.file_modified_at\n                      OR a.file_size_bytes != t.file_size_bytes\n                      OR (a.error IS NOT NULL AND a.analyzed_at < ?1))\n               ORDER BY t.id DESC LIMIT ?2",
+  "query": "SELECT t.id AS \"id!\", l.root_path, t.relative_path, t.file_modified_at,\n                      t.file_size_bytes\n               FROM tracks t\n               JOIN libraries l ON l.id = t.library_id\n               LEFT JOIN track_analysis a ON a.track_id = t.id\n               WHERE t.missing_at IS NULL\n                 AND t.id < ?3\n                 AND (a.track_id IS NULL OR a.file_modified_at != t.file_modified_at\n                      OR a.file_size_bytes != t.file_size_bytes\n                      OR (a.next_attempt_at IS NOT NULL AND a.next_attempt_at <= ?1)\n                      OR (a.error IS NOT NULL AND a.next_attempt_at IS NULL\n                          AND a.analyzed_at < ?2))\n               ORDER BY t.id DESC LIMIT ?4",
   "describe": {
     "columns": [
       {
@@ -60,7 +60,7 @@
       }
     ],
     "parameters": {
-      "Right": 2
+      "Right": 4
     },
     "nullable": [
       null,
@@ -70,5 +70,5 @@
       false
     ]
   },
-  "hash": "c5a9a6e8182f96e40e2124526f390f3dbdcdb0960d12fc68c588cbaf44ceda1f"
+  "hash": "ffd66ca774e29aa57174525bd541f98c640348ce6f302d9ad88d9fd1f25707cc"
 }

@@ -1,0 +1,21 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT MIN(a.next_attempt_at) AS \"next?\" FROM track_analysis a\n               JOIN tracks t ON t.id = a.track_id\n               WHERE a.next_attempt_at IS NOT NULL AND t.missing_at IS NULL",
+  "describe": {
+    "columns": [
+      {
+        "name": "next?",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Right": 0
+    },
+    "nullable": [
+      true
+    ]
+  },
+  "hash": "8f72cdd79b3e66b93caee32781219d88fb17fc015623803f4c914dc33a23f872"
+}
