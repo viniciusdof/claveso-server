@@ -10,6 +10,13 @@ the audio, and keeps playback in sync across devices through **Connect** (remote
 presence, handoff). No built-in player, no catalog browsing in the browser, no Subsonic
 compatibility for now: clients talk to it over HTTP and WebSocket.
 
+## Clients
+
+- [claveso-client](https://github.com/viniciusdof/claveso-client): the official clients, a terminal UI
+  and a desktop app, built on `claveso-sdk` with Connect remote control and handoff.
+- Your own: `claveso-sdk` (Rust) wraps the HTTP API and Connect, and the server serves its OpenAPI
+  document with Scalar for clients in other languages.
+
 ## License
 
 - `claveso-server` and `claveso-connectors`: **GPL-3.0-only** — [LICENSE](LICENSE).
