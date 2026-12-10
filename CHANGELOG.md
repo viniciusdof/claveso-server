@@ -22,6 +22,7 @@ All notable changes to this project are documented in this file.
 - **connectors:** Keep Last.fm key errors off user accounts (7b53c16)
 - **connectors:** Finish OAuth links from the signed state, not the cookie (ceb3cb1)
 - **listens:** Isolate rejected ListenBrainz listens and drop incomplete ones in the core (7ce57cb)
+- **catalog:** Cap hostile tags and cover the gate, connector API, boot and concurrent writes (eda50d4)
 
 ### Changed
 
