@@ -55,6 +55,10 @@ pub fn is_listen(kind: HistoryKind, listened_ms: i64, duration_ms: i64, rule: &L
 }
 
 /// Exponential backoff with jitter, capped at one hour.
+fn has_artist_and_title(track: &TrackRef) -> bool {
+    !track.artist.trim().is_empty() && !track.title.trim().is_empty()
+}
+
 fn backoff_ms(attempts: u32, jitter: u64) -> i64 {
     let base = 30_000_u64
         .saturating_mul(1_u64 << attempts.min(7))
@@ -360,6 +364,7 @@ impl ListensService {
 
         let mut groups: BTreeMap<i64, Vec<Pending>> = BTreeMap::new();
         let mut missing = Vec::new();
+        let mut incomplete = Vec::new();
         for row in rows {
             let Some(title) = row.title else {
                 missing.push(row.history_entry_id);
@@ -380,6 +385,10 @@ impl ListensService {
                 listened_at_ms: row.started_at,
                 listened_ms: row.listened_ms,
             };
+            if !has_artist_and_title(&listen.track) {
+                incomplete.push(row.history_entry_id);
+                continue;
+            }
             groups.entry(row.user_id).or_default().push(Pending {
                 id: row.history_entry_id,
                 attempts: row.attempts,
@@ -391,6 +400,12 @@ impl ListensService {
                 .metrics
                 .listen_dropped(connector_id, "track_missing", missing.len() as u64);
             self.delete(connector_id, &missing).await;
+        }
+        if !incomplete.is_empty() {
+            self.0
+                .metrics
+                .listen_dropped(connector_id, "incomplete", incomplete.len() as u64);
+            self.delete(connector_id, &incomplete).await;
         }
 
         for (user_id, pending) in groups {
@@ -680,6 +695,7 @@ impl ListensService {
                 .track_number
                 .and_then(|number| u32::try_from(number).ok()),
         })
+        .filter(has_artist_and_title)
     }
 
     async fn account(&self, user_id: i64, connector_id: &str) -> Option<Account> {
@@ -849,7 +865,10 @@ mod tests {
             Path::new(&root),
             "a.flac",
             "silence.flac",
-            &[(ItemKey::TrackTitle, "One")],
+            &[
+                (ItemKey::TrackTitle, "One"),
+                (ItemKey::TrackArtist, "Artist"),
+            ],
         );
         let library = state
             .libraries()
@@ -931,6 +950,32 @@ mod tests {
 
         fixture.state.listens().drain().await;
         assert_eq!(outbox(&fixture).await, 0, "the fake connector accepted it");
+    }
+
+    #[tokio::test]
+    async fn listens_without_an_artist_are_dropped_before_any_connector() {
+        let fixture = fixture().await;
+        set_outcome(&fixture, "unauthorized").await;
+        sqlx::query("DELETE FROM track_artists")
+            .execute(fixture.state.db().pool())
+            .await
+            .unwrap();
+        record(&fixture, HistoryKind::Play, 120_000).await;
+        assert_eq!(outbox(&fixture).await, 1);
+
+        fixture.state.listens().drain().await;
+        assert_eq!(outbox(&fixture).await, 0);
+        assert_eq!(
+            fixture
+                .state
+                .connectors()
+                .connections(fixture.user)
+                .await
+                .unwrap()[0]
+                .status,
+            claveso_protocol::ConnectionStatus::Linked,
+            "the connector was never called"
+        );
     }
 
     #[tokio::test]

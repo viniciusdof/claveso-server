@@ -8,6 +8,7 @@ use claveso_connector::{
 use serde::Serialize;
 
 const API: &str = "https://api.listenbrainz.org";
+const UNEXPECTED_DATA: &str = "ListenBrainz returned data where none was expected";
 
 /// Sends listens and now playing to `ListenBrainz`.
 pub struct ListenBrainzConnector {
@@ -163,10 +164,7 @@ impl ListenSink for ListenBrainzConnector {
                     reason: format!("ListenBrainz answered {status}"),
                 },
             },
-            outcome => other(
-                outcome,
-                "ListenBrainz returned data where none was expected",
-            ),
+            outcome => other(outcome, UNEXPECTED_DATA),
         }
     }
 
@@ -176,45 +174,54 @@ impl ListenSink for ListenBrainzConnector {
         account: &Account,
         listens: &[Listen],
     ) -> Outcome<ListenReport> {
-        if listens.is_empty() {
-            return Outcome::Found(ListenReport::default());
+        let listens: Vec<&Listen> = listens.iter().collect();
+        let mut report = ListenReport::default();
+        let mut pending = vec![listens.as_slice()];
+        while let Some(batch) = pending.pop() {
+            if batch.is_empty() {
+                continue;
+            }
+            match import(cx, account, batch).await {
+                Outcome::Found(true) => report.accepted += batch.len(),
+                Outcome::Found(false) if batch.len() == 1 => report.rejected += 1,
+                Outcome::Found(false) => {
+                    let (first, second) = batch.split_at(batch.len() / 2);
+                    pending.push(second);
+                    pending.push(first);
+                }
+                outcome => return other(outcome, UNEXPECTED_DATA),
+            }
         }
-        let body = SubmitBody {
-            listen_type: "import",
-            payload: listens
-                .iter()
-                .map(|listen| ListenEntry {
-                    listened_at: Some(listen.listened_at_ms / 1000),
-                    track_metadata: metadata(&listen.track),
-                })
-                .collect(),
+        Outcome::Found(report)
+    }
+}
+
+async fn import(cx: &dyn Host, account: &Account, listens: &[&Listen]) -> Outcome<bool> {
+    let body = SubmitBody {
+        listen_type: "import",
+        payload: listens
+            .iter()
+            .map(|listen| ListenEntry {
+                listened_at: Some(listen.listened_at_ms / 1000),
+                track_metadata: metadata(&listen.track),
+            })
+            .collect(),
+    };
+    let Some(request) = post(&account.credentials, &body) else {
+        return Outcome::Failed {
+            reason: "cannot encode the listens".to_owned(),
         };
-        let Some(request) = post(&account.credentials, &body) else {
-            return Outcome::Failed {
-                reason: "cannot encode the listens".to_owned(),
-            };
-        };
-        let count = listens.len();
-        match cx.http(request).await {
-            Outcome::Found(response) => match response.status {
-                200..=299 => Outcome::Found(ListenReport {
-                    accepted: count,
-                    rejected: 0,
-                }),
-                401 | 403 => Outcome::Unauthorized,
-                400 | 422 => Outcome::Found(ListenReport {
-                    accepted: 0,
-                    rejected: count,
-                }),
-                status => Outcome::Failed {
-                    reason: format!("ListenBrainz answered {status}"),
-                },
+    };
+    match cx.http(request).await {
+        Outcome::Found(response) => match response.status {
+            200..=299 => Outcome::Found(true),
+            400 | 422 => Outcome::Found(false),
+            401 | 403 => Outcome::Unauthorized,
+            status => Outcome::Failed {
+                reason: format!("ListenBrainz answered {status}"),
             },
-            outcome => other(
-                outcome,
-                "ListenBrainz returned data where none was expected",
-            ),
-        }
+        },
+        outcome => other(outcome, UNEXPECTED_DATA),
     }
 }
 
@@ -253,10 +260,7 @@ impl AccountLinker for ListenBrainzConnector {
                     reason: format!("ListenBrainz answered {status}"),
                 },
             },
-            outcome => other(
-                outcome,
-                "ListenBrainz returned data where none was expected",
-            ),
+            outcome => other(outcome, UNEXPECTED_DATA),
         }
     }
 
@@ -405,6 +409,76 @@ mod tests {
                 rejected: 1,
             })
         );
+    }
+
+    fn titled(title: &str) -> Listen {
+        let mut listen = listen();
+        listen.track.title = title.to_owned();
+        listen
+    }
+
+    fn sent_titles(request: &HttpRequest) -> Vec<String> {
+        let body: serde_json::Value =
+            serde_json::from_slice(request.body.as_deref().unwrap()).unwrap();
+        body["payload"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|entry| {
+                entry["track_metadata"]["track_name"]
+                    .as_str()
+                    .unwrap()
+                    .to_owned()
+            })
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn one_bad_listen_no_longer_drops_its_batch() {
+        let host = ScriptedHost::new(vec![
+            json(400, ""),
+            json(200, "{}"),
+            json(400, ""),
+            json(400, ""),
+            json(200, "{}"),
+        ]);
+        let outcome = ListenBrainzConnector::new()
+            .submit(
+                &host,
+                &account(),
+                &[titled("a"), titled("bad"), titled("c")],
+            )
+            .await;
+        assert_eq!(
+            outcome,
+            Outcome::Found(ListenReport {
+                accepted: 2,
+                rejected: 1,
+            })
+        );
+        let sent: Vec<Vec<String>> = host.take_requests().iter().map(sent_titles).collect();
+        assert_eq!(
+            sent,
+            [
+                vec!["a", "bad", "c"],
+                vec!["a"],
+                vec!["bad", "c"],
+                vec!["bad"],
+                vec!["c"],
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_revoked_token_while_splitting_stops_the_batch() {
+        let host = ScriptedHost::new(vec![json(400, ""), json(401, "")]);
+        assert_eq!(
+            ListenBrainzConnector::new()
+                .submit(&host, &account(), &[titled("a"), titled("b")])
+                .await,
+            Outcome::Unauthorized
+        );
+        assert_eq!(host.take_requests().len(), 2);
     }
 
     #[tokio::test]
