@@ -67,6 +67,11 @@ impl StreamingService {
         }
     }
 
+    #[cfg(test)]
+    pub(crate) fn transcode_listeners_from(&self, start_ms: u32) -> Option<usize> {
+        self.transcoder.listeners_from(start_ms)
+    }
+
     /// `viewer` limits to that user's libraries; `None` is a track the caller's session grants.
     #[tracing::instrument(skip(self), err(level = "info"))]
     pub async fn track_file(

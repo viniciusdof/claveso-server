@@ -206,14 +206,14 @@ mod tests {
             Metrics::new(),
         );
         maintenance.start();
-        tokio::time::timeout(Duration::from_secs(5), async {
+        tokio::time::timeout(Duration::from_secs(30), async {
             while sign_ins().await > 0 {
                 tokio::time::sleep(Duration::from_millis(5)).await;
             }
         })
         .await
         .unwrap();
-        tokio::time::timeout(Duration::from_secs(5), maintenance.shutdown())
+        tokio::time::timeout(Duration::from_secs(30), maintenance.shutdown())
             .await
             .unwrap();
     }

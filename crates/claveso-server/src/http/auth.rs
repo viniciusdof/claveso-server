@@ -750,11 +750,11 @@ mod tests {
     async fn sign_in_is_rate_limited_per_client() {
         let (app, _) = app().await;
         let bad = |username: String| json!({ "username": username, "password": "nope", "device_name": "phone" });
+        let invalid = json!({ "username": "alice", "password": "", "device_name": "phone" });
 
-        for attempt in 0..Settings::default().auth.sign_in_attempts_per_minute.get() {
-            let body = bad(format!("user{attempt}"));
-            let (status, _) = send(&app, sign_in_request_from(&body, "192.0.2.7:1")).await;
-            assert_eq!(status, StatusCode::UNAUTHORIZED);
+        for _ in 0..Settings::default().auth.sign_in_attempts_per_minute.get() {
+            let (status, _) = send(&app, sign_in_request_from(&invalid, "192.0.2.7:1")).await;
+            assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
         }
 
         let response = app
@@ -784,14 +784,15 @@ mod tests {
 
     #[tokio::test]
     async fn sign_in_is_rate_limited_per_account_across_clients() {
-        let (app, _) = app().await;
-        let bad = json!({ "username": "Alice", "password": "nope", "device_name": "phone" });
+        let (app, state) = app().await;
+        let bad = json!({ "username": " Alice ", "password": "nope", "device_name": "phone" });
         let quota = Settings::default().auth.sign_in_attempts_per_minute.get();
 
-        for attempt in 0..quota {
-            let peer = format!("198.51.100.{}:1", attempt + 1);
-            let (status, _) = send(&app, sign_in_request_from(&bad, &peer)).await;
-            assert_eq!(status, StatusCode::UNAUTHORIZED);
+        for _ in 0..quota {
+            state
+                .sign_in_limiter()
+                .check_account(SignInChannel::Api, "alice")
+                .unwrap();
         }
 
         let (status, _) = send(&app, sign_in_request_from(&bad, "198.51.100.200:1")).await;
@@ -800,19 +801,15 @@ mod tests {
 
     #[tokio::test]
     async fn the_account_bucket_key_is_bounded() {
-        let (app, _) = app().await;
+        let (app, state) = app().await;
         let quota = Settings::default().auth.sign_in_attempts_per_minute.get();
         let base = "x".repeat(MAX_USERNAME_CHARS);
 
         for attempt in 0..quota {
-            let body = json!({
-                "username": format!("{base}{attempt}"),
-                "password": "nope",
-                "device_name": "phone",
-            });
-            let peer = format!("198.18.0.{}:1", attempt + 1);
-            let (status, _) = send(&app, sign_in_request_from(&body, &peer)).await;
-            assert_eq!(status, StatusCode::UNAUTHORIZED);
+            state
+                .sign_in_limiter()
+                .check_account(SignInChannel::Api, &format!("{base}{attempt}"))
+                .unwrap();
         }
 
         let body = json!({
@@ -872,9 +869,11 @@ mod tests {
             request
         };
 
-        for attempt in 0..Settings::default().auth.sign_in_attempts_per_minute.get() {
-            let body = bad(format!("user{attempt}"));
-            send(&app, via_proxy("198.51.100.1", &body)).await;
+        let invalid = json!({ "username": "alice", "password": "", "device_name": "phone" });
+
+        for _ in 0..Settings::default().auth.sign_in_attempts_per_minute.get() {
+            let (status, _) = send(&app, via_proxy("198.51.100.1", &invalid)).await;
+            assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
         }
         let (status, _) = send(&app, via_proxy("198.51.100.1", &bad("fresh".to_owned()))).await;
         assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);

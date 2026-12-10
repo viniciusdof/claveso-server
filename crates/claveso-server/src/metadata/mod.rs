@@ -725,9 +725,10 @@ mod tests {
 
     #[test]
     fn a_transient_failure_is_retried_after_an_hour() {
-        let now = now_ms();
-        let retry_in = freshness(true).saturating_add(TTL_MS).saturating_sub(now);
-        assert!((RETRY_MS..=RETRY_MS + 2_000).contains(&retry_in));
+        let before = now_ms();
+        let retry_at = freshness(true).saturating_add(TTL_MS);
+        let after = now_ms();
+        assert!((before + RETRY_MS..=after + RETRY_MS).contains(&retry_at));
     }
 
     #[test]

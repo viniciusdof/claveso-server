@@ -1,7 +1,8 @@
 mod common;
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use claveso_sdk::protocol::{Id, ListQuery, MemberRole, Playback, SessionCommand};
 use claveso_sdk::{Client, Connect, ConnectState, ConnectStatus, SdkError};
@@ -14,6 +15,7 @@ type TestResult<T> = Result<T, Box<dyn std::error::Error>>;
 struct Proxy {
     url: String,
     links: Arc<Mutex<Vec<AbortHandle>>>,
+    refusing: Arc<AtomicBool>,
 }
 
 impl Proxy {
@@ -23,8 +25,13 @@ impl Proxy {
         let url = format!("http://{}", listener.local_addr()?);
         let links = Arc::new(Mutex::new(Vec::new()));
         let accepted = Arc::clone(&links);
+        let refusing = Arc::new(AtomicBool::new(false));
+        let refused = Arc::clone(&refusing);
         tokio::spawn(async move {
             while let Ok((mut client, _)) = listener.accept().await {
+                if refused.load(Ordering::SeqCst) {
+                    continue;
+                }
                 let target = target.clone();
                 let link = tokio::spawn(async move {
                     if let Ok(mut upstream) = TcpStream::connect(target).await {
@@ -36,7 +43,15 @@ impl Proxy {
                 }
             }
         });
-        Ok(Self { url, links })
+        Ok(Self {
+            url,
+            links,
+            refusing,
+        })
+    }
+
+    fn refuse(&self, refusing: bool) {
+        self.refusing.store(refusing, Ordering::SeqCst);
     }
 
     fn cut(&self) {
@@ -94,7 +109,9 @@ async fn devices_share_the_session_through_the_sdk() {
     let phone_client = logged_in(&server.url, "phone").await.unwrap();
     let laptop_client = logged_in(&server.url, "laptop").await.unwrap();
     let track = first_track(&laptop_client).await.unwrap();
+    let started = Instant::now();
     let phone = phone_client.connect(true).await.unwrap();
+    let handshake_ms = i64::try_from(started.elapsed().as_millis()).unwrap();
     let laptop = laptop_client.connect(false).await.unwrap();
     assert_eq!(laptop.state().devices.len(), 2);
 
@@ -111,7 +128,11 @@ async fn devices_share_the_session_through_the_sdk() {
         .await
         .unwrap();
     assert_eq!(phone_state.session.queue, vec![track, track]);
-    assert!(phone_state.clock_offset_ms.abs() < 1_000);
+    assert!(
+        phone_state.clock_offset_ms.abs() <= handshake_ms + 50,
+        "offset {} ms after a {handshake_ms} ms handshake",
+        phone_state.clock_offset_ms
+    );
 
     let removed = laptop.send(SessionCommand::Remove { index: 5 }).await;
     assert!(
@@ -129,7 +150,14 @@ async fn devices_share_the_session_through_the_sdk() {
 async fn reconnects_after_losing_the_connection() {
     let server = server("connect-reconnect").await.unwrap();
     let proxy = Proxy::start(&server.url).await.unwrap();
-    let phone_client = logged_in(&proxy.url, "phone").await.unwrap();
+    let mut phone_client = Client::builder(&proxy.url)
+        .reconnect_backoff(Duration::from_millis(50), Duration::from_millis(200))
+        .build()
+        .unwrap();
+    phone_client
+        .sign_in("alice", "password", "phone")
+        .await
+        .unwrap();
     let laptop_client = logged_in(&server.url, "laptop").await.unwrap();
     let track = first_track(&laptop_client).await.unwrap();
     let phone = phone_client.connect(true).await.unwrap();
@@ -137,6 +165,7 @@ async fn reconnects_after_losing_the_connection() {
     play_on(&phone, &laptop, track).await.unwrap();
     let phone_id = phone.state().device_id;
 
+    proxy.refuse(true);
     proxy.cut();
     wait_for(&phone, |state| state.status == ConnectStatus::Reconnecting)
         .await
@@ -145,6 +174,7 @@ async fn reconnects_after_losing_the_connection() {
         phone.send(SessionCommand::Pause).await,
         Err(SdkError::Disconnected)
     ));
+    proxy.refuse(false);
     let back = wait_for(&phone, |state| state.status == ConnectStatus::Connected)
         .await
         .unwrap();

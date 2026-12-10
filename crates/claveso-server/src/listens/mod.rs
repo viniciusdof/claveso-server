@@ -808,23 +808,27 @@ mod tests {
             })
             .unwrap();
 
-        let mut reached = false;
-        for _ in 0..40 {
-            let status: String = sqlx::query_scalar(
-                "SELECT status FROM connector_accounts WHERE user_id = ? AND connector_id = 'fake'",
-            )
-            .bind(fixture.user)
-            .fetch_one(fixture.state.db().pool())
-            .await
-            .unwrap();
-            if status == "needs_relink" {
-                reached = true;
-                break;
+        let reached = async {
+            loop {
+                let status: String = sqlx::query_scalar(
+                    "SELECT status FROM connector_accounts WHERE user_id = ? AND connector_id = 'fake'",
+                )
+                .bind(fixture.user)
+                .fetch_one(fixture.state.db().pool())
+                .await
+                .unwrap();
+                if status == "needs_relink" {
+                    return;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
             }
-            tokio::time::sleep(Duration::from_millis(50)).await;
-        }
+        };
+        let reached = tokio::time::timeout(Duration::from_secs(30), reached).await;
         fixture.state.listens().shutdown().await;
-        assert!(reached, "the now-playing event reaches the connector");
+        assert!(
+            reached.is_ok(),
+            "the now-playing event did not reach the connector within 30 s"
+        );
     }
 
     struct Fixture {
@@ -1086,6 +1090,7 @@ mod tests {
         let fixture = fixture().await;
         set_outcome(&fixture, "retry").await;
         record(&fixture, HistoryKind::Play, 120_000).await;
+        let before = now_ms();
         fixture.state.listens().drain().await;
 
         let (attempts, next): (i64, i64) =
@@ -1094,7 +1099,7 @@ mod tests {
                 .await
                 .unwrap();
         assert_eq!(attempts, 0, "throttling is not a failed attempt");
-        assert!(next >= now_ms() + 29_000);
+        assert!(next >= before + 30_000);
         assert_eq!(outbox(&fixture).await, 1);
     }
 

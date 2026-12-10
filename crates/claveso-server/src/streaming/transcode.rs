@@ -509,6 +509,17 @@ impl Transcoder {
         self.first_audio(profile, encode, listening).await
     }
 
+    #[cfg(test)]
+    pub(crate) fn listeners_from(&self, start_ms: u32) -> Option<usize> {
+        let suffix = format!("-{start_ms}");
+        self.inflight
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .iter()
+            .find(|(key, _)| key.ends_with(&suffix))
+            .map(|(_, encode)| encode.progress.receiver_count())
+    }
+
     fn claim(&self, key: &str, path: PathBuf) -> Claimed {
         let mut inflight = self
             .inflight

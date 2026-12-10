@@ -257,9 +257,26 @@ mod tests {
 
         let mut tx = db.begin_write().await.unwrap();
         count_in(&mut tx).await;
-        let other = db.clone();
-        let meanwhile = tokio::spawn(async move { insert_user(&other, 1, "meanwhile").await });
-        tokio::time::sleep(Duration::from_millis(50)).await;
+        let mut other = db.pool().acquire().await.unwrap();
+        sqlx::query("PRAGMA busy_timeout = 0")
+            .execute(&mut other)
+            .await
+            .unwrap();
+        let insert_other = || {
+            sqlx::query(
+                "INSERT INTO users (id, username, password_hash, created_at, updated_at)
+                 VALUES (1, 'meanwhile', 'hash', 0, 0)",
+            )
+        };
+        let refused = insert_other().execute(&mut other).await.unwrap_err();
+        assert_eq!(
+            refused
+                .as_database_error()
+                .and_then(sqlx::error::DatabaseError::code)
+                .as_deref(),
+            Some("5"),
+            "{refused}"
+        );
         sqlx::query(
             "INSERT INTO users (id, username, password_hash, created_at, updated_at)
              VALUES (2, 'after read', 'hash', 0, 0)",
@@ -268,7 +285,8 @@ mod tests {
         .await
         .unwrap();
         tx.commit().await.unwrap();
-        meanwhile.await.unwrap().unwrap();
+        insert_other().execute(&mut other).await.unwrap();
+        drop(other);
         assert_eq!(count(&db, "users").await, 2);
     }
 

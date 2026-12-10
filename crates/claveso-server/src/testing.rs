@@ -1,4 +1,5 @@
 use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime};
 
 use lofty::config::WriteOptions;
 use lofty::prelude::*;
@@ -52,10 +53,23 @@ pub fn fixture(name: &str) -> PathBuf {
 pub fn put(root: &Path, relative: &str, source: &str, items: &[(ItemKey, &str)]) {
     let path = root.join(relative);
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let previous = std::fs::metadata(&path).and_then(|meta| meta.modified());
     std::fs::copy(fixture(source), &path).unwrap();
     if !items.is_empty() {
         retag(&path, items);
     }
+    if let Ok(previous) = previous {
+        modified_after(&path, previous);
+    }
+}
+
+fn modified_after(path: &Path, previous: SystemTime) {
+    std::fs::File::options()
+        .write(true)
+        .open(path)
+        .unwrap()
+        .set_modified(previous + Duration::from_secs(1))
+        .unwrap();
 }
 
 pub fn jpeg(width: u32, height: u32) -> Vec<u8> {
@@ -85,6 +99,7 @@ pub fn embed_cover(path: &Path, bytes: Vec<u8>) {
 }
 
 pub fn retag(path: &Path, items: &[(ItemKey, &str)]) {
+    let previous = std::fs::metadata(path).unwrap().modified().unwrap();
     let mut file = lofty::read_from_path(path).unwrap();
     let mut tag = Tag::new(file.primary_tag_type());
     for (key, value) in items {
@@ -92,6 +107,7 @@ pub fn retag(path: &Path, items: &[(ItemKey, &str)]) {
     }
     file.insert_tag(tag);
     file.save_to_path(path, WriteOptions::default()).unwrap();
+    modified_after(path, previous);
 }
 
 pub async fn user(db: &Database, username: &str) -> i64 {

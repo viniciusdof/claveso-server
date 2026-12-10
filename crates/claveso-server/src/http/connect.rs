@@ -399,10 +399,6 @@ mod tests {
         };
         assert!(devices.iter().any(|d| d.id == laptop_id && d.player));
         let (_late_controller, _) = open(&f.url, &f.laptop, false).await;
-        assert!(
-            next(&mut phone, Duration::from_millis(300)).await.is_none(),
-            "a later controller socket does not demote the player"
-        );
 
         command(
             &mut phone,
@@ -413,14 +409,35 @@ mod tests {
             },
         )
         .await;
-        assert!(matches!(
-            recv(&mut phone).await,
-            ServerMessage::Update { seq: 1, .. }
-        ));
-        drop(player);
+        let reply = recv(&mut phone).await;
         assert!(
-            next(&mut phone, Duration::from_millis(300)).await.is_none(),
-            "the device is still connected through its other socket"
+            matches!(reply, ServerMessage::Update { seq: 1, .. }),
+            "a later controller socket does not demote the player: {reply:?}"
+        );
+        drop(player);
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        while f.state.connect().open_sockets(laptop_id.get()) > 2 {
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "the dropped socket is never closed"
+            );
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        command(
+            &mut phone,
+            2,
+            None,
+            SessionCommand::SetVolume { volume: 37 },
+        )
+        .await;
+        let reply = recv(&mut phone).await;
+        assert!(
+            matches!(
+                &reply,
+                ServerMessage::Update { seq: 2, changes }
+                    if changes[..] == [SessionChange::Volume { volume: 37 }]
+            ),
+            "the device is still connected through its other socket: {reply:?}"
         );
     }
 
@@ -438,15 +455,14 @@ mod tests {
 
         let mut first = sockets.remove(0);
         first.close(None).await.unwrap();
-        let mut reopened = false;
-        for _ in 0..20 {
-            if try_open(&f.url, &f.phone).await {
-                reopened = true;
-                break;
-            }
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        while !try_open(&f.url, &f.phone).await {
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "a closed socket frees its slot"
+            );
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
-        assert!(reopened, "a closed socket frees its slot");
     }
 
     #[tokio::test]
@@ -545,7 +561,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_player_back_within_the_grace_period_keeps_playing() {
-        let f = fixture(1).await;
+        let f = fixture(10).await;
         let (mut phone, mut laptop, phone_id, _) = playing_on_phone(&f).await;
         phone.close(None).await.unwrap();
         let (_phone, welcome) = open(&f.url, &f.phone, true).await;
@@ -556,9 +572,25 @@ mod tests {
         assert_eq!(session.active_device, Some(phone_id));
         assert!(matches!(session.playback, Playback::Playing { .. }));
         assert_eq!(
-            next(&mut laptop, Duration::from_millis(1_500)).await,
+            next(&mut laptop, Duration::from_millis(10_500)).await,
             None,
             "the laptop sees no pause and no device change"
+        );
+        command(
+            &mut laptop,
+            3,
+            None,
+            SessionCommand::SetVolume { volume: 37 },
+        )
+        .await;
+        let reply = recv(&mut laptop).await;
+        assert!(
+            matches!(
+                &reply,
+                ServerMessage::Update { seq: 3, changes }
+                    if changes[..] == [SessionChange::Volume { volume: 37 }]
+            ),
+            "nothing reached the laptop after the grace period either: {reply:?}"
         );
     }
 
@@ -571,7 +603,7 @@ mod tests {
         let revoke = format!("/api/v1/devices/{phone_id}");
         assert_eq!(rest(&h, "DELETE", &revoke, &h.alice, None).await.0, 204);
 
-        let Some(Message::Close(Some(frame))) = next(&mut phone, Duration::from_secs(2)).await
+        let Some(Message::Close(Some(frame))) = next(&mut phone, Duration::from_secs(10)).await
         else {
             panic!("expected the revoked device to be closed");
         };

@@ -216,6 +216,13 @@ impl ConnectService {
         }
     }
 
+    #[cfg(test)]
+    #[must_use]
+    pub(crate) fn open_sockets(&self, device_id: i64) -> usize {
+        let open = self.0.open.lock().unwrap_or_else(PoisonError::into_inner);
+        open.devices.get(&device_id).copied().unwrap_or(0)
+    }
+
     /// Tracks that start playing, for the listens worker; best effort.
     #[must_use]
     pub fn subscribe_started(&self) -> broadcast::Receiver<StartedTrack> {
@@ -1696,12 +1703,23 @@ mod tests {
         let track = queue_one_track(&db, 28_000).await;
         play(&service, alice, track, now_ms());
         service.leave(Id::from(10));
-        tokio::time::sleep(Duration::from_millis(1_500)).await;
 
-        let world = service.world();
-        let session = world.current_of(alice).unwrap();
-        let Playback::Paused { position_ms, .. } = world.sessions[&session].state.playback else {
-            panic!("the session is not paused");
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        let position_ms = loop {
+            {
+                let world = service.world();
+                let session = world.current_of(alice).unwrap();
+                if let Playback::Paused { position_ms, .. } =
+                    world.sessions[&session].state.playback
+                {
+                    break position_ms;
+                }
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "the session is not paused"
+            );
+            tokio::time::sleep(Duration::from_millis(20)).await;
         };
         assert!(
             position_ms < 500,

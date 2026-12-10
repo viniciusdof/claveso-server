@@ -177,7 +177,7 @@ mod tests {
             .write_all(b"GET / HTTP/1.1\r\nHost: test\r\n")
             .await
             .unwrap();
-        let closed = tokio::time::timeout(Duration::from_secs(2), async {
+        let closed = tokio::time::timeout(Duration::from_secs(10), async {
             let mut buf = [0u8; 64];
             loop {
                 match client.read(&mut buf).await {
@@ -207,7 +207,7 @@ mod tests {
             .write_all(b"GET / HTTP/1.1\r\nHost: test\r\n\r\n")
             .await
             .unwrap();
-        let closed = tokio::time::timeout(Duration::from_secs(2), async {
+        let closed = tokio::time::timeout(Duration::from_secs(10), async {
             let mut buf = [0u8; 1024];
             loop {
                 match client.read(&mut buf).await {

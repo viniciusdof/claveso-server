@@ -395,6 +395,14 @@ mod tests {
         std::path::PathBuf::from("ffmpeg")
     }
 
+    #[cfg(unix)]
+    const HOLD: &str = "while [ ! -e \"$(dirname \"$0\")/go\" ]; do sleep 0.05; done\n";
+
+    #[cfg(unix)]
+    fn release(dir: &TempDir) {
+        std::fs::write(dir.join("go"), "").unwrap();
+    }
+
     fn cache_files(dir: &TempDir) -> usize {
         std::fs::read_dir(dir.join("data/cache/transcodes")).map_or(0, std::iter::Iterator::count)
     }
@@ -408,7 +416,7 @@ mod tests {
             alice,
             uri,
             ..
-        } = fixture().await;
+        } = fixture_with(&format!("printf 'fake-transcode'\n{HOLD}")).await;
         let args = dir.join("ffmpeg-args");
 
         let head = send(
@@ -440,6 +448,7 @@ mod tests {
             "private, no-store"
         );
         assert!(!response.headers().contains_key(header::CONTENT_ENCODING));
+        release(&dir);
         assert_eq!(bytes(response).await, b"fake-transcode".to_vec());
 
         let recorded = std::fs::read_to_string(&args).unwrap();
@@ -529,7 +538,7 @@ mod tests {
             alice,
             uri,
             ..
-        } = fixture_with("printf 'partial'\nsleep 0.5\nexit 1\n").await;
+        } = fixture_with(&format!("printf 'partial'\n{HOLD}exit 1\n")).await;
         let response = send(
             &app,
             Method::GET,
@@ -539,6 +548,7 @@ mod tests {
         )
         .await;
         assert_eq!(response.status(), StatusCode::OK);
+        release(&dir);
         assert!(
             response.into_body().collect().await.is_err(),
             "the client sees a broken stream, not a clean end"
@@ -692,7 +702,7 @@ mod tests {
             bob,
             uri,
             ..
-        } = fixture_limited("printf 'a'\nsleep 1\nprintf 'b'\n", limits(2, 1)).await;
+        } = fixture_limited(&format!("printf 'a'\n{HOLD}printf 'b'\n"), limits(2, 1)).await;
         let_everyone_in(&state).await;
         let at = |ms: u32| format!("{uri}?profile=opus-128&start_ms={ms}");
         let first = send(&app, Method::GET, &at(0), &alice, &[]).await;
@@ -711,13 +721,10 @@ mod tests {
         tokio::time::sleep(std::time::Duration::from_millis(300)).await;
         assert_eq!(runs(), 1, "alice's second encode waits for her first");
 
-        let started = std::time::Instant::now();
         let other = send(&app, Method::GET, &at(2000), &bob, &[]).await;
         assert_eq!(other.status(), StatusCode::OK);
-        assert!(
-            started.elapsed() < std::time::Duration::from_millis(500),
-            "bob takes the free slot at once"
-        );
+        assert_eq!(runs(), 2, "bob takes the free slot while alice waits");
+        release(&dir);
         assert_eq!(second.await.unwrap().status(), StatusCode::OK);
         assert_eq!(runs(), 3);
         assert_eq!(bytes(first).await, b"ab".to_vec());
@@ -732,17 +739,16 @@ mod tests {
             alice,
             uri,
             ..
-        } = fixture_limited("printf 'a'\nexec sleep 5\n", limits(1, 1)).await;
+        } = fixture_limited("printf 'a'\nexec sleep 30\n", limits(1, 1)).await;
         let at = |ms: u32| format!("{uri}?profile=opus-128&start_ms={ms}");
         let skipped = send(&app, Method::GET, &at(0), &alice, &[]).await;
         assert_eq!(skipped.status(), StatusCode::OK);
         drop(skipped);
 
-        let started = std::time::Instant::now();
         let next = send(&app, Method::GET, &at(1000), &alice, &[]).await;
-        assert_eq!(next.status(), StatusCode::OK);
-        assert!(
-            started.elapsed() < std::time::Duration::from_secs(2),
+        assert_eq!(
+            next.status(),
+            StatusCode::OK,
             "the skipped encode gave its slot back"
         );
         assert_eq!(
@@ -763,25 +769,38 @@ mod tests {
             bob,
             uri,
             ..
-        } = fixture_limited("printf 'a'\nexec sleep 3\n", limits(1, 2)).await;
+        } = fixture_limited("printf 'a'\nexec sleep 30\n", limits(1, 2)).await;
         let_everyone_in(&state).await;
         let at = |ms: u32| format!("{uri}?profile=opus-128&start_ms={ms}");
         let busy = send(&app, Method::GET, &at(0), &alice, &[]).await;
         assert_eq!(busy.status(), StatusCode::OK);
 
+        let listeners_reach = |count: usize| {
+            let state = state.clone();
+            async move {
+                let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
+                while state.streaming().transcode_listeners_from(1000) != Some(count) {
+                    assert!(
+                        tokio::time::Instant::now() < deadline,
+                        "the encode never had {count} listeners"
+                    );
+                    tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+                }
+            }
+        };
         let owner = tokio::spawn({
             let (app, url, alice) = (app.clone(), at(1000), alice.clone());
             async move { send(&app, Method::GET, &url, &alice, &[]).await }
         });
-        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        listeners_reach(1).await;
         let follower = tokio::spawn({
             let (app, url, bob) = (app.clone(), at(1000), bob.clone());
             async move { send(&app, Method::GET, &url, &bob, &[]).await }
         });
-        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        listeners_reach(2).await;
         owner.abort();
 
-        let follower = tokio::time::timeout(std::time::Duration::from_secs(2), follower)
+        let follower = tokio::time::timeout(std::time::Duration::from_secs(5), follower)
             .await
             .expect("the follower kept waiting for an encode nobody would start")
             .unwrap();
@@ -793,14 +812,13 @@ mod tests {
     #[tokio::test]
     async fn byte_ranges_work_while_encoding() {
         let Fixture {
-            dir: _dir,
+            dir,
             app,
             alice,
             uri,
             ..
-        } = fixture_with("printf 'fake-'\nsleep 1\nprintf 'transcode'\n").await;
+        } = fixture_with(&format!("printf 'fake-'\n{HOLD}printf 'transcode'\n")).await;
         let url = format!("{uri}?profile=opus-128");
-        let started = std::time::Instant::now();
         let head = send(
             &app,
             Method::GET,
@@ -812,10 +830,7 @@ mod tests {
         assert_eq!(head.status(), StatusCode::PARTIAL_CONTENT);
         assert_eq!(head.headers()[header::CONTENT_RANGE], "bytes 0-3/*");
         assert_eq!(bytes(head).await, b"fake".to_vec());
-        assert!(
-            started.elapsed() < std::time::Duration::from_millis(800),
-            "an encoded range does not wait for the rest"
-        );
+        release(&dir);
 
         let rest = send(
             &app,

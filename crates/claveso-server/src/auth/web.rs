@@ -342,14 +342,14 @@ mod tests {
         let idle_ms = WebSignInLimits::ms(limits.idle);
         let max_ms = WebSignInLimits::ms(limits.max);
 
-        let soon = now_ms() + 1_000;
         sqlx::query("UPDATE web_sign_ins SET expires_at = ?")
-            .bind(soon)
+            .bind(now_ms() + 60_000)
             .execute(auth.db.pool())
             .await
             .unwrap();
+        let before = now_ms();
         auth.authenticate_web_sign_in(&token).await.unwrap();
-        assert!(expires_at(&auth).await >= soon - 1_000 + idle_ms);
+        assert!(expires_at(&auth).await >= before + idle_ms);
 
         let created_at = now_ms() - max_ms + 60_000;
         sqlx::query("UPDATE web_sign_ins SET created_at = ?")

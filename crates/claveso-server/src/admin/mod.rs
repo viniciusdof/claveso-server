@@ -504,16 +504,20 @@ mod tests {
             .scanner()
             .scan_all(crate::catalog::ScanTrigger::Manual)
             .await;
-        for _ in 0..100_000 {
-            if state
+        let running = || {
+            state
                 .scanner()
                 .status(library)
-                .is_some_and(|status| !matches!(status, crate::catalog::ScanStatus::Running { .. }))
-            {
-                break;
+                .is_none_or(|status| matches!(status, crate::catalog::ScanStatus::Running { .. }))
+        };
+        let done = async {
+            while running() {
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
             }
-            tokio::task::yield_now().await;
-        }
+        };
+        tokio::time::timeout(std::time::Duration::from_secs(30), done)
+            .await
+            .expect("the scan did not finish within 30 s");
     }
 
     #[tokio::test]

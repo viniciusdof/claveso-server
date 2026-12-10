@@ -49,10 +49,7 @@ mod tests {
 
     fn app(after: Duration, sleep: Duration) -> Router {
         Router::new()
-            .route(
-                "/slow",
-                get(move || async move { tokio::time::sleep(sleep).await }),
-            )
+            .route("/slow", get(std::future::pending::<()>))
             .route(
                 "/api/v1/tracks/1/stream",
                 get(move || async move { tokio::time::sleep(sleep).await }),

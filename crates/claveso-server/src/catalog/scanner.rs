@@ -397,13 +397,19 @@ mod tests {
     }
 
     async fn finished(scanner: &Scanner, library_id: i64) -> ScanStatus {
-        for _ in 0..1_000_000 {
-            match scanner.status(library_id) {
-                Some(ScanStatus::Running { .. }) | None => tokio::task::yield_now().await,
-                Some(done) => return done,
+        let done = async {
+            loop {
+                match scanner.status(library_id) {
+                    Some(ScanStatus::Running { .. }) | None => {
+                        tokio::time::sleep(Duration::from_millis(5)).await;
+                    }
+                    Some(done) => return done,
+                }
             }
-        }
-        panic!("scan did not finish");
+        };
+        tokio::time::timeout(Duration::from_secs(30), done)
+            .await
+            .expect("the scan did not finish within 30 s")
     }
 
     #[tokio::test]
@@ -441,7 +447,8 @@ mod tests {
             other => panic!("{other:?}"),
         }
 
-        std::fs::copy(fixture("silence.mp3"), dir.join("b.mp3")).unwrap();
+        std::fs::copy(fixture("silence.mp3"), dir.join("b.part")).unwrap();
+        std::fs::rename(dir.join("b.part"), dir.join("b.mp3")).unwrap();
         let picked_up = async {
             loop {
                 if let Some(ScanStatus::Finished { report, .. }) = scanner.status(id)

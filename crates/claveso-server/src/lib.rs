@@ -170,12 +170,14 @@ mod tests {
             let server = tokio::spawn(run_until(config, false, async {
                 let _ = stopped.await;
             }));
-            for _ in 0..200 {
-                if server.is_finished() {
-                    break;
-                }
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
+            while !server.is_finished() {
                 if status(client, &format!("http://127.0.0.1:{port}/readyz")).await == Some(200) {
                     return Booted { port, stop, server };
+                }
+                if tokio::time::Instant::now() >= deadline {
+                    server.abort();
+                    panic!("the server was not ready after 30 s");
                 }
                 tokio::time::sleep(Duration::from_millis(50)).await;
             }
