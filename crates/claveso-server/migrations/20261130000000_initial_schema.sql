@@ -356,7 +356,7 @@ CREATE TABLE connector_accounts (
     credentials   BLOB    NOT NULL,
     settings      TEXT    NOT NULL DEFAULT '{}' CHECK (json_valid(settings)),
     send_listens  INTEGER NOT NULL DEFAULT 1 CHECK (send_listens IN (0, 1)),
-    status        TEXT    NOT NULL CHECK (status IN ('linked', 'needs_relink')),
+    status        TEXT    NOT NULL CHECK (status IN ('linked', 'needs_relink', 'undecryptable')),
     linked_at     INTEGER NOT NULL,
     last_error    TEXT,
     PRIMARY KEY (user_id, connector_id)

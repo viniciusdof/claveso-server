@@ -10,6 +10,7 @@ use claveso_connector::{Host, HttpRequest, HttpResponse, LogLevel, Outcome, asyn
 pub struct ScriptedHost {
     responses: Mutex<VecDeque<Outcome<HttpResponse>>>,
     requests: Mutex<Vec<HttpRequest>>,
+    logs: Mutex<Vec<(LogLevel, String)>>,
     cache: Mutex<HashMap<String, Vec<u8>>>,
     secrets: HashMap<String, String>,
     config: serde_json::Value,
@@ -21,6 +22,7 @@ impl ScriptedHost {
         Self {
             responses: Mutex::new(responses.into()),
             requests: Mutex::new(Vec::new()),
+            logs: Mutex::new(Vec::new()),
             cache: Mutex::new(HashMap::new()),
             secrets: HashMap::new(),
             config: serde_json::Value::Null,
@@ -42,6 +44,11 @@ impl ScriptedHost {
     #[must_use]
     pub fn take_requests(&self) -> Vec<HttpRequest> {
         std::mem::take(&mut *self.requests.lock().unwrap())
+    }
+
+    #[must_use]
+    pub fn take_logs(&self) -> Vec<(LogLevel, String)> {
+        std::mem::take(&mut *self.logs.lock().unwrap())
     }
 }
 
@@ -82,5 +89,7 @@ impl Host for ScriptedHost {
         self.cache.lock().unwrap().insert(key.to_owned(), value);
     }
 
-    fn log(&self, _level: LogLevel, _message: &str) {}
+    fn log(&self, level: LogLevel, message: &str) {
+        self.logs.lock().unwrap().push((level, message.to_owned()));
+    }
 }

@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE connector_accounts SET status = 'undecryptable', last_error = ?3\n             WHERE user_id = ?1 AND connector_id = ?2 AND status = 'linked' AND credentials = ?4",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 4
+    },
+    "nullable": []
+  },
+  "hash": "1f4431a066bafb07dd973fe0051b96c3d2b2cc77afbf5ad0a2630789e147820e"
+}

@@ -41,6 +41,7 @@ use crate::metrics::Metrics;
 
 const OAUTH_STATE_TTL_MS: i64 = 10 * 60 * 1000;
 const CACHE_MAX_ENTRIES: usize = 1024;
+const UNDECRYPTABLE: &str = "credentials cannot be decrypted";
 
 #[derive(Debug, thiserror::Error)]
 pub enum ConnectorsError {
@@ -517,9 +518,11 @@ impl ConnectorsService {
         })
     }
 
-    fn cool_if_throttled<T>(&self, connector_id: &str, outcome: Outcome<T>) -> Outcome<T> {
-        if let Outcome::RetryLater { after_secs } = &outcome {
-            self.0.gate.cool_down(connector_id, *after_secs);
+    fn observe<T>(&self, connector_id: &str, outcome: Outcome<T>) -> Outcome<T> {
+        match &outcome {
+            Outcome::RetryLater { after_secs } => self.0.gate.cool_down(connector_id, *after_secs),
+            Outcome::Failed { reason } => self.0.gate.note_error(connector_id, reason),
+            Outcome::Found(_) | Outcome::NotFound | Outcome::Unauthorized => {}
         }
         outcome
     }
@@ -646,45 +649,25 @@ impl ConnectorsService {
         Ok(())
     }
 
-    /// The user's linked accounts, marking those whose credentials no longer decrypt.
+    /// The user's linked accounts.
     #[tracing::instrument(skip_all, fields(user_id))]
     pub async fn connections(&self, user_id: i64) -> Result<Vec<Connection>, ConnectorsError> {
         let rows = sqlx::query!(
-            "SELECT connector_id, external_name, credentials, settings, send_listens, status, linked_at, last_error
+            "SELECT connector_id, external_name, settings, send_listens, status, linked_at, last_error
              FROM connector_accounts WHERE user_id = ?1",
             user_id,
         )
         .with_operation("SELECT", "connector_accounts")
         .fetch_all(self.0.db.pool())
         .await?;
-        let secrets = self.secrets();
+        let has_key = self.secrets().is_some();
         let mut connections = Vec::new();
         for row in rows {
-            let mut status = if row.status == "needs_relink" {
-                ConnectionStatus::NeedsRelink
-            } else {
+            let status = if row.status == "linked" && has_key {
                 ConnectionStatus::Linked
-            };
-            if let Some(secrets) = &secrets {
-                if secrets
-                    .decrypt(&row.credentials, &row.connector_id, Owner::User(user_id))
-                    .is_err()
-                    && status == ConnectionStatus::Linked
-                {
-                    status = ConnectionStatus::NeedsRelink;
-                    sqlx::query!(
-                        "UPDATE connector_accounts SET status = 'needs_relink'
-                         WHERE user_id = ?1 AND connector_id = ?2",
-                        user_id,
-                        row.connector_id,
-                    )
-                    .with_operation("UPDATE", "connector_accounts")
-                    .execute(self.0.db.pool())
-                    .await?;
-                }
             } else {
-                status = ConnectionStatus::NeedsRelink;
-            }
+                ConnectionStatus::NeedsRelink
+            };
             connections.push(Connection {
                 connector_id: row.connector_id,
                 external_name: row.external_name,
@@ -697,6 +680,74 @@ impl ConnectorsService {
             });
         }
         Ok(connections)
+    }
+
+    #[tracing::instrument(skip_all, err(level = "info"), fields(paused, resumed))]
+    pub async fn check_credentials(&self) -> Result<(), sqlx::Error> {
+        let Some(secrets) = self.secrets() else {
+            return Ok(());
+        };
+        let rows = sqlx::query!(
+            "SELECT user_id, connector_id, credentials, status FROM connector_accounts
+             WHERE status IN ('linked', 'undecryptable')",
+        )
+        .with_operation("SELECT", "connector_accounts")
+        .fetch_all(self.0.db.pool())
+        .await?;
+        let (mut paused, mut resumed) = (0_u64, 0_u64);
+        for row in rows {
+            let decrypts = secrets
+                .decrypt(
+                    &row.credentials,
+                    &row.connector_id,
+                    Owner::User(row.user_id),
+                )
+                .is_ok();
+            match (row.status.as_str(), decrypts) {
+                ("linked", false) => {
+                    self.mark_undecryptable(row.user_id, &row.connector_id, &row.credentials)
+                        .await?;
+                    paused += 1;
+                }
+                ("undecryptable", true) => {
+                    sqlx::query!(
+                        "UPDATE connector_accounts SET status = 'linked', last_error = NULL
+                         WHERE user_id = ?1 AND connector_id = ?2 AND status = 'undecryptable'",
+                        row.user_id,
+                        row.connector_id,
+                    )
+                    .with_operation("UPDATE", "connector_accounts")
+                    .execute(self.0.db.pool())
+                    .await?;
+                    resumed += 1;
+                }
+                _ => {}
+            }
+        }
+        let span = tracing::Span::current();
+        span.record("paused", paused);
+        span.record("resumed", resumed);
+        Ok(())
+    }
+
+    async fn mark_undecryptable(
+        &self,
+        user_id: i64,
+        connector_id: &str,
+        credentials: &[u8],
+    ) -> Result<(), sqlx::Error> {
+        sqlx::query!(
+            "UPDATE connector_accounts SET status = 'undecryptable', last_error = ?3
+             WHERE user_id = ?1 AND connector_id = ?2 AND status = 'linked' AND credentials = ?4",
+            user_id,
+            connector_id,
+            UNDECRYPTABLE,
+            credentials,
+        )
+        .with_operation("UPDATE", "connector_accounts")
+        .execute(self.0.db.pool())
+        .await?;
+        Ok(())
     }
 
     /// One linked account, when present.
@@ -736,7 +787,7 @@ impl ConnectorsService {
             .ok_or(ConnectorsError::NotTokenAccount)?;
         let cx = self.host(id, "account");
         let outcome = linker.validate_token(&cx, token).await;
-        let outcome = self.cool_if_throttled(id, outcome);
+        let outcome = self.observe(id, outcome);
         let remote = match outcome {
             Outcome::Found(value) => value,
             Outcome::Unauthorized => {
@@ -911,7 +962,7 @@ impl ConnectorsService {
         };
         let Ok(bytes) = secrets.decrypt(&row.credentials, connector_id, Owner::User(user_id))
         else {
-            self.mark_needs_relink(user_id, connector_id, "credentials cannot be decrypted")
+            self.mark_undecryptable(user_id, connector_id, &row.credentials)
                 .await?;
             return Ok(None);
         };
@@ -969,7 +1020,7 @@ impl ConnectorsService {
             capability = "listens"
         );
         let outcome = sink.submit(&cx, account, listens).instrument(span).await;
-        Ok(self.cool_if_throttled(connector_id, outcome))
+        Ok(self.observe(connector_id, outcome))
     }
 
     /// Reports one track start through the connector's [`claveso_connector::ListenSink`], best effort.
@@ -995,7 +1046,7 @@ impl ConnectorsService {
             .now_playing(&cx, account, now_playing)
             .instrument(span)
             .await;
-        Ok(self.cool_if_throttled(connector_id, outcome))
+        Ok(self.observe(connector_id, outcome))
     }
 
     /// Enabled lyrics sources, in the admin-configured order.
@@ -1037,7 +1088,7 @@ impl ConnectorsService {
             capability = "artist_metadata"
         );
         let outcome = source.artist(&cx, query).instrument(span).await;
-        Ok(self.cool_if_throttled(connector_id, outcome))
+        Ok(self.observe(connector_id, outcome))
     }
 
     /// Looks up an album through one metadata source.
@@ -1059,7 +1110,7 @@ impl ConnectorsService {
             capability = "album_metadata"
         );
         let outcome = source.album(&cx, query).instrument(span).await;
-        Ok(self.cool_if_throttled(connector_id, outcome))
+        Ok(self.observe(connector_id, outcome))
     }
 
     /// Looks up album artwork candidates through one source.
@@ -1081,7 +1132,7 @@ impl ConnectorsService {
             capability = "artwork"
         );
         let outcome = source.album_artwork(&cx, query).instrument(span).await;
-        Ok(self.cool_if_throttled(connector_id, outcome))
+        Ok(self.observe(connector_id, outcome))
     }
 
     /// Downloads a URL a connector returned, through the same network gate.
@@ -1146,7 +1197,7 @@ impl ConnectorsService {
             capability = "lyrics"
         );
         let outcome = source.search(&cx, query).instrument(span).await;
-        Ok(self.cool_if_throttled(connector_id, outcome))
+        Ok(self.observe(connector_id, outcome))
     }
 
     /// Fetches one lyrics candidate from a source.
@@ -1168,7 +1219,7 @@ impl ConnectorsService {
             capability = "lyrics"
         );
         let outcome = source.fetch(&cx, remote_id).instrument(span).await;
-        Ok(self.cool_if_throttled(connector_id, outcome))
+        Ok(self.observe(connector_id, outcome))
     }
 
     /// Builds the OAuth URL for a user.
@@ -1232,7 +1283,7 @@ impl ConnectorsService {
             .ok_or(ConnectorsError::NotOAuthAccount)?;
         let cx = self.host(id, "account");
         let outcome = linker.complete_oauth(&cx, code).await;
-        let outcome = self.cool_if_throttled(id, outcome);
+        let outcome = self.observe(id, outcome);
         let remote = match outcome {
             Outcome::Found(value) => value,
             Outcome::Unauthorized => {
@@ -1371,6 +1422,7 @@ impl Host for ConnectorHost {
             }
             LogLevel::Error => {
                 tracing::error!(connector = self.connector_id, "{message}");
+                self.service.0.gate.note_error(&self.connector_id, message);
             }
             LogLevel::Debug => {
                 tracing::debug!(connector = self.connector_id, "{message}");
@@ -1827,29 +1879,66 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_different_key_marks_linked_accounts_needing_relink() {
-        let (app, state, _dir, cookie) = signed_in_state().await;
+    async fn the_right_key_resumes_accounts_another_key_paused() {
+        let (app, state, dir, cookie) = signed_in_state().await;
         let user = user_id(&state).await;
         enable(&app, &cookie).await;
-        send(
-            &app,
-            post_form(
-                "/account/connections/fake/link",
-                "token=offline",
-                Some(&cookie),
-            ),
-        )
-        .await;
+        state
+            .connectors()
+            .link_token(user, "fake", "offline")
+            .await
+            .unwrap();
 
         let other = TempDir::new();
         state.connectors().init_secrets(Path::new(other.path()));
-        state.connectors().reload().await.unwrap();
+        state.connectors().check_credentials().await.unwrap();
+        assert!(
+            state
+                .connectors()
+                .listen_account(user, "fake")
+                .await
+                .unwrap()
+                .is_none()
+        );
+        let connection = &state.connectors().connections(user).await.unwrap()[0];
+        assert_eq!(connection.status, ConnectionStatus::NeedsRelink);
+        assert_eq!(connection.last_error.as_deref(), Some(UNDECRYPTABLE));
 
-        let connection = state.connectors().connections(user).await.unwrap();
+        state.connectors().init_secrets(Path::new(dir.path()));
+        state.connectors().check_credentials().await.unwrap();
+        let connection = &state.connectors().connections(user).await.unwrap()[0];
+        assert_eq!(connection.status, ConnectionStatus::Linked);
+        assert_eq!(connection.last_error, None);
+        assert!(
+            state
+                .connectors()
+                .listen_account(user, "fake")
+                .await
+                .unwrap()
+                .is_some()
+        );
+    }
+
+    #[tokio::test]
+    async fn a_rejected_account_stays_paused_after_a_credentials_check() {
+        let (app, state, _dir, cookie) = signed_in_state().await;
+        let user = user_id(&state).await;
+        enable(&app, &cookie).await;
+        state
+            .connectors()
+            .link_token(user, "fake", "offline")
+            .await
+            .unwrap();
+        state
+            .connectors()
+            .mark_needs_relink(user, "fake", "the service rejected the credentials")
+            .await
+            .unwrap();
+
+        state.connectors().check_credentials().await.unwrap();
         assert_eq!(
-            connection[0].status,
-            ConnectionStatus::NeedsRelink,
-            "a key that cannot decrypt never crashes"
+            state.connectors().connections(user).await.unwrap()[0].status,
+            ConnectionStatus::NeedsRelink
         );
     }
 
@@ -1892,18 +1981,18 @@ mod tests {
         assert_ne!(envelope.data[0].user_config, Vec::new());
     }
 
-    #[tokio::test]
-    async fn a_connector_throttling_its_call_cools_it_down() {
-        let (app, state, _dir, cookie) = signed_in_state().await;
-        enable(&app, &cookie).await;
+    async fn submit_scripted(state: &AppState, listen_outcome: &str) -> Outcome<ListenReport> {
         let mut config = serde_json::Map::new();
-        config.insert("listen_outcome".to_owned(), serde_json::json!("retry"));
+        config.insert(
+            "listen_outcome".to_owned(),
+            serde_json::json!(listen_outcome),
+        );
         state
             .connectors()
             .set_server_config("fake", &config)
             .await
             .unwrap();
-        let user = user_id(&state).await;
+        let user = user_id(state).await;
         state
             .connectors()
             .link_token(user, "fake", "offline")
@@ -1928,11 +2017,18 @@ mod tests {
             listened_at_ms: crate::db::now_ms(),
             listened_ms: 120_000,
         };
-        let outcome = state
+        state
             .connectors()
             .submit_listens("fake", &account, &[listen])
             .await
-            .unwrap();
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_connector_throttling_its_call_cools_it_down() {
+        let (app, state, _dir, cookie) = signed_in_state().await;
+        enable(&app, &cookie).await;
+        let outcome = submit_scripted(&state, "retry").await;
         assert!(matches!(outcome, Outcome::RetryLater { .. }));
         assert!(
             state
@@ -1941,6 +2037,63 @@ mod tests {
                 .cooldown_until_ms
                 .is_some(),
             "the connector must cool down after RetryLater"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_failed_call_shows_in_connector_health_and_keeps_the_account() {
+        let (app, state, _dir, cookie) = signed_in_state().await;
+        enable(&app, &cookie).await;
+        let outcome = submit_scripted(&state, "failed").await;
+        assert!(matches!(outcome, Outcome::Failed { .. }));
+        assert_eq!(
+            state.connectors().health("fake").last_error.as_deref(),
+            Some("scripted failure")
+        );
+        let user = user_id(&state).await;
+        assert_eq!(
+            state.connectors().connections(user).await.unwrap()[0].status,
+            ConnectionStatus::Linked
+        );
+        let (_, _, page) = send(&app, get_with("/admin/connectors", Some(&cookie))).await;
+        assert!(page.contains("Last error at "), "{page}");
+        assert!(page.contains("scripted failure"), "{page}");
+        assert!(!page.contains("Last success"), "{page}");
+    }
+
+    #[tokio::test]
+    async fn a_connector_error_log_shows_in_its_health() {
+        let (_app, state, _dir, _cookie) = signed_in_state().await;
+        state
+            .connectors()
+            .host("fake", "listens")
+            .log(LogLevel::Error, "Last.fm error 10: Invalid API key");
+        let health = state.connectors().health("fake");
+        assert_eq!(
+            health.last_error.as_deref(),
+            Some("Last.fm error 10: Invalid API key")
+        );
+        assert!(health.last_error_ms.is_some());
+    }
+
+    #[tokio::test]
+    async fn a_stale_decrypt_failure_never_pauses_a_fresh_link() {
+        let (app, state, _dir, cookie) = signed_in_state().await;
+        let user = user_id(&state).await;
+        enable(&app, &cookie).await;
+        state
+            .connectors()
+            .link_token(user, "fake", "offline")
+            .await
+            .unwrap();
+        state
+            .connectors()
+            .mark_undecryptable(user, "fake", b"credentials read before the relink")
+            .await
+            .unwrap();
+        assert_eq!(
+            state.connectors().connections(user).await.unwrap()[0].status,
+            ConnectionStatus::Linked
         );
     }
 

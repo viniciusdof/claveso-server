@@ -6,8 +6,8 @@ use claveso_connector::{
     Account, AccountKind, AccountLinker, AlbumMetadata, AlbumQuery, ArtistMetadata, ArtistQuery,
     ArtworkCandidate, ArtworkQuery, ArtworkSource, CONNECTOR_API_VERSION, Capability, ConfigField,
     ConfigFieldKind, ConfigSchema, Connector, ExternalId, Host, HttpRequest, LinkedAccount, Listen,
-    ListenReport, ListenSink, Manifest, MetadataSource, NetworkPolicy, NowPlaying, Outcome,
-    async_trait,
+    ListenReport, ListenSink, LogLevel, Manifest, MetadataSource, NetworkPolicy, NowPlaying,
+    Outcome, async_trait,
 };
 use md5::{Digest, Md5};
 
@@ -16,6 +16,7 @@ use crate::util::percent_encode;
 const API: &str = "https://ws.audioscrobbler.com/2.0/";
 const AUTH: &str = "https://www.last.fm/api/auth/";
 const MAX_SCROBBLES: usize = 50;
+const SERVER_KEY_RETRY_SECS: u64 = 3600;
 
 /// Sends scrobbles and now playing to `Last.fm`.
 pub struct LastFmConnector {
@@ -154,7 +155,10 @@ fn error_outcome(error: i64, message: &str, missing: bool) -> Outcome<serde_json
         return Outcome::NotFound;
     }
     match error {
-        9 => Outcome::Unauthorized,
+        9 | 14 | 15 => Outcome::Unauthorized,
+        10 | 13 | 26 => Outcome::RetryLater {
+            after_secs: SERVER_KEY_RETRY_SECS,
+        },
         11 | 16 | 29 => Outcome::RetryLater { after_secs: 60 },
         _ => Outcome::Failed {
             reason: format!("Last.fm error {error}: {message}"),
@@ -211,9 +215,6 @@ async fn call_with(
         Outcome::Found(response) => response,
         other => return passthrough(other),
     };
-    if matches!(response.status, 401 | 403) {
-        return Outcome::Unauthorized;
-    }
     if matches!(response.status, 429 | 503) {
         return Outcome::RetryLater { after_secs: 60 };
     }
@@ -224,7 +225,14 @@ async fn call_with(
         return message(format!("Last.fm answered {}", response.status));
     };
     if let Some(error) = json["error"].as_i64() {
-        return error_outcome(error, json["message"].as_str().unwrap_or_default(), missing);
+        let message = json["message"].as_str().unwrap_or_default();
+        if matches!(error, 10 | 13 | 26) {
+            cx.log(
+                LogLevel::Error,
+                &format!("Last.fm error {error}: {message}"),
+            );
+        }
+        return error_outcome(error, message, missing);
     }
     if (200..300).contains(&response.status) {
         Outcome::Found(json)
@@ -601,6 +609,76 @@ mod tests {
                 .submit(&host, &account(), &[listen()])
                 .await,
             Outcome::Unauthorized
+        );
+    }
+
+    #[tokio::test]
+    async fn a_forbidden_session_error_asks_for_a_relink() {
+        let host = host(vec![json(
+            403,
+            r#"{"error":9,"message":"Invalid session key"}"#,
+        )]);
+        assert_eq!(
+            LastFmConnector::new()
+                .submit(&host, &account(), &[listen()])
+                .await,
+            Outcome::Unauthorized
+        );
+    }
+
+    #[tokio::test]
+    async fn server_key_errors_pause_the_connector_instead_of_asking_for_a_relink() {
+        for (error, message) in [
+            (10, "Invalid API key"),
+            (13, "Invalid method signature supplied"),
+            (26, "Suspended API key"),
+        ] {
+            let host = host(vec![json(
+                403,
+                &format!(r#"{{"error":{error},"message":"{message}"}}"#),
+            )]);
+            let outcome = LastFmConnector::new()
+                .submit(&host, &account(), &[listen()])
+                .await;
+            assert_eq!(
+                outcome,
+                Outcome::RetryLater {
+                    after_secs: SERVER_KEY_RETRY_SECS
+                }
+            );
+            assert_eq!(
+                host.take_logs(),
+                vec![(LogLevel::Error, format!("Last.fm error {error}: {message}"))]
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn an_api_account_without_permission_never_asks_for_a_relink() {
+        let host = host(vec![json(
+            403,
+            r#"{"error":4,"message":"Authentication Failed"}"#,
+        )]);
+        assert_eq!(
+            LastFmConnector::new()
+                .submit(&host, &account(), &[listen()])
+                .await,
+            Outcome::Failed {
+                reason: "Last.fm error 4: Authentication Failed".to_owned(),
+            }
+        );
+    }
+
+    #[tokio::test]
+    async fn a_forbidden_answer_without_an_error_code_is_a_failure() {
+        let host = host(vec![json(403, "forbidden")]);
+        assert_eq!(
+            LastFmConnector::new()
+                .submit(&host, &account(), &[listen()])
+                .await,
+            Outcome::Failed {
+                reason: "Last.fm answered 403".to_owned(),
+            }
         );
     }
 

@@ -1,0 +1,62 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT user_id, connector_id, credentials, status FROM connector_accounts\n             WHERE status IN ('linked', 'undecryptable')",
+  "describe": {
+    "columns": [
+      {
+        "name": "user_id",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "connector_accounts",
+            "name": "user_id"
+          }
+        }
+      },
+      {
+        "name": "connector_id",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "connector_accounts",
+            "name": "connector_id"
+          }
+        }
+      },
+      {
+        "name": "credentials",
+        "ordinal": 2,
+        "type_info": "Blob",
+        "origin": {
+          "Table": {
+            "table": "connector_accounts",
+            "name": "credentials"
+          }
+        }
+      },
+      {
+        "name": "status",
+        "ordinal": 3,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "connector_accounts",
+            "name": "status"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 0
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "2850b6b8ca938f94d7fc926e3a04b4278cd75b9f72143a0a996b9de685a1592c"
+}

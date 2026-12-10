@@ -36,6 +36,7 @@ pub struct GateHealth {
     pub last_success_ms: Option<i64>,
     /// Last failure, without credentials.
     pub last_error: Option<String>,
+    pub last_error_ms: Option<i64>,
     /// Unix milliseconds until which requests are refused.
     pub cooldown_until_ms: Option<i64>,
     /// Consecutive failures.
@@ -216,6 +217,7 @@ impl NetworkGate {
         let state = states.entry(connector_id.to_owned()).or_default();
         state.health.last_success_ms = Some(now_ms());
         state.health.last_error = None;
+        state.health.last_error_ms = None;
         state.health.failures = 0;
         state.open_until = None;
     }
@@ -230,9 +232,17 @@ impl NetworkGate {
         let state = states.entry(connector_id.to_owned()).or_default();
         state.health.failures = state.health.failures.saturating_add(1);
         state.health.last_error = Some(reason.to_owned());
+        state.health.last_error_ms = Some(now_ms());
         if state.health.failures >= FAILURES_TO_OPEN {
             state.open_until = Some(Instant::now() + OPEN_FOR);
         }
+    }
+
+    pub(crate) fn note_error(&self, connector_id: &str, reason: &str) {
+        let mut states = self.states.lock().unwrap_or_else(PoisonError::into_inner);
+        let state = states.entry(connector_id.to_owned()).or_default();
+        state.health.last_error = Some(reason.to_owned());
+        state.health.last_error_ms = Some(now_ms());
     }
 
     pub(crate) fn cool_down(&self, connector_id: &str, after_secs: u64) {

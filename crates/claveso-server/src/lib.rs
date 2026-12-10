@@ -58,6 +58,9 @@ pub async fn run(config: Config, otel_export: bool) -> Result<(), ServerError> {
     if let Err(err) = state.connectors().reload().await {
         tracing::error!(error = %err, "cannot load connector state");
     }
+    if let Err(err) = state.connectors().check_credentials().await {
+        tracing::error!(error = %err, "cannot check connector credentials");
+    }
     state.listens().start(state.connect().subscribe_started());
     state.lyrics().start();
     state.metadata().start();

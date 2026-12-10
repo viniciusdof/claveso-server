@@ -32,6 +32,7 @@ struct ConnectorView {
     account: &'static str,
     last_success: Option<String>,
     last_error: Option<String>,
+    last_error_at: Option<String>,
     cooldown_until: Option<String>,
     queued: i64,
     fields: Vec<ConfigFieldView>,
@@ -114,8 +115,12 @@ async fn view(
                     claveso_connector::AccountKind::Token { .. } => "token",
                     claveso_connector::AccountKind::OAuth => "oauth",
                 },
-                last_success: health.last_success_ms.map(format_utc),
+                last_success: health
+                    .last_success_ms
+                    .filter(|success| health.last_error_ms.is_none_or(|error| success > &error))
+                    .map(format_utc),
                 last_error: health.last_error,
+                last_error_at: health.last_error_ms.map(format_utc),
                 cooldown_until: health
                     .cooldown_until_ms
                     .filter(|until| *until > now)

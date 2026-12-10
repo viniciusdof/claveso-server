@@ -1,6 +1,6 @@
 {
   "db_name": "SQLite",
-  "query": "SELECT connector_id, external_name, credentials, settings, send_listens, status, linked_at, last_error\n             FROM connector_accounts WHERE user_id = ?1",
+  "query": "SELECT connector_id, external_name, settings, send_listens, status, linked_at, last_error\n             FROM connector_accounts WHERE user_id = ?1",
   "describe": {
     "columns": [
       {
@@ -26,19 +26,8 @@
         }
       },
       {
-        "name": "credentials",
-        "ordinal": 2,
-        "type_info": "Blob",
-        "origin": {
-          "Table": {
-            "table": "connector_accounts",
-            "name": "credentials"
-          }
-        }
-      },
-      {
         "name": "settings",
-        "ordinal": 3,
+        "ordinal": 2,
         "type_info": "Text",
         "origin": {
           "Table": {
@@ -49,7 +38,7 @@
       },
       {
         "name": "send_listens",
-        "ordinal": 4,
+        "ordinal": 3,
         "type_info": "Integer",
         "origin": {
           "Table": {
@@ -60,7 +49,7 @@
       },
       {
         "name": "status",
-        "ordinal": 5,
+        "ordinal": 4,
         "type_info": "Text",
         "origin": {
           "Table": {
@@ -71,7 +60,7 @@
       },
       {
         "name": "linked_at",
-        "ordinal": 6,
+        "ordinal": 5,
         "type_info": "Integer",
         "origin": {
           "Table": {
@@ -82,7 +71,7 @@
       },
       {
         "name": "last_error",
-        "ordinal": 7,
+        "ordinal": 6,
         "type_info": "Text",
         "origin": {
           "Table": {
@@ -102,9 +91,8 @@
       false,
       false,
       false,
-      false,
       true
     ]
   },
-  "hash": "f776036bcaba746ee0726e335d894aca30f0426cc9de2f827e96190fdb477dac"
+  "hash": "1e38756753e809b824f96a377ca120562bccc7e7cad2be6f4ef5a8f2b274f83b"
 }

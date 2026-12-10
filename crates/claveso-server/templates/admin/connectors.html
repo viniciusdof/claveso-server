@@ -37,7 +37,7 @@
     <p class="mt-1 max-w-[62ch] text-sm text-soft">{{ connector.description }}</p>
     <p class="mono mt-2 text-xs text-faint">{{ connector.capabilities }} · account: {{ connector.account }}</p>
     {% if let Some(at) = connector.last_success %}<p class="mono text-xs text-faint">Last success {{ at }}</p>{% endif %}
-    {% if let Some(error) = connector.last_error %}<p class="mono text-xs text-warn">Last error: {{ error }}</p>{% endif %}
+    {% if let Some(error) = connector.last_error %}<p class="mono text-xs text-warn">Last error{% if let Some(at) = connector.last_error_at %} at {{ at }}{% endif %}: {{ error }}</p>{% endif %}
     {% if let Some(until) = connector.cooldown_until %}<p class="mono text-xs text-warn">Cooling down until {{ until }}</p>{% endif %}
     {% if connector.queued > 0 %}<p class="mono text-xs text-faint">{{ connector.queued }} queued listens</p>{% endif %}
 
