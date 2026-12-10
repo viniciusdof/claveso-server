@@ -13,6 +13,11 @@
     ],
     "lineWidth": 100
   },
+  "test": {
+    "include": [
+      "crates/claveso-server/tests/web/"
+    ]
+  },
   "lint": {
     "include": [
       "crates/claveso-server/static/web.js",

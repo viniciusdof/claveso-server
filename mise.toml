@@ -5,6 +5,7 @@ rust = { version = "1.100.1", profile = "default", components = [
     "llvm-tools-preview",
 ], mr_boxington = true }
 just = "1.59.0"
+"github:terror/just-lsp" = "0.13.0"
 hk = "2.14.0"
 cargo-deny = "0.22.2"
 cargo-binstall = "1.29.0"
