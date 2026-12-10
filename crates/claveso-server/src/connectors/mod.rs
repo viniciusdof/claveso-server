@@ -203,6 +203,7 @@ struct Inner {
     secret_error: RwLock<Option<String>>,
     snapshot: watch::Sender<Arc<Snapshot>>,
     cache: Mutex<HashMap<(String, String), CacheEntry>>,
+    used_states: Mutex<HashMap<String, i64>>,
 }
 
 impl std::fmt::Debug for ConnectorsService {
@@ -262,6 +263,7 @@ impl ConnectorsService {
             secret_error: RwLock::new(None),
             snapshot: watch::channel(Arc::new(snapshot)).0,
             cache: Mutex::new(HashMap::new()),
+            used_states: Mutex::new(HashMap::new()),
         }))
     }
 
@@ -1259,7 +1261,6 @@ impl ConnectorsService {
     #[tracing::instrument(skip_all, fields(user_id, connector = id))]
     pub async fn complete_oauth(
         &self,
-        user_id: i64,
         id: &str,
         state: &str,
         code: &str,
@@ -1269,14 +1270,22 @@ impl ConnectorsService {
             return Err(ConnectorsError::NotOAuthAccount);
         }
         let secrets = self.require_secrets()?;
-        let claims = secrets.verify_state(state, now_ms()).map_err(|_| {
+        let now = now_ms();
+        let claims = secrets.verify_state(state, now).map_err(|_| {
             ConnectorsError::Rejected("OAuth state is invalid or expired".to_owned())
         })?;
-        if claims.user_id != user_id || claims.connector_id != id {
+        if claims.connector_id != id {
             return Err(ConnectorsError::Rejected(
-                "OAuth state does not belong to this account".to_owned(),
+                "OAuth state belongs to another connector".to_owned(),
             ));
         }
+        if !self.consume_state(state, claims.expires_ms, now) {
+            return Err(ConnectorsError::Rejected(
+                "OAuth state was already used".to_owned(),
+            ));
+        }
+        let user_id = claims.user_id;
+        tracing::Span::current().record("user_id", user_id);
         let linker = entry
             .connector
             .account()
@@ -1304,6 +1313,16 @@ impl ConnectorsService {
             Outcome::Failed { reason } => return Err(ConnectorsError::Rejected(reason)),
         };
         self.store_link(user_id, id, &remote).await
+    }
+
+    fn consume_state(&self, state: &str, expires_ms: i64, now_ms: i64) -> bool {
+        let mut used = self
+            .0
+            .used_states
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        used.retain(|_, expires| *expires >= now_ms);
+        used.insert(state.to_owned(), expires_ms).is_none()
     }
 
     /// The host context for one capability call.
@@ -2115,22 +2134,68 @@ mod tests {
         assert!(!page.contains("server.public_url"), "{page}");
     }
 
-    #[tokio::test]
-    async fn an_oauth_callback_accepts_a_token_instead_of_a_code() {
+    async fn oauth_callback(connector: &str) -> (Router, AppState, TempDir, String, i64) {
         let mut config = Config::default();
         config.server.public_url = Some("https://music.example".to_owned());
-        let (app, state, _dir, cookie) = signed_in_state_with(config).await;
+        let (app, state, dir, cookie) = signed_in_state_with(config).await;
         enable_connector(&app, &cookie, "oauth-fake").await;
         let user = user_id(&state).await;
         let url = state.connectors().authorize(user, "oauth-fake").unwrap();
         let state_token = url.rsplit('/').next().unwrap();
-        let callback = format!("/account/connections/oauth-fake/callback/{state_token}?token=abc");
-        let (status, headers, _) = send(&app, get_with(&callback, Some(&cookie))).await;
-        assert_eq!(status, StatusCode::SEE_OTHER);
-        assert_eq!(location(&headers), "/account/connections?linked=true");
+        let callback = format!("/account/connections/{connector}/callback/{state_token}");
+        (app, state, dir, callback, user)
+    }
+
+    #[tokio::test]
+    async fn an_oauth_callback_accepts_a_token_instead_of_a_code() {
+        let (app, state, _dir, callback, user) = oauth_callback("oauth-fake").await;
+        let (status, _, page) = send(&app, get_with(&format!("{callback}?token=abc"), None)).await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(page.contains("Account linked"), "{page}");
         let connections = state.connectors().connections(user).await.unwrap();
         assert_eq!(connections.len(), 1);
         assert_eq!(connections[0].connector_id, "oauth-fake");
+    }
+
+    #[tokio::test]
+    async fn an_oauth_callback_without_the_cookie_links_the_signed_user() {
+        let (app, state, _dir, callback, user) = oauth_callback("oauth-fake").await;
+        let (status, headers, page) =
+            send(&app, get_with(&format!("{callback}?code=abc"), None)).await;
+        assert_eq!(status, StatusCode::OK, "{headers:?}");
+        assert!(
+            page.contains(r#"content="0;url=/account/connections?linked=true""#),
+            "{page}"
+        );
+        assert_eq!(
+            state.connectors().connections(user).await.unwrap()[0].status,
+            ConnectionStatus::Linked
+        );
+    }
+
+    #[tokio::test]
+    async fn an_oauth_state_works_only_once() {
+        let (app, state, _dir, callback, user) = oauth_callback("oauth-fake").await;
+        send(&app, get_with(&format!("{callback}?code=first"), None)).await;
+        state.connectors().unlink(user, "oauth-fake").await.unwrap();
+
+        let (_, _, page) = send(&app, get_with(&format!("{callback}?code=second"), None)).await;
+        assert!(page.contains("Linking failed"), "{page}");
+        assert_eq!(
+            state.connectors().connections(user).await.unwrap(),
+            Vec::<claveso_protocol::Connection>::new()
+        );
+    }
+
+    #[tokio::test]
+    async fn an_oauth_state_cannot_link_another_connector() {
+        let (app, state, _dir, callback, user) = oauth_callback("fake").await;
+        let (_, _, page) = send(&app, get_with(&format!("{callback}?code=abc"), None)).await;
+        assert!(page.contains("Linking failed"), "{page}");
+        assert_eq!(
+            state.connectors().connections(user).await.unwrap(),
+            Vec::<claveso_protocol::Connection>::new()
+        );
     }
 }
 

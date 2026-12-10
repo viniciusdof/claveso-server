@@ -1,0 +1,8 @@
+{% extends "web/base.html" %}
+{% block title %}{{ heading }}{% endblock %}
+{% block head %}<meta http-equiv="refresh" content="0;url={{ target }}">{% endblock %}
+{% block content %}
+<p class="mono mb-8 font-semibold tracking-tight">claveso</p>
+<h1>{{ heading }}</h1>
+<p class="mt-7"><a href="{{ target }}" class="btn btn-primary">Back to your connections</a></p>
+{% endblock %}

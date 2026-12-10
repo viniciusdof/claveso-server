@@ -270,9 +270,16 @@ pub(super) struct CallbackQuery {
     error: Option<String>,
 }
 
+#[derive(Template)]
+#[template(path = "account/oauth_done.html")]
+struct OAuthDone {
+    shell: Shell,
+    heading: &'static str,
+    target: &'static str,
+}
+
 pub(super) async fn callback(
     State(state): State<AppState>,
-    user: SignedIn,
     Path((id, state_token)): Path<(String, String)>,
     Query(query): Query<CallbackQuery>,
 ) -> Response {
@@ -281,20 +288,32 @@ pub(super) async fn callback(
     } else {
         query.code
     };
-    if query.error.is_some() || state_token.is_empty() || code.is_empty() {
-        return Redirect::to("/account/connections?failed=true").into_response();
-    }
-    match state
-        .connectors()
-        .complete_oauth(user.user.user_id, &id, &state_token, &code)
-        .await
-    {
-        Ok(()) => Redirect::to("/account/connections?linked=true").into_response(),
-        Err(err) => {
-            tracing::warn!(connector = id, error = %err, "OAuth link failed");
-            Redirect::to("/account/connections?failed=true").into_response()
+    let linked = if query.error.is_some() || state_token.is_empty() || code.is_empty() {
+        false
+    } else {
+        match state
+            .connectors()
+            .complete_oauth(&id, &state_token, &code)
+            .await
+        {
+            Ok(()) => true,
+            Err(err) => {
+                tracing::warn!(connector = id, error = %err, "OAuth link failed");
+                false
+            }
         }
-    }
+    };
+    let (heading, target) = if linked {
+        ("Account linked", "/account/connections?linked=true")
+    } else {
+        ("Linking failed", "/account/connections?failed=true")
+    };
+    let page = OAuthDone {
+        shell: Shell::bare(),
+        heading,
+        target,
+    };
+    render(StatusCode::OK, &page)
 }
 
 fn describe(err: ConnectorsError) -> String {

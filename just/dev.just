@@ -1,7 +1,12 @@
 set working-directory := '..'
 
-# Start the server and the Grafana stack in the background, waiting until both are ready.
+# List dev targets.
 [default]
+[private]
+help:
+    @{{ just_executable() }} --list dev
+
+# Start the server and the Grafana stack in the background, waiting until both are ready.
 start:
     pitchfork start server
 

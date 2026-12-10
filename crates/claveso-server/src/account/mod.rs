@@ -59,12 +59,12 @@ pub fn router(state: AppState) -> Router {
             "/account/connections/{id}/authorize",
             post(connections::authorize),
         )
+        .layer(from_fn(web::require_sign_in))
+        .layer(from_fn_with_state(state.clone(), web::load_sign_in))
         .route(
             "/account/connections/{id}/callback/{state}",
             get(connections::callback),
         )
-        .layer(from_fn(web::require_sign_in))
-        .layer(from_fn_with_state(state.clone(), web::load_sign_in))
         .layer(from_fn_with_state(state.clone(), web::reject_cross_site))
         .with_state(state)
 }
