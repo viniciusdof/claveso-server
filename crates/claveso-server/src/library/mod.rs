@@ -541,6 +541,79 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn other_writers_get_in_while_a_large_library_is_deleted() {
+        const TRACKS: i64 = 20_000;
+        let dir = TempDir::new();
+        let db = Database::open(&dir.join("claveso.db")).await.unwrap();
+        let libraries = LibraryService::new(db.clone());
+        sqlx::query(
+            "INSERT INTO libraries (id, name, root_path, created_at, updated_at)
+             VALUES (1, 'Music', '/music', 0, 0)",
+        )
+        .execute(db.pool())
+        .await
+        .unwrap();
+        sqlx::query(
+            "WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM n WHERE x < ?1)
+             INSERT INTO tracks (library_id, relative_path, title, duration_ms, format,
+                                 file_size_bytes, file_modified_at, pid, created_at, updated_at)
+             SELECT 1, 't' || x || '.flac', 'Track ' || x, 1000, 'FLAC', 1, 0, 'p' || x, 0, 0
+             FROM n",
+        )
+        .bind(TRACKS)
+        .execute(db.pool())
+        .await
+        .unwrap();
+        sqlx::query("CREATE TABLE probe (x INTEGER)")
+            .execute(db.pool())
+            .await
+            .unwrap();
+
+        let deleting = tokio::spawn(async move { libraries.delete(1).await });
+        let writing = tokio::spawn({
+            let db = db.clone();
+            async move {
+                let mut writes = 0_u32;
+                loop {
+                    let mut tx = db.begin_write().await?;
+                    sqlx::query("INSERT INTO probe VALUES (1)")
+                        .execute(&mut tx)
+                        .await?;
+                    tx.commit().await?;
+                    writes += 1;
+                    let left: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM tracks")
+                        .fetch_one(db.pool())
+                        .await?;
+                    if left == 0 {
+                        return Ok::<_, sqlx::Error>(writes);
+                    }
+                }
+            }
+        });
+        let mut seen_midway = false;
+        while !deleting.is_finished() {
+            let left: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM tracks")
+                .fetch_one(db.pool())
+                .await
+                .unwrap();
+            seen_midway |= left > 0 && left < TRACKS;
+            tokio::task::yield_now().await;
+        }
+        deleting.await.unwrap().unwrap();
+        let writes = writing
+            .await
+            .unwrap()
+            .expect("no write failed while the deletion ran");
+        assert!(writes > 0);
+        assert!(seen_midway, "the deletion commits in batches");
+        let left: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM tracks")
+            .fetch_one(db.pool())
+            .await
+            .unwrap();
+        assert_eq!(left, 0);
+    }
+
+    #[tokio::test]
     async fn deletion_spans_more_rows_than_one_batch() {
         let service = service().await;
         sqlx::query(

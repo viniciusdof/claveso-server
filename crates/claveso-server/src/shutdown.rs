@@ -1,6 +1,6 @@
 use crate::state::AppState;
 
-pub async fn shutdown_signal(state: AppState) {
+pub async fn signal() {
     let ctrl_c = async {
         if let Err(err) = tokio::signal::ctrl_c().await {
             tracing::error!(error = %err, "failed to install Ctrl+C signal handler");
@@ -32,7 +32,9 @@ pub async fn shutdown_signal(state: AppState) {
             tracing::info!(signal = "SIGTERM", "shutdown signal received");
         }
     }
+}
 
+pub async fn begin(state: &AppState) {
     state.set_ready(false);
     state.streaming().shutdown().await;
     state.analysis().shutdown().await;

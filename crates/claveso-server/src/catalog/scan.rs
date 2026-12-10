@@ -1598,6 +1598,138 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn other_writers_get_in_while_a_scan_reconciles_a_large_library() {
+        const TRACKS: i64 = 20_000;
+        let dir = TempDir::new();
+        let root = PathBuf::from(dir.child("music"));
+        put(&root, "a.flac", "silence.flac", ONE);
+        let db = Database::open(&dir.join("claveso.db")).await.unwrap();
+        let libraries = LibraryService::new(db.clone());
+        let id = libraries
+            .create("Music", root.to_str().unwrap(), None)
+            .await
+            .unwrap();
+        let library = libraries.get(id).await.unwrap();
+        sqlx::query(
+            "WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM n WHERE x < ?2)
+             INSERT INTO tracks (library_id, relative_path, title, duration_ms, format,
+                                 file_size_bytes, file_modified_at, pid, created_at, updated_at)
+             SELECT ?1, 'gone/' || x || '.flac', 'Track ' || x, 1000, 'FLAC', 1, 0, 'p' || x, 0, 0
+             FROM n",
+        )
+        .bind(id)
+        .bind(TRACKS)
+        .execute(db.pool())
+        .await
+        .unwrap();
+        sqlx::query("CREATE TABLE probe (x INTEGER)")
+            .execute(db.pool())
+            .await
+            .unwrap();
+
+        let scanning = tokio::spawn({
+            let db = db.clone();
+            async move { scan(&db, &library).await }
+        });
+        let writing = tokio::spawn({
+            let db = db.clone();
+            async move {
+                let mut writes = 0_u32;
+                loop {
+                    let mut tx = db.begin_write().await?;
+                    sqlx::query("INSERT INTO probe VALUES (1)")
+                        .execute(&mut tx)
+                        .await?;
+                    tx.commit().await?;
+                    writes += 1;
+                    let missing: i64 = sqlx::query_scalar(
+                        "SELECT COUNT(*) FROM tracks WHERE missing_at IS NOT NULL",
+                    )
+                    .fetch_one(db.pool())
+                    .await?;
+                    if missing == TRACKS {
+                        return Ok::<_, sqlx::Error>(writes);
+                    }
+                }
+            }
+        });
+        let mut seen_midway = false;
+        while !scanning.is_finished() {
+            let missing = count(
+                &db,
+                "SELECT COUNT(*) FROM tracks WHERE missing_at IS NOT NULL",
+            )
+            .await;
+            seen_midway |= missing > 0 && missing < TRACKS;
+            tokio::task::yield_now().await;
+        }
+        scanning.await.unwrap();
+        let writes = writing
+            .await
+            .unwrap()
+            .expect("no write failed while the scan reconciled");
+        assert!(writes > 0);
+        assert!(seen_midway, "the reconcile commits in batches");
+        assert_eq!(
+            count(
+                &db,
+                "SELECT COUNT(*) FROM tracks WHERE missing_at IS NOT NULL"
+            )
+            .await,
+            TRACKS
+        );
+    }
+
+    #[tokio::test]
+    async fn a_large_synthetic_library_scans_and_rescans_whole() {
+        const ALBUMS: u64 = 50;
+        const TRACKS_PER_ALBUM: u64 = 20;
+        let dir = TempDir::new();
+        let root = PathBuf::from(dir.child("music"));
+        for album in 0..ALBUMS {
+            for track in 1..=TRACKS_PER_ALBUM {
+                let tags = [
+                    (ItemKey::TrackTitle, format!("Track {track}")),
+                    (ItemKey::TrackArtist, format!("Artist {album}")),
+                    (ItemKey::AlbumArtist, format!("Artist {album}")),
+                    (ItemKey::AlbumTitle, format!("Album {album}")),
+                    (ItemKey::TrackNumber, track.to_string()),
+                ];
+                let tags: Vec<(ItemKey, &str)> = tags
+                    .iter()
+                    .map(|(key, value)| (*key, value.as_str()))
+                    .collect();
+                put(
+                    &root,
+                    &format!("album {album}/{track:02}.flac"),
+                    "silence.flac",
+                    &tags,
+                );
+            }
+        }
+        let (db, library) = library(&root).await;
+
+        let first = scan(&db, &library).await;
+        assert_eq!(first.found, ALBUMS * TRACKS_PER_ALBUM);
+        assert_eq!(first.added, ALBUMS * TRACKS_PER_ALBUM);
+        assert_eq!(
+            count(&db, "SELECT COUNT(*) FROM albums").await,
+            i64::try_from(ALBUMS).unwrap()
+        );
+        assert_eq!(
+            count(&db, "SELECT COUNT(*) FROM artists").await,
+            i64::try_from(ALBUMS).unwrap()
+        );
+
+        let again = scan(&db, &library).await;
+        assert_eq!(again.unchanged, ALBUMS * TRACKS_PER_ALBUM);
+        assert_eq!(
+            (again.added, again.updated, again.moved, again.missing),
+            (0, 0, 0, 0)
+        );
+    }
+
+    #[tokio::test]
     async fn cancelled_scans_stop() {
         let dir = TempDir::new();
         put(

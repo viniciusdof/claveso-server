@@ -71,11 +71,8 @@ impl std::fmt::Debug for NetworkGate {
 impl NetworkGate {
     /// Builds the gate; an unusable HTTP client refuses every request instead of crashing.
     pub fn new(outbound: bool) -> Self {
-        let client = reqwest::Client::builder()
-            .user_agent(USER_AGENT)
-            .timeout(TIMEOUT)
+        let client = client_builder()
             .https_only(true)
-            .redirect(reqwest::redirect::Policy::none())
             .build()
             .map_err(|err| tracing::error!(error = %err, "cannot build the connector HTTP client"))
             .ok();
@@ -251,6 +248,13 @@ impl NetworkGate {
         state.cooldown_until = Some(Instant::now() + Duration::from_secs(after_secs));
         state.health.cooldown_until_ms = Some(now_ms() + delta_ms(Duration::from_secs(after_secs)));
     }
+}
+
+fn client_builder() -> reqwest::ClientBuilder {
+    reqwest::Client::builder()
+        .user_agent(USER_AGENT)
+        .timeout(TIMEOUT)
+        .redirect(reqwest::redirect::Policy::none())
 }
 
 fn refused(reason: &str) -> Outcome<HttpResponse> {
@@ -518,5 +522,220 @@ mod tests {
             )
             .await;
         assert!(matches!(outcome, Outcome::Failed { .. }));
+    }
+
+    async fn local(router: axum::Router) -> String {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        format!("http://{address}")
+    }
+
+    async fn send_to(
+        base: &str,
+        path: &str,
+        request: HttpRequest,
+    ) -> Result<Outcome<HttpResponse>, &'static str> {
+        let client = client_builder().build().unwrap();
+        let url = Url::parse(&format!("{base}{path}")).unwrap();
+        send(&client, &url, &request).await
+    }
+
+    fn routes() -> axum::Router {
+        use axum::http::{HeaderMap as Headers, StatusCode, header};
+        use axum::routing::get;
+        axum::Router::new()
+            .route(
+                "/limited",
+                get(|| async { (StatusCode::TOO_MANY_REQUESTS, [(header::RETRY_AFTER, "7")]) }),
+            )
+            .route("/busy", get(|| async { StatusCode::SERVICE_UNAVAILABLE }))
+            .route("/large", get(|| async { vec![b'x'; MAX_BODY_BYTES + 1] }))
+            .route(
+                "/moved",
+                get(|| async {
+                    (
+                        StatusCode::FOUND,
+                        [(header::LOCATION, "https://evil.example/")],
+                    )
+                }),
+            )
+            .route(
+                "/agent",
+                get(|headers: Headers| async move {
+                    headers
+                        .get(header::USER_AGENT)
+                        .and_then(|value| value.to_str().ok())
+                        .unwrap_or_default()
+                        .to_owned()
+                }),
+            )
+    }
+
+    #[tokio::test]
+    async fn a_throttled_answer_carries_its_retry_after() {
+        let base = local(routes()).await;
+        let get = || HttpRequest::get("https://unused");
+        assert_eq!(
+            send_to(&base, "/limited", get()).await,
+            Ok(Outcome::RetryLater { after_secs: 7 })
+        );
+        assert_eq!(
+            send_to(&base, "/busy", get()).await,
+            Ok(Outcome::RetryLater {
+                after_secs: DEFAULT_RETRY_AFTER_SECS
+            })
+        );
+    }
+
+    #[tokio::test]
+    async fn an_oversized_body_is_refused() {
+        let base = local(routes()).await;
+        assert_eq!(
+            send_to(&base, "/large", HttpRequest::get("https://unused")).await,
+            Err("connector response is too large")
+        );
+    }
+
+    #[tokio::test]
+    async fn an_oversized_stream_without_a_length_is_refused() {
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut request = [0_u8; 1024];
+            let _ = socket.read(&mut request).await;
+            let _ = socket
+                .write_all(b"HTTP/1.1 200 OK\r\ntransfer-encoding: chunked\r\n\r\n")
+                .await;
+            let chunk = vec![b'x'; 64 * 1024];
+            for _ in 0..(MAX_BODY_BYTES / chunk.len() + 2) {
+                let head = format!("{:x}\r\n", chunk.len());
+                if socket.write_all(head.as_bytes()).await.is_err()
+                    || socket.write_all(&chunk).await.is_err()
+                    || socket.write_all(b"\r\n").await.is_err()
+                {
+                    return;
+                }
+            }
+            let _ = socket.write_all(b"0\r\n\r\n").await;
+        });
+        assert_eq!(
+            send_to(
+                &format!("http://{address}"),
+                "/",
+                HttpRequest::get("https://unused")
+            )
+            .await,
+            Err("connector response is too large")
+        );
+    }
+
+    #[tokio::test]
+    async fn redirects_are_never_followed() {
+        let base = local(routes()).await;
+        let Ok(Outcome::Found(response)) =
+            send_to(&base, "/moved", HttpRequest::get("https://unused")).await
+        else {
+            panic!("expected the redirect itself");
+        };
+        assert_eq!(response.status, 302);
+    }
+
+    #[tokio::test]
+    async fn every_request_carries_the_claveso_user_agent() {
+        let base = local(routes()).await;
+        let mut request = HttpRequest::get("https://unused");
+        request
+            .headers
+            .push(("x-trace".to_owned(), "connector".to_owned()));
+        let Ok(Outcome::Found(response)) = send_to(&base, "/agent", request).await else {
+            panic!("expected an answer");
+        };
+        assert_eq!(response.text(), Some(USER_AGENT));
+    }
+
+    #[tokio::test]
+    async fn connectors_cannot_set_hop_or_auth_headers() {
+        for name in FORBIDDEN_HEADERS {
+            let mut request = HttpRequest::get("https://unused");
+            request.headers.push((name.to_owned(), "x".to_owned()));
+            assert_eq!(
+                send_to("http://127.0.0.1:9", "/", request).await,
+                Err("connector sent a forbidden header"),
+                "{name}"
+            );
+        }
+        let mut request = HttpRequest::get("https://unused");
+        request
+            .headers
+            .push(("bad name".to_owned(), "x".to_owned()));
+        assert_eq!(
+            send_to("http://127.0.0.1:9", "/", request).await,
+            Err("connector sent an invalid header name")
+        );
+    }
+
+    #[test]
+    fn every_private_range_is_forbidden() {
+        for address in [
+            "192.168.1.1",
+            "172.16.0.1",
+            "255.255.255.255",
+            "224.0.0.1",
+            "192.0.2.1",
+            "::ffff:10.0.0.1",
+            "::ffff:127.0.0.1",
+            "ff02::1",
+            "::",
+        ] {
+            assert!(forbidden(address.parse().unwrap()), "{address}");
+        }
+        for address in ["1.1.1.1", "2606:4700:4700::1111"] {
+            assert!(!forbidden(address.parse().unwrap()), "{address}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_host_resolving_to_loopback_is_refused() {
+        assert_eq!(
+            resolve_public("localhost", 443).await,
+            Err("connector host resolves to a private address")
+        );
+    }
+
+    #[tokio::test]
+    async fn five_failures_open_the_circuit_until_a_success() {
+        let gate = NetworkGate::new(true);
+        for _ in 0..FAILURES_TO_OPEN {
+            gate.note_failure("fake", "service answered with a server error");
+        }
+        let health = gate.health("fake");
+        assert_eq!(health.failures, FAILURES_TO_OPEN);
+        assert!(health.cooldown_until_ms.is_some());
+        assert!(matches!(
+            gate.request("fake", &hosts(), true, request()).await,
+            Outcome::RetryLater { .. }
+        ));
+
+        gate.succeeded("fake");
+        let health = gate.health("fake");
+        assert_eq!(health.failures, 0);
+        assert_eq!(health.last_error, None);
+        assert_eq!(health.cooldown_until_ms, None);
+    }
+
+    #[tokio::test]
+    async fn a_cooldown_refuses_requests_until_it_ends() {
+        let gate = NetworkGate::new(true);
+        gate.cool_down("fake", 30);
+        let Outcome::RetryLater { after_secs } =
+            gate.request("fake", &hosts(), true, request()).await
+        else {
+            panic!("expected the cooldown to refuse the request");
+        };
+        assert!((1..=30).contains(&after_secs), "{after_secs}");
+        assert!(gate.health("other").cooldown_until_ms.is_none());
     }
 }

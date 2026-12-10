@@ -529,7 +529,7 @@ mod tests {
             alice,
             uri,
             ..
-        } = fixture_with("printf 'partial'\nexit 1\n").await;
+        } = fixture_with("printf 'partial'\nsleep 0.5\nexit 1\n").await;
         let response = send(
             &app,
             Method::GET,

@@ -45,6 +45,14 @@ use crate::state::AppState;
 const DRAIN_TIMEOUT: Duration = Duration::from_secs(5);
 
 pub async fn run(config: Config, otel_export: bool) -> Result<(), ServerError> {
+    run_until(config, otel_export, shutdown::signal()).await
+}
+
+pub async fn run_until(
+    config: Config,
+    otel_export: bool,
+    stop: impl Future<Output = ()>,
+) -> Result<(), ServerError> {
     config.log_summary();
     let addr = config.server.socket_addr();
     let db = Database::open(&config.storage.database_path()).await?;
@@ -78,7 +86,7 @@ pub async fn run(config: Config, otel_export: bool) -> Result<(), ServerError> {
     }
     state.scanner().schedule();
     state.maintenance().start();
-    let result = serve(addr, state.clone()).await;
+    let result = serve(addr, state.clone(), stop).await;
     state.streaming().shutdown().await;
     state.analysis().shutdown().await;
     state.connect().shutdown().await;
@@ -94,7 +102,11 @@ pub async fn run(config: Config, otel_export: bool) -> Result<(), ServerError> {
     Ok(())
 }
 
-async fn serve(addr: std::net::SocketAddr, state: AppState) -> Result<(), ServerError> {
+async fn serve(
+    addr: std::net::SocketAddr,
+    state: AppState,
+    stop: impl Future<Output = ()>,
+) -> Result<(), ServerError> {
     let router = http::build_router(state.clone())?;
 
     let listener = TcpListener::bind(addr).await?;
@@ -112,9 +124,110 @@ async fn serve(addr: std::net::SocketAddr, state: AppState) -> Result<(), Server
         listener,
         router,
         http::serve::Limits::default(),
-        shutdown::shutdown_signal(state),
+        async {
+            stop.await;
+            shutdown::begin(&state).await;
+        },
         DRAIN_TIMEOUT,
     )
     .await;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+
+    use super::*;
+    use crate::testing::TempDir;
+
+    async fn status(client: &reqwest::Client, url: &str) -> Option<u16> {
+        client
+            .get(url)
+            .send()
+            .await
+            .ok()
+            .map(|response| response.status().as_u16())
+    }
+
+    struct Booted {
+        port: u16,
+        stop: tokio::sync::oneshot::Sender<()>,
+        server: tokio::task::JoinHandle<Result<(), ServerError>>,
+    }
+
+    async fn boot(dir: &TempDir, client: &reqwest::Client) -> Booted {
+        for _ in 0..3 {
+            let port = std::net::TcpListener::bind("127.0.0.1:0")
+                .unwrap()
+                .local_addr()
+                .unwrap()
+                .port();
+            let mut config = Config::default();
+            config.server.port = port;
+            config.storage.data_dir = PathBuf::from(dir.path());
+            let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+            let server = tokio::spawn(run_until(config, false, async {
+                let _ = stopped.await;
+            }));
+            for _ in 0..200 {
+                if server.is_finished() {
+                    break;
+                }
+                if status(client, &format!("http://127.0.0.1:{port}/readyz")).await == Some(200) {
+                    return Booted { port, stop, server };
+                }
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+            assert!(
+                server.await.unwrap().is_err(),
+                "a server that never became ready failed to bind"
+            );
+        }
+        panic!("no free port after three tries");
+    }
+
+    #[tokio::test]
+    async fn the_server_boots_serves_and_stops_cleanly() {
+        let dir = TempDir::new();
+        let client = reqwest::Client::new();
+        let Booted { port, stop, server } = boot(&dir, &client).await;
+        let base = format!("http://127.0.0.1:{port}");
+        assert_eq!(status(&client, &format!("{base}/healthz")).await, Some(200));
+        assert_eq!(status(&client, &format!("{base}/setup")).await, Some(200));
+
+        stop.send(()).unwrap();
+        let result = tokio::time::timeout(Duration::from_secs(20), server)
+            .await
+            .expect("shutdown finished in time")
+            .unwrap();
+        assert!(result.is_ok(), "{result:?}");
+
+        assert!(dir.join("secret.key").exists());
+        let wal = dir.join("claveso.db-wal");
+        assert!(
+            !wal.exists() || std::fs::metadata(&wal).unwrap().len() == 0,
+            "the database was checkpointed and closed"
+        );
+        assert!(
+            std::net::TcpListener::bind(("127.0.0.1", port)).is_ok(),
+            "the port was released"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_taken_port_fails_the_boot_instead_of_hanging() {
+        let dir = TempDir::new();
+        let taken = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut config = Config::default();
+        config.server.port = taken.local_addr().unwrap().port();
+        config.storage.data_dir = PathBuf::from(dir.path());
+        let result = tokio::time::timeout(
+            Duration::from_secs(20),
+            run_until(config, false, std::future::pending()),
+        )
+        .await
+        .expect("boot failed in time");
+        assert!(result.is_err());
+    }
 }

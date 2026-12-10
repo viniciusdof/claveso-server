@@ -146,3 +146,318 @@ pub async fn authorize_connection(
     let url = state.connectors().authorize(user.user_id, &id?.0)?;
     Ok(Json(ApiResponse::new(AuthorizeResponse { url })))
 }
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path as FsPath;
+
+    use axum::Router;
+    use axum::body::Body;
+    use axum::http::{Method, Request, header};
+    use http_body_util::BodyExt as _;
+    use serde_json::{Value, json};
+    use tower::ServiceExt as _;
+
+    use super::*;
+    use crate::config::{Config, ConnectorsConfig};
+    use crate::db::Database;
+    use crate::http::build_router;
+    use crate::settings::Settings;
+    use crate::testing::TempDir;
+
+    struct Api {
+        app: Router,
+        token: String,
+        state: AppState,
+        _dir: TempDir,
+    }
+
+    async fn api_with(config: Config) -> Api {
+        let dir = TempDir::new();
+        let state = AppState::new(
+            config,
+            Settings::default(),
+            Database::open_in_memory().await.unwrap(),
+        );
+        state.connectors().init_secrets(FsPath::new(dir.path()));
+        state.connectors().reload().await.unwrap();
+        state
+            .auth()
+            .create_user("alice", "password1", false)
+            .await
+            .unwrap();
+        let (token, _) = state
+            .auth()
+            .sign_in("alice", "password1", "phone")
+            .await
+            .unwrap();
+        Api {
+            app: build_router(state.clone()).unwrap(),
+            token,
+            state,
+            _dir: dir,
+        }
+    }
+
+    async fn api() -> Api {
+        let api = api_with(Config::default()).await;
+        api.state
+            .connectors()
+            .set_enabled("fake", true)
+            .await
+            .unwrap();
+        api
+    }
+
+    async fn call(
+        api: &Api,
+        method: Method,
+        uri: &str,
+        token: Option<&str>,
+        body: Option<Value>,
+    ) -> (StatusCode, Value) {
+        let mut request = Request::builder()
+            .method(method)
+            .uri(uri)
+            .header(header::CONTENT_TYPE, "application/json");
+        if let Some(token) = token {
+            request = request.header(header::AUTHORIZATION, format!("Bearer {token}"));
+        }
+        let request = request
+            .body(body.map_or_else(Body::empty, |body| Body::from(body.to_string())))
+            .unwrap();
+        let response = api.app.clone().oneshot(request).await.unwrap();
+        let status = response.status();
+        let bytes = response.into_body().collect().await.unwrap().to_bytes();
+        (
+            status,
+            serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+        )
+    }
+
+    async fn put(api: &Api, uri: &str, body: Value) -> (StatusCode, Value) {
+        call(api, Method::PUT, uri, Some(&api.token), Some(body)).await
+    }
+
+    #[tokio::test]
+    async fn every_connector_route_needs_a_token() {
+        let api = api().await;
+        for (method, uri) in [
+            (Method::GET, "/api/v1/connectors"),
+            (Method::GET, "/api/v1/me/connections"),
+            (Method::PUT, "/api/v1/me/connections/fake"),
+            (Method::DELETE, "/api/v1/me/connections/fake"),
+            (Method::POST, "/api/v1/me/connections/oauth-fake/authorize"),
+        ] {
+            let (status, _) = call(&api, method.clone(), uri, None, Some(json!({}))).await;
+            assert_eq!(status, StatusCode::UNAUTHORIZED, "{method} {uri}");
+        }
+    }
+
+    #[tokio::test]
+    async fn only_enabled_connectors_are_listed() {
+        let api = api_with(Config::default()).await;
+        let (status, body) = call(
+            &api,
+            Method::GET,
+            "/api/v1/connectors",
+            Some(&api.token),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["data"], json!([]));
+
+        api.state
+            .connectors()
+            .set_enabled("fake", true)
+            .await
+            .unwrap();
+        let (_, body) = call(
+            &api,
+            Method::GET,
+            "/api/v1/connectors",
+            Some(&api.token),
+            None,
+        )
+        .await;
+        assert_eq!(body["data"][0]["id"], "fake");
+    }
+
+    #[tokio::test]
+    async fn a_token_links_then_settings_change_and_unlink_removes_it() {
+        let api = api().await;
+        let (status, body) = put(
+            &api,
+            "/api/v1/me/connections/fake",
+            json!({ "token": "offline" }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["data"]["status"], "linked");
+
+        let (status, body) = put(
+            &api,
+            "/api/v1/me/connections/fake",
+            json!({ "send_listens": false }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["data"]["send_listens"], false);
+
+        let (_, body) = call(
+            &api,
+            Method::GET,
+            "/api/v1/me/connections",
+            Some(&api.token),
+            None,
+        )
+        .await;
+        assert_eq!(body["data"][0]["connector_id"], "fake");
+        assert_eq!(body["data"][0]["send_listens"], false);
+
+        let (status, _) = call(
+            &api,
+            Method::DELETE,
+            "/api/v1/me/connections/fake",
+            Some(&api.token),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::NO_CONTENT);
+        let (status, _) = call(
+            &api,
+            Method::DELETE,
+            "/api/v1/me/connections/fake",
+            Some(&api.token),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+    }
+
+    #[tokio::test]
+    async fn bad_link_requests_get_clear_errors() {
+        let api = api().await;
+        let (status, body) = put(
+            &api,
+            "/api/v1/me/connections/fake",
+            json!({ "token": "  " }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+        assert_eq!(body["error"]["details"][0]["field"], "token");
+
+        let (status, _) = put(
+            &api,
+            "/api/v1/me/connections/nope",
+            json!({ "token": "offline" }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+
+        let (status, _) = put(
+            &api,
+            "/api/v1/me/connections/fake",
+            json!({ "send_listens": true }),
+        )
+        .await;
+        assert_eq!(
+            status,
+            StatusCode::NOT_FOUND,
+            "settings alone need a linked account"
+        );
+
+        api.state
+            .connectors()
+            .set_enabled("fake", false)
+            .await
+            .unwrap();
+        let (status, _) = put(
+            &api,
+            "/api/v1/me/connections/fake",
+            json!({ "token": "offline" }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CONFLICT);
+    }
+
+    #[tokio::test]
+    async fn a_token_the_service_cannot_check_is_rejected() {
+        let api = api_with(Config {
+            connectors: ConnectorsConfig { outbound: false },
+            ..Config::default()
+        })
+        .await;
+        api.state
+            .connectors()
+            .set_enabled("fake", true)
+            .await
+            .unwrap();
+        let (status, body) = put(
+            &api,
+            "/api/v1/me/connections/fake",
+            json!({ "token": "real-token" }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+        assert_eq!(body["error"]["code"], "connector_rejected");
+    }
+
+    #[tokio::test]
+    async fn authorize_needs_an_enabled_oauth_connector_and_a_public_url() {
+        let api = api().await;
+        let uri = "/api/v1/me/connections/oauth-fake/authorize";
+        let (status, _) = call(&api, Method::POST, uri, Some(&api.token), None).await;
+        assert_eq!(status, StatusCode::CONFLICT, "disabled");
+
+        api.state
+            .connectors()
+            .set_enabled("oauth-fake", true)
+            .await
+            .unwrap();
+        let (status, _) = call(&api, Method::POST, uri, Some(&api.token), None).await;
+        assert_eq!(status, StatusCode::CONFLICT, "no public URL");
+
+        let (status, _) = call(
+            &api,
+            Method::POST,
+            "/api/v1/me/connections/fake/authorize",
+            Some(&api.token),
+            None,
+        )
+        .await;
+        assert_eq!(
+            status,
+            StatusCode::CONFLICT,
+            "token connectors have no OAuth"
+        );
+    }
+
+    #[tokio::test]
+    async fn authorize_returns_the_service_url_with_a_signed_state() {
+        let mut config = Config::default();
+        config.server.public_url = Some("https://music.example".to_owned());
+        let api = api_with(config).await;
+        api.state
+            .connectors()
+            .set_enabled("oauth-fake", true)
+            .await
+            .unwrap();
+        let (status, body) = call(
+            &api,
+            Method::POST,
+            "/api/v1/me/connections/oauth-fake/authorize",
+            Some(&api.token),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let url = body["data"]["url"].as_str().unwrap();
+        assert!(
+            url.starts_with("https://example.invalid/authorize/"),
+            "{url}"
+        );
+        assert!(url.len() > "https://example.invalid/authorize/".len());
+    }
+}

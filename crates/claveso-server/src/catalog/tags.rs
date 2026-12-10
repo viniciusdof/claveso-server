@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::path::Path;
 use std::str::FromStr as _;
 
@@ -73,6 +74,10 @@ pub struct TagCredit {
     pub name: String,
     pub instrument: Option<String>,
 }
+
+const MAX_TAG_VALUES: usize = 64;
+const MAX_TAG_CHARS: usize = 512;
+const MAX_SPLIT_CHARS: usize = 16 * 1024;
 
 const ROLE_KEYS: [(Role, ItemKey); 12] = [
     (Role::Composer, ItemKey::Composer),
@@ -203,7 +208,7 @@ fn from_tag(tag: Option<&Tag>, file_stem: &str, rules: &TagRules) -> TrackTags {
     };
     let text = |key: ItemKey| {
         tag.get_string(key)
-            .map(str::trim)
+            .map(|value| clip(value.trim(), MAX_TAG_CHARS))
             .filter(|value| !value.is_empty())
             .map(ToOwned::to_owned)
     };
@@ -225,7 +230,9 @@ fn from_tag(tag: Option<&Tag>, file_stem: &str, rules: &TagRules) -> TrackTags {
     let artist_tag = if tag.get_strings(ItemKey::TrackArtists).next().is_none() {
         let mut single = tag.get_strings(ItemKey::TrackArtist);
         match (single.next(), single.next()) {
-            (Some(value), None) if !value.trim().is_empty() => Some(value.trim().to_owned()),
+            (Some(value), None) if !value.trim().is_empty() => {
+                Some(clip(value.trim(), MAX_TAG_CHARS).to_owned())
+            }
             _ => None,
         }
     } else {
@@ -247,7 +254,7 @@ fn from_tag(tag: Option<&Tag>, file_stem: &str, rules: &TagRules) -> TrackTags {
     TrackTags {
         title: tag
             .title()
-            .map(|title| title.trim().to_owned())
+            .map(|title| clip(title.trim(), MAX_TAG_CHARS).to_owned())
             .filter(|title| !title.is_empty())
             .unwrap_or_else(|| file_stem.to_owned()),
         artist_tag,
@@ -255,7 +262,7 @@ fn from_tag(tag: Option<&Tag>, file_stem: &str, rules: &TagRules) -> TrackTags {
         artist_mbids,
         album: tag
             .album()
-            .map(|album| album.trim().to_owned())
+            .map(|album| clip(album.trim(), MAX_TAG_CHARS).to_owned())
             .filter(|album| !album.is_empty()),
         sort_album: text(ItemKey::AlbumTitleSortOrder),
         album_artists,
@@ -324,13 +331,27 @@ fn split_values<'a>(
     separators: &[String],
     exceptions: &[String],
 ) -> Vec<String> {
-    let mut found: Vec<String> = Vec::new();
-    for value in values.flat_map(|value| split_value(value, separators, exceptions)) {
-        if !found.iter().any(|seen| seen.eq_ignore_ascii_case(&value)) {
-            found.push(value);
+    let mut seen = HashSet::new();
+    let mut found = Vec::new();
+    for value in
+        values.flat_map(|value| split_value(clip(value, MAX_SPLIT_CHARS), separators, exceptions))
+    {
+        if found.len() == MAX_TAG_VALUES {
+            break;
+        }
+        let value = clip(&value, MAX_TAG_CHARS).trim_end();
+        if seen.insert(value.to_ascii_lowercase()) {
+            found.push(value.to_owned());
         }
     }
     found
+}
+
+fn clip(value: &str, max_chars: usize) -> &str {
+    value
+        .char_indices()
+        .nth(max_chars)
+        .map_or(value, |(at, _)| &value[..at])
 }
 
 /// Spaces around a separator never matter; one with letters only cuts whole words ("Defeated" stays).
@@ -463,6 +484,55 @@ mod tests {
             ));
         }
         tag
+    }
+
+    #[test]
+    fn hostile_tags_are_bounded_in_count_size_and_time() {
+        let many = (0..200_000)
+            .map(|index| format!("name {index}"))
+            .collect::<Vec<_>>()
+            .join("; ");
+        let long = "x".repeat(4 * 1024 * 1024);
+        let tag = tag(&[
+            (ItemKey::TrackTitle, &long),
+            (ItemKey::AlbumTitle, &long),
+            (ItemKey::TrackArtist, &many),
+            (ItemKey::AlbumArtist, &many),
+            (ItemKey::Genre, &many),
+            (ItemKey::Composer, &many),
+            (ItemKey::Performer, &many),
+            (ItemKey::MusicBrainzArtistId, &many),
+            (ItemKey::Isrc, &long),
+        ]);
+        let tags = from_tag(Some(&tag), "stem", &TagRules::default());
+
+        for values in [
+            &tags.artists,
+            &tags.album_artists,
+            &tags.genres,
+            &tags.artist_mbids,
+        ] {
+            assert_eq!(values.len(), MAX_TAG_VALUES);
+        }
+        assert!(tags.credits.len() <= MAX_TAG_VALUES * ROLE_KEYS.len());
+        let texts = [
+            &tags.title,
+            tags.album.as_ref().unwrap(),
+            tags.isrc.as_ref().unwrap(),
+        ];
+        for text in texts.into_iter().chain(&tags.artists).chain(&tags.genres) {
+            assert!(text.chars().count() <= MAX_TAG_CHARS, "{}", text.len());
+        }
+        assert_eq!(tags.artists[0], "name 0");
+    }
+
+    #[test]
+    fn a_long_tag_is_cut_on_a_character_boundary() {
+        let value = "é".repeat(MAX_TAG_CHARS + 10);
+        let tag = tag(&[(ItemKey::TrackTitle, &value)]);
+        let title = from_tag(Some(&tag), "stem", &TagRules::default()).title;
+        assert_eq!(title.chars().count(), MAX_TAG_CHARS);
+        assert!(title.chars().all(|c| c == 'é'));
     }
 
     #[test]
