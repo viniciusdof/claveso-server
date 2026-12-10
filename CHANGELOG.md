@@ -2,6 +2,34 @@
 
 All notable changes to this project are documented in this file.
 
+## [0.0.2] - 2026-12-10
+
+### Added
+
+- **catalog:** Prune orphans and purge missing tracks (70978d6)
+
+### Fixed
+
+- **server:** Bound request time, size, concurrency and sign-in attempts (577cf14)
+- **connect:** Bound now-playing fan-out, sockets and commands (835ff52)
+- **lyrics:** Sign remote lyrics choices and record their author (0f45127)
+- **playlists:** Bump revisions when tracks are removed (ee82203)
+- **history:** Reject bad times and keep the listen outbox bounded (caa1cd1)
+- **analysis:** Stop stalling on unreachable tracks (37ffe70)
+- **connect:** Pause at the socket close and cap the position (3067ae6)
+- **connect:** Follow account changes in live sessions (7e44001)
+- **deps:** Bump serde to 1.0.230 for the yanked 1.0.229 (412a268)
+- **connectors:** Keep Last.fm key errors off user accounts (7b53c16)
+- **connectors:** Finish OAuth links from the signed state, not the cookie (ceb3cb1)
+- **listens:** Isolate rejected ListenBrainz listens and drop incomplete ones in the core (7ce57cb)
+
+### Changed
+
+- **db:** Batch long writes and keep authentication unlocked (97f211c)
+
+### Documentation
+
+- Point to claveso-client (ec8a608)
 ## [0.0.1] - 2026-12-07
 
 ### Added
