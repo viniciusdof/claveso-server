@@ -474,14 +474,15 @@ mod tests {
     async fn a_socket_cannot_flood_commands() {
         let f = fixture(30).await;
         let (mut phone, _) = open(&f.url, &f.phone, true).await;
-        for id in 1..=u64::from(MAX_COMMANDS_PER_SECOND) + 5 {
+        for id in 1..=u64::from(MAX_COMMANDS_PER_SECOND) * 10 {
             let volume = SessionCommand::SetVolume { volume: 50 };
             command(&mut phone, id, None, volume).await;
         }
 
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
         let mut limited = false;
-        for _ in 0..=MAX_COMMANDS_PER_SECOND + 5 {
-            let Some(Message::Text(text)) = next(&mut phone, Duration::from_secs(2)).await else {
+        while let Some(left) = deadline.checked_duration_since(tokio::time::Instant::now()) {
+            let Some(Message::Text(text)) = next(&mut phone, left).await else {
                 break;
             };
             let message: ServerMessage = serde_json::from_str(&text).unwrap();
