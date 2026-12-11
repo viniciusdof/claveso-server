@@ -330,7 +330,10 @@ impl CatalogService {
                       t.track_number, t.disc_number, t.duration_ms AS "duration_ms!",
                       t.format AS "format!", t.bitrate_kbps, t.sample_rate_hz, t.bit_depth,
                       t.channels, t.isrc, t.musicbrainz_recording_id, t.musicbrainz_track_id,
-                      t.lyrics_path IS NOT NULL AS "has_lyrics!: bool",
+                      (t.lyrics_path IS NOT NULL OR EXISTS (
+                         SELECT 1 FROM remote_lyrics rl
+                          WHERE rl.track_id = t.id AND rl.outcome = 'found' AND rl.body IS NOT NULL
+                      )) AS "has_lyrics!: bool",
                       (SELECT json_group_array(json_object('id', CAST(ar.id AS TEXT), 'name', ar.name)
                                                ORDER BY ta.position)
                        FROM track_artists ta JOIN artists ar ON ar.id = ta.artist_id

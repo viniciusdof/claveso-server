@@ -722,6 +722,7 @@ mod tests {
             .sign_in("bob", "password", "phone")
             .await
             .unwrap();
+        let db = state.db().clone();
         let app = build_router(state).unwrap();
         let uri = |title: &str| format!("/api/v1/tracks/{}/lyrics", ids[title]);
         let me = Some(alice_token.as_str());
@@ -749,6 +750,7 @@ mod tests {
         assert_eq!(get(&app, &track, me).await.1["data"]["has_lyrics"], true);
         let track = format!("/api/v1/tracks/{}", ids["None"]);
         assert_eq!(get(&app, &track, me).await.1["data"]["has_lyrics"], false);
+        cached_remote_lyrics_flip_has_lyrics(&app, &db, ids["None"], me).await;
 
         assert_eq!(get(&app, &uri("None"), me).await.0, StatusCode::NOT_FOUND);
         assert_eq!(
@@ -767,6 +769,46 @@ mod tests {
             spec["paths"]["/api/v1/tracks/{id}/lyrics"]["get"]["operationId"],
             "getTrackLyrics"
         );
+    }
+
+    async fn cached_remote_lyrics_flip_has_lyrics(
+        app: &axum::Router,
+        db: &Database,
+        track_id: i64,
+        me: Option<&str>,
+    ) {
+        let track = format!("/api/v1/tracks/{track_id}");
+        sqlx::query(
+            "INSERT INTO remote_lyrics (track_id, connector_id, outcome, body, fetched_at)
+             VALUES (?1, 'lrclib', 'not_found', NULL, 1)",
+        )
+        .bind(track_id)
+        .execute(db.pool())
+        .await
+        .unwrap();
+        assert_eq!(
+            get(app, &track, me).await.1["data"]["has_lyrics"],
+            false,
+            "a cached miss does not flip has_lyrics"
+        );
+        sqlx::query(
+            "INSERT INTO remote_lyrics (track_id, connector_id, outcome, body, fetched_at)
+             VALUES (?1, 'fake', 'found', 'Remote line', 2)",
+        )
+        .bind(track_id)
+        .execute(db.pool())
+        .await
+        .unwrap();
+        assert_eq!(
+            get(app, &track, me).await.1["data"]["has_lyrics"],
+            true,
+            "cached remote lyrics flip has_lyrics"
+        );
+        sqlx::query("DELETE FROM remote_lyrics WHERE track_id = ?1")
+            .bind(track_id)
+            .execute(db.pool())
+            .await
+            .unwrap();
     }
 
     struct RemoteLyrics {
@@ -861,6 +903,11 @@ mod tests {
         let (alice_token, bob_token, root_token) = (&f.alice, &f.bob, &f.root);
         let (app, track) = (&f.app, f.track);
 
+        let track_uri = format!("/api/v1/tracks/{track}");
+        assert_eq!(
+            get(app, &track_uri, Some(alice_token)).await.1["data"]["has_lyrics"],
+            false
+        );
         let uri = format!("/api/v1/tracks/{track}/lyrics/search");
         let (status, body) = get(app, &uri, Some(alice_token)).await;
         assert_eq!(status, StatusCode::OK);
@@ -884,6 +931,10 @@ mod tests {
         assert_eq!(body["data"]["source"], "fake");
         assert_eq!(body["data"]["kind"], "synced");
         assert_eq!(
+            get(app, &track_uri, Some(alice_token)).await.1["data"]["has_lyrics"],
+            true
+        );
+        assert_eq!(
             get(
                 app,
                 &format!("/api/v1/tracks/{track}/lyrics"),
@@ -903,6 +954,10 @@ mod tests {
         assert_eq!(
             delete(app, &lyrics, root_token).await,
             StatusCode::NO_CONTENT
+        );
+        assert_eq!(
+            get(app, &track_uri, Some(alice_token)).await.1["data"]["has_lyrics"],
+            false
         );
         assert_eq!(
             get(app, &lyrics, Some(alice_token)).await.0,

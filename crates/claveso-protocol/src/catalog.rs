@@ -204,7 +204,7 @@ pub struct Track {
     pub musicbrainz_track_id: Option<String>,
     /// Loudness normalization; `null` until analyzed, or for a silent track.
     pub replay_gain: Option<ReplayGain>,
-    /// Whether the last scan found lyrics for `GET /api/v1/tracks/{id}/lyrics`.
+    /// Whether local or cached remote lyrics exist for `GET /api/v1/tracks/{id}/lyrics`.
     pub has_lyrics: bool,
 }
 
