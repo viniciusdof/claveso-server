@@ -24,7 +24,7 @@ pub struct NewHistoryEntry {
     pub track_id: Id,
     /// How it ended.
     pub kind: HistoryKind,
-    /// Unix milliseconds when it started; within the last year and at most 5 minutes ahead.
+    /// Unix milliseconds when it started; entries older than a year or more than 5 minutes ahead are skipped.
     pub started_at: i64,
     /// Time actually listened; the server caps it at the track duration plus 5 s.
     pub listened_ms: u64,
@@ -44,7 +44,7 @@ pub struct RecordHistoryRequest {
 pub struct HistoryReceipt {
     /// New entries stored.
     pub recorded: u32,
-    /// Entries left out: already stored, or for a track the user cannot access.
+    /// Entries left out: already stored, out-of-range `started_at`, or for a track the user cannot access.
     pub skipped: u32,
 }
 

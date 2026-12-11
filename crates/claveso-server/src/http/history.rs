@@ -37,7 +37,7 @@ impl From<HistoryError> for HttpError {
         (status = 200, description = "Batch handled", body = ApiResponse<HistoryReceipt>),
         (status = 400, description = "Malformed body", body = ApiErrorResponse),
         (status = 401, description = "Missing, invalid or revoked token", body = ApiErrorResponse),
-        (status = 422, description = "Empty or too large batch, or a bad `client_id`, `started_at` or duration", body = ApiErrorResponse)
+        (status = 422, description = "Empty or too large batch, or a bad `client_id` or duration", body = ApiErrorResponse)
     )
 )]
 pub async fn record(
@@ -53,15 +53,13 @@ pub async fn record(
             &format!("Must hold 1 to {MAX_HISTORY_BATCH} entries"),
         )]));
     }
+    let total = request.entries.len();
     let now = now_ms();
     let mut details = Vec::new();
-    let mut entries = Vec::with_capacity(request.entries.len());
+    let mut entries = Vec::with_capacity(total);
     for (index, entry) in request.entries.into_iter().enumerate() {
         let client_id = Uuid::parse_str(&entry.client_id);
         let listened_ms = i64::try_from(entry.listened_ms);
-        let started_at = entry.started_at;
-        let started_at_ok = (now.saturating_sub(MAX_AGE_MS)..=now.saturating_add(FUTURE_SLACK_MS))
-            .contains(&started_at);
         if client_id.is_err() {
             let field = format!("entries[{index}].client_id");
             details.push(field_error(&field, "invalid", "Must be a UUID"));
@@ -70,14 +68,9 @@ pub async fn record(
             let field = format!("entries[{index}].listened_ms");
             details.push(field_error(&field, "out_of_range", "Too large"));
         }
-        if !started_at_ok {
-            let field = format!("entries[{index}].started_at");
-            details.push(field_error(
-                &field,
-                "out_of_range",
-                "Must be within the last year and at most 5 minutes ahead",
-            ));
-        }
+        let started_at = entry.started_at;
+        let started_at_ok = (now.saturating_sub(MAX_AGE_MS)..=now.saturating_add(FUTURE_SLACK_MS))
+            .contains(&started_at);
         if started_at_ok && let (Ok(client_id), Ok(listened_ms)) = (client_id, listened_ms) {
             entries.push(NewEntry {
                 client_id,
@@ -91,12 +84,16 @@ pub async fn record(
     if !details.is_empty() {
         return Err(HttpError::validation(details));
     }
-    let access = state.connect().access(user.user_id, user.device_id).await;
-    let recorded = state
-        .history()
-        .record(access.listener, user.device_id, &access.queued, &entries)
-        .await?;
-    let skipped = entries.len() - recorded;
+    let recorded = if entries.is_empty() {
+        0
+    } else {
+        let access = state.connect().access(user.user_id, user.device_id).await;
+        state
+            .history()
+            .record(access.listener, user.device_id, &access.queued, &entries)
+            .await?
+    };
+    let skipped = total - recorded;
     state.metrics().history(recorded as u64, skipped as u64);
     if recorded > 0 {
         state.listens().wake();
@@ -316,23 +313,54 @@ mod tests {
             StatusCode::UNPROCESSABLE_ENTITY
         );
 
-        started_at_bounds(&app, &alice_token, &track, now).await;
         deletion_checks(&app, &alice_token, &bob_token, now).await;
+        started_at_bounds(&app, &alice_token, &track, now).await;
         listens_are_clamped(&app, &alice_token, &track, now, duration).await;
     }
 
     async fn started_at_bounds(app: &axum::Router, token: &str, track: &str, now: i64) {
-        for started_at in [now + FUTURE_SLACK_MS + 60_000, now - MAX_AGE_MS - 60_000] {
-            let entry = json!({ "entries": [
-                entry("6f1c1f0e-0000-4000-8000-000000000005", track, started_at)
-            ] });
-            let (status, body) = call(app, Method::POST, token, Some(entry)).await;
-            assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
-            assert_eq!(
-                body["error"]["details"][0]["field"], "entries[0].started_at",
-                "{started_at}"
-            );
-        }
+        let too_new = now + FUTURE_SLACK_MS + 60_000;
+        let too_old = now - MAX_AGE_MS - 60_000;
+
+        let all_out_of_range = json!({ "entries": [
+            entry("6f1c1f0e-0000-4000-8000-000000000005", track, too_new),
+            entry("6f1c1f0e-0000-4000-8000-000000000007", track, too_old),
+        ] });
+        let (status, body) = call(app, Method::POST, token, Some(all_out_of_range)).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["data"], json!({ "recorded": 0, "skipped": 2 }));
+        let (_, body) = call(app, Method::GET, token, None).await;
+        assert_eq!(body["data"]["total"], 0);
+
+        let mixed = json!({ "entries": [
+            entry("6f1c1f0e-0000-4000-8000-000000000008", track, too_old),
+            entry("6f1c1f0e-0000-4000-8000-000000000009", track, now - 1_500),
+            entry("6f1c1f0e-0000-4000-8000-00000000000a", track, too_new),
+        ] });
+        let (status, body) = call(app, Method::POST, token, Some(mixed)).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["data"], json!({ "recorded": 1, "skipped": 2 }));
+        let (_, body) = call(app, Method::GET, token, None).await;
+        assert_eq!(body["data"]["total"], 1);
+        assert_eq!(body["data"]["items"][0]["started_at"], now - 1_500);
+
+        let overflow = json!({ "entries": [
+            {
+                "client_id": "6f1c1f0e-0000-4000-8000-00000000000b",
+                "track_id": track,
+                "kind": "play",
+                "started_at": now - 1_000,
+                "listened_ms": u64::MAX,
+            },
+            entry("6f1c1f0e-0000-4000-8000-00000000000c", track, too_old),
+        ] });
+        let (status, body) = call(app, Method::POST, token, Some(overflow)).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(body["error"]["details"].as_array().unwrap().len(), 1);
+        assert_eq!(
+            body["error"]["details"][0]["field"],
+            "entries[0].listened_ms"
+        );
     }
 
     async fn listens_are_clamped(
