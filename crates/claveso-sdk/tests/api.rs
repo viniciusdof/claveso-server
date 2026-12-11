@@ -248,6 +248,10 @@ async fn records_history_and_lets_admins_scan() {
     assert_eq!(history.total, 1);
     assert_eq!(history.items[0].kind, HistoryKind::Skip);
     assert_eq!(history.items[0].track_id, Some(track));
+    assert_eq!(
+        history.items[0].track.as_ref().map(|t| t.title.as_str()),
+        Some("Creep")
+    );
 
     assert!(matches!(
         alice.start_scan(library).await,

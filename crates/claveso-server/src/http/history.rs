@@ -219,16 +219,9 @@ mod tests {
             Settings::default(),
             Database::open_in_memory().await.unwrap(),
         );
-        let alice = state
-            .auth()
-            .create_user("alice", "password", false)
-            .await
-            .unwrap();
-        state
-            .auth()
-            .create_user("bob", "password", false)
-            .await
-            .unwrap();
+        let auth = state.auth();
+        let alice = auth.create_user("alice", "password", false).await.unwrap();
+        auth.create_user("bob", "password", false).await.unwrap();
         let dir = TempDir::new();
         let root = dir.child("music");
         put(
@@ -258,16 +251,9 @@ mod tests {
             .await
             .unwrap();
         let track = track.to_string();
-        let (alice_token, alice_device) = state
-            .auth()
-            .sign_in("alice", "password", "phone")
-            .await
-            .unwrap();
-        let (bob_token, _) = state
-            .auth()
-            .sign_in("bob", "password", "phone")
-            .await
-            .unwrap();
+        let (alice_token, alice_device) = auth.sign_in("alice", "password", "phone").await.unwrap();
+        let (bob_token, _) = auth.sign_in("bob", "password", "phone").await.unwrap();
+        let state_libraries = state.libraries().clone();
         let app = build_router(state).unwrap();
 
         let first = "6f1c1f0e-0000-4000-8000-000000000001";
@@ -299,7 +285,9 @@ mod tests {
         let items = body["data"]["items"].as_array().unwrap();
         assert_eq!(items[0]["started_at"], now - 2_000);
         assert_eq!(items[0]["device_id"], alice_device.device_id.to_string());
+        assert_eq!(items[0]["track"]["title"], "One");
         assert_eq!(items[1]["track_id"], track);
+        assert_eq!(items[1]["track"]["id"], track);
         let (_, body) = call(&app, Method::GET, &bob_token, None).await;
         assert_eq!(body["data"]["total"], 0);
 
@@ -316,6 +304,22 @@ mod tests {
         deletion_checks(&app, &alice_token, &bob_token, now).await;
         started_at_bounds(&app, &alice_token, &track, now).await;
         listens_are_clamped(&app, &alice_token, &track, now, duration).await;
+        libraries_revoked_clears_embedded_track(&state_libraries, library, &app, &alice_token)
+            .await;
+    }
+
+    async fn libraries_revoked_clears_embedded_track(
+        libraries: &crate::library::LibraryService,
+        library: i64,
+        app: &axum::Router,
+        token: &str,
+    ) {
+        libraries.set_access(library, &[]).await.unwrap();
+        let (_, body) = call(app, Method::GET, token, None).await;
+        let items = body["data"]["items"].as_array().unwrap();
+        assert_eq!(items.len(), 2);
+        assert!(items[0]["track_id"].is_string());
+        assert!(items[0]["track"].is_null());
     }
 
     async fn started_at_bounds(app: &axum::Router, token: &str, track: &str, now: i64) {

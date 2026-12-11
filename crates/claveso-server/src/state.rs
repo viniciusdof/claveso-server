@@ -67,7 +67,7 @@ impl AppState {
             settings.clone(),
             metrics.clone(),
         );
-        let history = HistoryService::new(db.clone(), listens.clone());
+        let history = HistoryService::new(db.clone(), catalog.clone(), listens.clone());
         let lyrics = LyricsService::new(
             db.clone(),
             connectors.clone(),

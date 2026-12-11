@@ -188,7 +188,11 @@ mod tests {
             settings_service.clone(),
             Metrics::new(),
         );
-        let history = HistoryService::new(db.clone(), listens.clone());
+        let history = HistoryService::new(
+            db.clone(),
+            crate::catalog::CatalogService::new(db.clone()),
+            listens.clone(),
+        );
         let streaming = StreamingService::new(
             db.clone(),
             &crate::config::StreamingConfig::default(),

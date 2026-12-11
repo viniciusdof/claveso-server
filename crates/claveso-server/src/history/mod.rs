@@ -1,12 +1,12 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
-use claveso_protocol::{HistoryEntry, HistoryKind, Id, Page};
+use claveso_protocol::{HistoryEntry, HistoryKind, Id, Page, Track};
 use sqlx_otel::QueryAnnotateExt as _;
 use thiserror::Error;
 use uuid::Uuid;
 
-use crate::catalog::PageRequest;
+use crate::catalog::{CatalogService, PageRequest};
 use crate::db::{ClockMovedBack, Database, now_ms};
 use crate::listens::{ListensError, ListensService, is_listen};
 
@@ -37,13 +37,18 @@ pub struct NewEntry {
 #[derive(Debug, Clone)]
 pub struct HistoryService {
     db: Database,
+    catalog: CatalogService,
     listens: ListensService,
 }
 
 impl HistoryService {
     #[must_use]
-    pub fn new(db: Database, listens: ListensService) -> Self {
-        Self { db, listens }
+    pub fn new(db: Database, catalog: CatalogService, listens: ListensService) -> Self {
+        Self {
+            db,
+            catalog,
+            listens,
+        }
     }
 
     async fn durations(&self, entries: &[NewEntry]) -> Result<HashMap<i64, i64>, sqlx::Error> {
@@ -237,18 +242,39 @@ impl HistoryService {
         .with_operation("SELECT", "history_entries")
         .fetch_all(self.db.pool())
         .await?;
+        let ids: Vec<i64> = rows
+            .iter()
+            .filter_map(|row| row.track_id)
+            .collect::<HashSet<_>>()
+            .into_iter()
+            .collect();
+        let tracks: HashMap<Id, Track> = if ids.is_empty() {
+            HashMap::new()
+        } else {
+            self.catalog
+                .tracks_by_id(Some(user_id), &[], &ids)
+                .await?
+                .into_iter()
+                .map(|track| (track.id, track))
+                .collect()
+        };
         let entries = rows
             .into_iter()
-            .map(|row| HistoryEntry {
-                track_id: row.track_id.map(Id::from),
-                device_id: row.device_id.map(Id::from),
-                kind: if row.kind == "skip" {
-                    HistoryKind::Skip
-                } else {
-                    HistoryKind::Play
-                },
-                started_at: row.started_at,
-                listened_ms: u64::try_from(row.listened_ms).unwrap_or(0),
+            .map(|row| {
+                let track_id = row.track_id.map(Id::from);
+                let track = track_id.and_then(|id| tracks.get(&id).cloned());
+                HistoryEntry {
+                    track_id,
+                    track,
+                    device_id: row.device_id.map(Id::from),
+                    kind: if row.kind == "skip" {
+                        HistoryKind::Skip
+                    } else {
+                        HistoryKind::Play
+                    },
+                    started_at: row.started_at,
+                    listened_ms: u64::try_from(row.listened_ms).unwrap_or(0),
+                }
             })
             .collect();
         Ok(page.page(entries, total))
@@ -273,6 +299,7 @@ mod tests {
         );
         HistoryService::new(
             db.clone(),
+            CatalogService::new(db.clone()),
             ListensService::new(db.clone(), connectors, settings, metrics),
         )
     }

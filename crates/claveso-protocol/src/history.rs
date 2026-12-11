@@ -1,6 +1,6 @@
 //! Listening history DTOs.
 
-use crate::Id;
+use crate::{Id, Track};
 use serde::{Deserialize, Serialize};
 
 /// Whether a track played through or was skipped.
@@ -49,11 +49,13 @@ pub struct HistoryReceipt {
 }
 
 /// A stored history entry.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct HistoryEntry {
     /// Track that played; `None` once its library is gone.
     pub track_id: Option<Id>,
+    /// The track; `None` when its file is gone or its library is no longer accessible.
+    pub track: Option<Track>,
     /// Device that played it; `None` once the device is gone.
     pub device_id: Option<Id>,
     /// How it ended.
