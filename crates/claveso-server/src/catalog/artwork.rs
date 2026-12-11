@@ -19,6 +19,7 @@ use crate::metrics::{ArtworkOutcome, Metrics};
 
 const MAX_DECODE_BYTES: u64 = 128 * 1024 * 1024;
 const JPEG_QUALITY: u8 = 85;
+const REMOTE_FILE: &str = "remote";
 
 #[derive(Debug, Error)]
 pub enum ArtworkError {
@@ -107,27 +108,16 @@ impl ArtworkService {
         let Some(row) = row else {
             return Ok(None);
         };
-        let (path, label, remote) = match row.cover_path {
-            Some(cover_path) => match resolve_inside(Path::new(&row.root_path), &cover_path).await?
-            {
-                Some(path) => (path, cover_path, false),
-                None => match row.remote {
-                    Some(remote) => (
-                        self.cache_dir.join(album_id.to_string()).join(&remote),
-                        remote,
-                        true,
-                    ),
-                    None => return Ok(None),
-                },
-            },
-            None => match row.remote {
-                Some(remote) => (
-                    self.cache_dir.join(album_id.to_string()).join(&remote),
-                    remote,
-                    true,
-                ),
-                None => return Ok(None),
-            },
+        let local = match row.cover_path {
+            Some(cover_path) => resolve_inside(Path::new(&row.root_path), &cover_path)
+                .await?
+                .map(|path| (path, cover_path)),
+            None => None,
+        };
+        let (path, label, remote) = match (local, row.remote) {
+            (Some((path, label)), _) => (path, label, false),
+            (None, Some(_)) => (self.remote_path(album_id), REMOTE_FILE.to_owned(), true),
+            (None, None) => return Ok(None),
         };
         let meta = match tokio::fs::metadata(&path).await {
             Ok(meta) => meta,
@@ -233,11 +223,14 @@ impl ArtworkService {
         }
         let dir = self.cache_dir.join(album_id.to_string());
         tokio::fs::create_dir_all(&dir).await?;
-        let name = "remote".to_owned();
         let temporary = dir.join(format!("tmp-{}", Uuid::new_v4().simple()));
         tokio::fs::write(&temporary, &bytes).await?;
-        tokio::fs::rename(&temporary, dir.join(&name)).await?;
-        Ok(name)
+        tokio::fs::rename(&temporary, self.remote_path(album_id)).await?;
+        Ok(REMOTE_FILE.to_owned())
+    }
+
+    fn remote_path(&self, album_id: i64) -> PathBuf {
+        self.cache_dir.join(album_id.to_string()).join(REMOTE_FILE)
     }
 
     /// Returns how many albums' thumbnails were removed.

@@ -1005,6 +1005,28 @@ mod tests {
             .unwrap();
         assert_eq!(rows, 0, "a trimmed remote cover is forgotten for refetch");
     }
+
+    #[tokio::test]
+    async fn a_stored_remote_path_never_leaves_the_cache() {
+        let (fixture, dir) = fixture("not_found").await;
+        let outside = PathBuf::from(dir.path()).join("outside.jpg");
+        std::fs::write(&outside, jpeg(300, 300)).unwrap();
+        sqlx::query("INSERT INTO album_artwork (album_id, path, fetched_at) VALUES (?, ?, 1)")
+            .bind(fixture.album)
+            .bind(outside.to_str().unwrap())
+            .execute(fixture.state.db().pool())
+            .await
+            .unwrap();
+
+        let source = fixture
+            .state
+            .artwork()
+            .album_cover(Some(fixture.user), fixture.album, None)
+            .await
+            .unwrap();
+        assert!(source.is_none(), "only the cached remote file is served");
+    }
+
     #[tokio::test]
     async fn a_downloaded_cover_is_stored() {
         let (fixture, _dir) = fixture("found").await;
