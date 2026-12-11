@@ -70,7 +70,7 @@ test:
 # Astral browser tests for the web UI against the compiled server.
 [group('check')]
 test-browser:
-    cargo build -p claveso-server
+    cargo build --all-targets --all-features
     deno test -A crates/claveso-server/tests/web/browser.e2e.js
 
 # Coverage report via cargo-llvm-cov. Pass a minimum line percentage to enforce it.

@@ -31,7 +31,6 @@ jobs:
       - run: just ci
 
   release-gate:
-    needs: [check]
     if: github.event_name == 'push'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -48,10 +47,10 @@ jobs:
         run: scripts/release-version.sh gate | tee -a "$GITHUB_OUTPUT"
 
   package:
-    needs: [check, release-gate]
+    needs: [release-gate]
     if: >-
-      !cancelled() && needs.check.result == 'success' && needs.release-gate.result != 'failure'
-      && (github.event_name == 'push' || startsWith(github.head_ref, 'release/v'))
+      !cancelled() && (needs.release-gate.outputs.release == 'true'
+      || startsWith(github.head_ref, 'release/v'))
     permissions:
       contents: read
       packages: write
@@ -61,7 +60,7 @@ jobs:
       version: ${{ needs.release-gate.outputs.version }}
 
   publish:
-    needs: [release-gate, package]
+    needs: [check, release-gate, package]
     if: needs.release-gate.outputs.release == 'true'
     permissions:
       contents: write
