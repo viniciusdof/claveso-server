@@ -177,7 +177,7 @@ impl CatalogService {
         .with_operation("SELECT", "tracks")
         .fetch_all(self.db.pool())
         .await?;
-        let tracks = self.tracks_by_id(Some(user_id), &track_ids).await?;
+        let tracks = self.tracks_by_id(Some(user_id), &[], &track_ids).await?;
         let info = sqlx::query!(
             "SELECT description, url FROM album_info WHERE album_id = ?1",
             album_id,
@@ -200,7 +200,20 @@ impl CatalogService {
         viewer: Option<i64>,
         track_id: i64,
     ) -> Result<Option<Track>, sqlx::Error> {
-        Ok(self.tracks_by_id(viewer, &[track_id]).await?.pop())
+        Ok(self.tracks_by_id(viewer, &[], &[track_id]).await?.pop())
+    }
+
+    #[tracing::instrument(skip(self, granted, ids), fields(ids = ids.len()), err(level = "info"))]
+    pub async fn tracks(
+        &self,
+        user_id: i64,
+        granted: &[i64],
+        ids: &[i64],
+    ) -> Result<Vec<Track>, sqlx::Error> {
+        if ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        self.tracks_by_id(Some(user_id), granted, ids).await
     }
 
     #[tracing::instrument(skip(self), err(level = "info"))]
@@ -265,7 +278,7 @@ impl CatalogService {
         Ok(SearchResults {
             artists,
             albums: self.albums_by_id(user_id, &album_ids).await?,
-            tracks: self.tracks_by_id(Some(user_id), &track_ids).await?,
+            tracks: self.tracks_by_id(Some(user_id), &[], &track_ids).await?,
         })
     }
 
@@ -318,10 +331,11 @@ impl CatalogService {
             .collect())
     }
 
-    /// Keeps the order of `ids`; drops what `viewer` cannot see, and nothing when it is `None`.
+    /// Keeps the order of `ids`; drops what `viewer` cannot see unless in `granted`, and nothing when `viewer` is `None`.
     pub(crate) async fn tracks_by_id(
         &self,
         viewer: Option<i64>,
+        granted: &[i64],
         ids: &[i64],
     ) -> Result<Vec<Track>, sqlx::Error> {
         let rows = sqlx::query!(
@@ -369,11 +383,14 @@ impl CatalogService {
                                          AND a.file_modified_at = t.file_modified_at
                                          AND a.file_size_bytes = t.file_size_bytes
                WHERE t.missing_at IS NULL
-                 AND (?2 IS NULL OR EXISTS (SELECT 1 FROM library_permissions p
-                                            WHERE p.library_id = t.library_id AND p.user_id = ?2))
+                 AND (?2 IS NULL
+                      OR t.id IN (SELECT value FROM json_each(?3))
+                      OR EXISTS (SELECT 1 FROM library_permissions p
+                                 WHERE p.library_id = t.library_id AND p.user_id = ?2))
                ORDER BY ids.key"#,
             Json(ids),
             viewer,
+            Json(granted),
         )
         .with_operation("SELECT", "tracks")
         .fetch_all(self.db.pool())

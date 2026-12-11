@@ -11,12 +11,12 @@ use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse as _, Response};
 use claveso_protocol::limits::{
     COVER_SIZES, DEFAULT_PAGE_LIMIT, DEFAULT_SEARCH_LIMIT, MAX_PAGE_LIMIT, MAX_SEARCH_LIMIT,
-    MAX_SEARCH_QUERY_CHARS,
+    MAX_SEARCH_QUERY_CHARS, MAX_TRACK_BATCH,
 };
 use claveso_protocol::{
     Album, AlbumDetail, ApiErrorResponse, ApiResponse, Artist, ArtistDetail, ArtistListQuery,
     CoverQuery, Id, ListQuery, Lyrics, LyricsCandidate, Page, SaveRemoteLyrics, SearchQuery,
-    SearchResults, Track, Waveform,
+    SearchResults, Track, TrackBatchRequest, Waveform,
 };
 
 const COVER_CACHE_CONTROL: &str = "private, no-cache";
@@ -301,6 +301,58 @@ pub async fn get_track(
     let id = id?.0.get();
     let viewer = track_viewer(&state, &user, id).await;
     found(state.catalog().track(viewer, id).await, "Track")
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/v1/tracks/batch",
+    operation_id = "getTracksBatch",
+    summary = "Get tracks by id",
+    description = "Returns the accessible tracks in the order asked for; unknown or inaccessible ids are dropped.",
+    tag = "catalog",
+    security(("bearer_auth" = [])),
+    request_body = TrackBatchRequest,
+    responses(
+        (status = 200, description = "Accessible tracks in request order", body = ApiResponse<Vec<Track>>),
+        (status = 400, description = "Malformed body", body = ApiErrorResponse),
+        (status = 401, description = "Missing, invalid or revoked token", body = ApiErrorResponse),
+        (status = 422, description = "Too many ids", body = ApiErrorResponse)
+    )
+)]
+pub async fn get_tracks_batch(
+    State(state): State<AppState>,
+    user: AuthUser,
+    body: Result<Json<TrackBatchRequest>, JsonRejection>,
+) -> Result<Json<ApiResponse<Vec<Track>>>, HttpError> {
+    let Json(request) = body?;
+    if request.ids.len() > MAX_TRACK_BATCH {
+        return Err(HttpError::validation(vec![field_error(
+            "ids",
+            "out_of_range",
+            &format!("Must hold at most {MAX_TRACK_BATCH} ids"),
+        )]));
+    }
+    if request.ids.is_empty() {
+        return Ok(Json(ApiResponse::new(Vec::new())));
+    }
+    let ids: Vec<i64> = request.ids.into_iter().map(Id::get).collect();
+    let access = state.connect().access(user.user_id, user.device_id).await;
+    let granted: Vec<i64> = if access.queued.is_empty() {
+        Vec::new()
+    } else {
+        let requested: std::collections::HashSet<i64> = ids.iter().copied().collect();
+        access
+            .queued
+            .into_iter()
+            .filter(|id| requested.contains(id))
+            .collect()
+    };
+    let tracks = state
+        .catalog()
+        .tracks(user.user_id, &granted, &ids)
+        .await
+        .map_err(|err| HttpError::internal(&err))?;
+    Ok(Json(ApiResponse::new(tracks)))
 }
 
 #[utoipa::path(
@@ -591,12 +643,121 @@ mod tests {
         (status, serde_json::from_slice(&bytes).unwrap())
     }
 
+    async fn post_json(
+        app: &axum::Router,
+        uri: &str,
+        token: &str,
+        body: Value,
+    ) -> (StatusCode, Value) {
+        let request = Request::post(uri)
+            .header(header::AUTHORIZATION, format!("Bearer {token}"))
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(body.to_string()))
+            .unwrap();
+        let response = app.clone().oneshot(request).await.unwrap();
+        let status = response.status();
+        let bytes = response.into_body().collect().await.unwrap().to_bytes();
+        (status, serde_json::from_slice(&bytes).unwrap())
+    }
+
     async fn delete(app: &axum::Router, uri: &str, token: &str) -> StatusCode {
         let request = Request::delete(uri)
             .header(header::AUTHORIZATION, format!("Bearer {token}"))
             .body(Body::empty())
             .unwrap();
         app.clone().oneshot(request).await.unwrap().status()
+    }
+
+    #[tokio::test]
+    async fn track_batch_preserves_order_filters_access_and_caps_size() {
+        let state = AppState::new(
+            Config::default(),
+            Settings::default(),
+            Database::open_in_memory().await.unwrap(),
+        );
+        let auth = state.auth();
+        let alice = auth.create_user("alice", "password", false).await.unwrap();
+        let bob = auth.create_user("bob", "password", false).await.unwrap();
+        let dir = TempDir::new();
+        let (root_a, root_b) = (dir.child("a"), dir.child("b"));
+        for (root, file, title) in [
+            (&root_a, "one.flac", "One"),
+            (&root_a, "two.flac", "Two"),
+            (&root_b, "secret.flac", "Secret"),
+        ] {
+            put(
+                std::path::Path::new(root),
+                file,
+                "silence.flac",
+                &[(ItemKey::TrackTitle, title)],
+            );
+        }
+        let lib_a = state.libraries().create("A", &root_a, None).await.unwrap();
+        let lib_b = state.libraries().create("B", &root_b, None).await.unwrap();
+        state.libraries().set_access(lib_a, &[alice]).await.unwrap();
+        state.libraries().set_access(lib_b, &[bob]).await.unwrap();
+        for lib in [lib_a, lib_b] {
+            scan(state.db(), &state.libraries().get(lib).await.unwrap()).await;
+        }
+        let ids: std::collections::HashMap<String, i64> =
+            sqlx::query_as("SELECT title, id FROM tracks")
+                .fetch_all(state.db().pool())
+                .await
+                .unwrap()
+                .into_iter()
+                .collect();
+        let (token, _) = auth.sign_in("alice", "password", "phone").await.unwrap();
+        let catalog = state.catalog().clone();
+        let app = build_router(state).unwrap();
+        let batch = "/api/v1/tracks/batch";
+
+        let (status, body) = post_json(&app, batch, &token, serde_json::json!({ "ids": [] })).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["data"], serde_json::json!([]));
+
+        let (status, body) = post_json(
+            &app,
+            batch,
+            &token,
+            serde_json::json!({
+                "ids": [
+                    ids["Two"].to_string(),
+                    "42",
+                    ids["Secret"].to_string(),
+                    ids["One"].to_string(),
+                ]
+            }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        let titles: Vec<&str> = body["data"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|track| track["title"].as_str().unwrap())
+            .collect();
+        assert_eq!(titles, vec!["Two", "One"]);
+
+        let granted = catalog
+            .tracks(alice, &[ids["Secret"]], &[ids["Secret"], ids["One"]])
+            .await
+            .unwrap();
+        let granted_titles: Vec<&str> = granted.iter().map(|track| track.title.as_str()).collect();
+        assert_eq!(granted_titles, vec!["Secret", "One"]);
+
+        let too_many: Vec<String> = (1..=claveso_protocol::limits::MAX_TRACK_BATCH + 1)
+            .map(|n| n.to_string())
+            .collect();
+        let (status, body) =
+            post_json(&app, batch, &token, serde_json::json!({ "ids": too_many })).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(body["error"]["details"][0]["field"], "ids");
+
+        let (_, spec) = get(&app, "/api/openapi.json", None).await;
+        assert_eq!(
+            spec["paths"]["/api/v1/tracks/batch"]["post"]["operationId"],
+            "getTracksBatch"
+        );
     }
 
     #[tokio::test]

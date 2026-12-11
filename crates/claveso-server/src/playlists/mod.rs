@@ -130,7 +130,7 @@ impl PlaylistService {
         }
         let available: HashMap<Id, claveso_protocol::Track> = self
             .catalog
-            .tracks_by_id(Some(user_id), &ids)
+            .tracks_by_id(Some(user_id), &[], &ids)
             .await?
             .into_iter()
             .map(|track| (track.id, track))

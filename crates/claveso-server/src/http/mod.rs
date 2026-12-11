@@ -83,16 +83,8 @@ pub fn build_router(state: AppState) -> Result<Router, ServerError> {
     build_router_with(state, limits::REQUEST_TIMEOUT)
 }
 
-fn build_router_with(state: AppState, request_timeout: Duration) -> Result<Router, ServerError> {
-    let cors = build_cors_layer(&state.config().server.cors_allowed_origins)?;
-    let openapi_enabled = state.config().openapi.enabled;
-    let public_url = state.config().server.public_url.clone();
-    let admin = crate::admin::router(state.clone());
-    let account = crate::account::router(state.clone());
-    let web = crate::web::router(state.clone());
-    let observe = middleware::from_fn_with_state(state.clone(), observe::observe);
-
-    let (router, api) = OpenApiRouter::with_openapi(ApiDoc::openapi())
+fn api_routes() -> OpenApiRouter<AppState> {
+    OpenApiRouter::with_openapi(ApiDoc::openapi())
         .routes(routes!(health::healthz))
         .routes(routes!(health::readyz))
         .routes(routes!(info::server_info))
@@ -117,6 +109,7 @@ fn build_router_with(state: AppState, request_timeout: Duration) -> Result<Route
         .routes(routes!(catalog::get_album))
         .routes(routes!(catalog::get_album_cover))
         .routes(routes!(catalog::get_track))
+        .routes(routes!(catalog::get_tracks_batch))
         .routes(routes!(catalog::get_track_waveform))
         .routes(routes!(catalog::get_track_lyrics))
         .routes(routes!(catalog::get_track_lyrics_search))
@@ -152,8 +145,18 @@ fn build_router_with(state: AppState, request_timeout: Duration) -> Result<Route
             connectors::unlink_connection
         ))
         .routes(routes!(connectors::authorize_connection))
-        .with_state(state)
-        .split_for_parts();
+}
+
+fn build_router_with(state: AppState, request_timeout: Duration) -> Result<Router, ServerError> {
+    let cors = build_cors_layer(&state.config().server.cors_allowed_origins)?;
+    let openapi_enabled = state.config().openapi.enabled;
+    let public_url = state.config().server.public_url.clone();
+    let admin = crate::admin::router(state.clone());
+    let account = crate::account::router(state.clone());
+    let web = crate::web::router(state.clone());
+    let observe = middleware::from_fn_with_state(state.clone(), observe::observe);
+
+    let (router, api) = api_routes().with_state(state).split_for_parts();
 
     let router = router.merge(admin).merge(account).merge(web);
     let mut api = api;

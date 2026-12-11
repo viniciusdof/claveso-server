@@ -208,6 +208,14 @@ pub struct Track {
     pub has_lyrics: bool,
 }
 
+/// Track ids to look up in one request.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct TrackBatchRequest {
+    /// Up to 500 track ids.
+    pub ids: Vec<Id>,
+}
+
 /// A track's lyrics.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]

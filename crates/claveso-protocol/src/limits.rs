@@ -21,6 +21,9 @@ pub const COVER_SIZES: [u32; 2] = [256, 512];
 /// Most entries one history request may carry.
 pub const MAX_HISTORY_BATCH: usize = 500;
 
+/// Most track ids one batch lookup may ask for.
+pub const MAX_TRACK_BATCH: usize = 500;
+
 /// Longest device name, in characters.
 pub const MAX_DEVICE_NAME_CHARS: usize = 100;
 

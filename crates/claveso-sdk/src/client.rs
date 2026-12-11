@@ -9,8 +9,8 @@ use claveso_protocol::{
     HistoryReceipt, Id, Invitation, Invitations, InviteRequest, Library, ListQuery, Lyrics,
     MemberRole, NewHistoryEntry, Page, PageQuery, Playlist, PlaylistDetail, PlaylistOp,
     PlaylistPatch, RecordHistoryRequest, ScanStatus, SearchQuery, SearchResults, ServerInfo,
-    SetRoleRequest, SignInRequest, SignInResponse, SmartRules, Track, UpdateProfileRequest,
-    Waveform,
+    SetRoleRequest, SignInRequest, SignInResponse, SmartRules, Track, TrackBatchRequest,
+    UpdateProfileRequest, Waveform,
 };
 use reqwest::{Method, RequestBuilder, Response, Url, header};
 use serde::de::DeserializeOwned;
@@ -426,6 +426,20 @@ impl Client {
     /// See [`SdkError`].
     pub async fn track(&self, id: Id) -> Result<Track, SdkError> {
         self.data(self.request(Method::GET, &format!("/tracks/{id}")))
+            .await
+    }
+
+    /// Fetches up to [`MAX_TRACK_BATCH`](claveso_protocol::limits::MAX_TRACK_BATCH) tracks in request order; unknown or inaccessible ids are omitted.
+    ///
+    /// # Errors
+    ///
+    /// [`SdkError::Validation`] when `ids` exceeds the batch limit.
+    pub async fn tracks(&self, ids: &[Id]) -> Result<Vec<Track>, SdkError> {
+        if ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let body = TrackBatchRequest { ids: ids.to_vec() };
+        self.data(self.request(Method::POST, "/tracks/batch").json(&body))
             .await
     }
 
