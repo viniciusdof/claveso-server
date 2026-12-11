@@ -341,6 +341,10 @@ impl CatalogService {
         let rows = sqlx::query!(
             r#"SELECT t.id AS "id!", t.library_id AS "library_id!", t.title AS "title!",
                       t.album_id AS "album_id", al.title AS "album_title?",
+                      (al.cover_path IS NOT NULL OR EXISTS (
+                         SELECT 1 FROM album_artwork aw
+                          WHERE aw.album_id = al.id AND aw.path IS NOT NULL
+                      )) AS "album_has_cover!: bool",
                       t.track_number, t.disc_number, t.duration_ms AS "duration_ms!",
                       t.format AS "format!", t.bitrate_kbps, t.sample_rate_hz, t.bit_depth,
                       t.channels, t.isrc, t.musicbrainz_recording_id, t.musicbrainz_track_id,
@@ -404,6 +408,7 @@ impl CatalogService {
                     .map(|(id, title)| AlbumRef {
                         id: id.into(),
                         title,
+                        has_cover: row.album_has_cover,
                     }),
                 id: row.id.into(),
                 library_id: row.library_id.into(),

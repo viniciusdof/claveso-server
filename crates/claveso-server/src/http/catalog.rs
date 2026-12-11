@@ -1216,10 +1216,9 @@ mod tests {
         );
 
         let uri = format!("/api/v1/tracks/{}", track["id"].as_str().unwrap());
-        assert_eq!(
-            get(&app, &uri, me).await.1["data"]["album"]["title"],
-            "Pablo Honey"
-        );
+        let (_, body) = get(&app, &uri, me).await;
+        assert_eq!(body["data"]["album"]["title"], "Pablo Honey");
+        assert_eq!(body["data"]["album"]["has_cover"], false);
         let (_, albums) = get(&app, "/api/v1/albums", me).await;
         assert_eq!(albums["data"]["total"], 1);
 
@@ -1316,6 +1315,13 @@ mod tests {
         let album = &albums["data"]["items"][0];
         assert_eq!(album["has_cover"], true);
         let album_id = album["id"].as_str().unwrap().to_owned();
+        let (_, detail) = get(
+            &app,
+            &format!("/api/v1/albums/{album_id}"),
+            Some(&alice_token),
+        )
+        .await;
+        assert_eq!(detail["data"]["tracks"][0]["album"]["has_cover"], true);
         CoverFixture {
             dir,
             app,

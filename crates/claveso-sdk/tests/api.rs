@@ -31,6 +31,7 @@ async fn logs_in_browses_and_streams() {
     let album = client.album(albums.items[0].id).await.unwrap();
     assert_eq!(album.album.title, "Pablo Honey");
     let track = &album.tracks[0];
+    assert!(track.album.as_ref().unwrap().has_cover);
     assert_eq!(client.track(track.id).await.unwrap().title, "Creep");
     assert_eq!(client.tracks(&[]).await.unwrap(), Vec::new());
     let batch = client.tracks(&[Id::from(1), track.id]).await.unwrap();

@@ -1,6 +1,6 @@
 {
   "db_name": "SQLite",
-  "query": "SELECT t.id AS \"id!\", t.library_id AS \"library_id!\", t.title AS \"title!\",\n                      t.album_id AS \"album_id\", al.title AS \"album_title?\",\n                      t.track_number, t.disc_number, t.duration_ms AS \"duration_ms!\",\n                      t.format AS \"format!\", t.bitrate_kbps, t.sample_rate_hz, t.bit_depth,\n                      t.channels, t.isrc, t.musicbrainz_recording_id, t.musicbrainz_track_id,\n                      (t.lyrics_path IS NOT NULL OR EXISTS (\n                         SELECT 1 FROM remote_lyrics rl\n                          WHERE rl.track_id = t.id AND rl.outcome = 'found' AND rl.body IS NOT NULL\n                      )) AS \"has_lyrics!: bool\",\n                      (SELECT json_group_array(json_object('id', CAST(ar.id AS TEXT), 'name', ar.name)\n                                               ORDER BY ta.position)\n                       FROM track_artists ta JOIN artists ar ON ar.id = ta.artist_id\n                       WHERE ta.track_id = t.id AND ta.role = 'artist')\n                        AS \"artists!: Json<Vec<ArtistRef>>\",\n                      (SELECT json_group_array(json_object(\n                                  'role', ta.role,\n                                  'instrument', NULLIF(ta.instrument, ''),\n                                  'artist', json_object('id', CAST(ar.id AS TEXT), 'name', ar.name))\n                              ORDER BY ta.position)\n                       FROM track_artists ta JOIN artists ar ON ar.id = ta.artist_id\n                       WHERE ta.track_id = t.id AND ta.role != 'artist')\n                        AS \"credits!: Json<Vec<Credit>>\",\n                      (SELECT json_group_array(g.name ORDER BY g.name)\n                       FROM track_genres tg JOIN genres g ON g.id = tg.genre_id\n                       WHERE tg.track_id = t.id) AS \"genres!: Json<Vec<String>>\",\n                      a.loudness_lufs, a.true_peak,\n                      (SELECT CASE WHEN COUNT(*) = COUNT(a2.track_id)\n                                   THEN json_object(\n                                       'energy', SUM(t2.duration_ms * a2.energy) / SUM(t2.duration_ms),\n                                       'peak', MAX(a2.true_peak))\n                              END\n                       FROM tracks t2\n                       LEFT JOIN track_analysis a2 ON a2.track_id = t2.id AND a2.error IS NULL\n                                                   AND a2.file_modified_at = t2.file_modified_at\n                                                   AND a2.file_size_bytes = t2.file_size_bytes\n                       WHERE t2.album_id = t.album_id AND t2.missing_at IS NULL)\n                        AS \"album_loudness: Json<AlbumLoudness>\"\n               FROM json_each(?1) ids\n               JOIN tracks t ON t.id = ids.value\n               LEFT JOIN albums al ON al.id = t.album_id\n               LEFT JOIN track_analysis a ON a.track_id = t.id AND a.error IS NULL\n                                         AND a.file_modified_at = t.file_modified_at\n                                         AND a.file_size_bytes = t.file_size_bytes\n               WHERE t.missing_at IS NULL\n                 AND (?2 IS NULL\n                      OR t.id IN (SELECT value FROM json_each(?3))\n                      OR EXISTS (SELECT 1 FROM library_permissions p\n                                 WHERE p.library_id = t.library_id AND p.user_id = ?2))\n               ORDER BY ids.key",
+  "query": "SELECT t.id AS \"id!\", t.library_id AS \"library_id!\", t.title AS \"title!\",\n                      t.album_id AS \"album_id\", al.title AS \"album_title?\",\n                      (al.cover_path IS NOT NULL OR EXISTS (\n                         SELECT 1 FROM album_artwork aw\n                          WHERE aw.album_id = al.id AND aw.path IS NOT NULL\n                      )) AS \"album_has_cover!: bool\",\n                      t.track_number, t.disc_number, t.duration_ms AS \"duration_ms!\",\n                      t.format AS \"format!\", t.bitrate_kbps, t.sample_rate_hz, t.bit_depth,\n                      t.channels, t.isrc, t.musicbrainz_recording_id, t.musicbrainz_track_id,\n                      (t.lyrics_path IS NOT NULL OR EXISTS (\n                         SELECT 1 FROM remote_lyrics rl\n                          WHERE rl.track_id = t.id AND rl.outcome = 'found' AND rl.body IS NOT NULL\n                      )) AS \"has_lyrics!: bool\",\n                      (SELECT json_group_array(json_object('id', CAST(ar.id AS TEXT), 'name', ar.name)\n                                               ORDER BY ta.position)\n                       FROM track_artists ta JOIN artists ar ON ar.id = ta.artist_id\n                       WHERE ta.track_id = t.id AND ta.role = 'artist')\n                        AS \"artists!: Json<Vec<ArtistRef>>\",\n                      (SELECT json_group_array(json_object(\n                                  'role', ta.role,\n                                  'instrument', NULLIF(ta.instrument, ''),\n                                  'artist', json_object('id', CAST(ar.id AS TEXT), 'name', ar.name))\n                              ORDER BY ta.position)\n                       FROM track_artists ta JOIN artists ar ON ar.id = ta.artist_id\n                       WHERE ta.track_id = t.id AND ta.role != 'artist')\n                        AS \"credits!: Json<Vec<Credit>>\",\n                      (SELECT json_group_array(g.name ORDER BY g.name)\n                       FROM track_genres tg JOIN genres g ON g.id = tg.genre_id\n                       WHERE tg.track_id = t.id) AS \"genres!: Json<Vec<String>>\",\n                      a.loudness_lufs, a.true_peak,\n                      (SELECT CASE WHEN COUNT(*) = COUNT(a2.track_id)\n                                   THEN json_object(\n                                       'energy', SUM(t2.duration_ms * a2.energy) / SUM(t2.duration_ms),\n                                       'peak', MAX(a2.true_peak))\n                              END\n                       FROM tracks t2\n                       LEFT JOIN track_analysis a2 ON a2.track_id = t2.id AND a2.error IS NULL\n                                                   AND a2.file_modified_at = t2.file_modified_at\n                                                   AND a2.file_size_bytes = t2.file_size_bytes\n                       WHERE t2.album_id = t.album_id AND t2.missing_at IS NULL)\n                        AS \"album_loudness: Json<AlbumLoudness>\"\n               FROM json_each(?1) ids\n               JOIN tracks t ON t.id = ids.value\n               LEFT JOIN albums al ON al.id = t.album_id\n               LEFT JOIN track_analysis a ON a.track_id = t.id AND a.error IS NULL\n                                         AND a.file_modified_at = t.file_modified_at\n                                         AND a.file_size_bytes = t.file_size_bytes\n               WHERE t.missing_at IS NULL\n                 AND (?2 IS NULL\n                      OR t.id IN (SELECT value FROM json_each(?3))\n                      OR EXISTS (SELECT 1 FROM library_permissions p\n                                 WHERE p.library_id = t.library_id AND p.user_id = ?2))\n               ORDER BY ids.key",
   "describe": {
     "columns": [
       {
@@ -59,8 +59,14 @@
         }
       },
       {
-        "name": "track_number",
+        "name": "album_has_cover!: bool",
         "ordinal": 5,
+        "type_info": "Integer",
+        "origin": "Expression"
+      },
+      {
+        "name": "track_number",
+        "ordinal": 6,
         "type_info": "Integer",
         "origin": {
           "Table": {
@@ -71,7 +77,7 @@
       },
       {
         "name": "disc_number",
-        "ordinal": 6,
+        "ordinal": 7,
         "type_info": "Integer",
         "origin": {
           "Table": {
@@ -82,7 +88,7 @@
       },
       {
         "name": "duration_ms!",
-        "ordinal": 7,
+        "ordinal": 8,
         "type_info": "Integer",
         "origin": {
           "Table": {
@@ -93,7 +99,7 @@
       },
       {
         "name": "format!",
-        "ordinal": 8,
+        "ordinal": 9,
         "type_info": "Text",
         "origin": {
           "Table": {
@@ -104,7 +110,7 @@
       },
       {
         "name": "bitrate_kbps",
-        "ordinal": 9,
+        "ordinal": 10,
         "type_info": "Integer",
         "origin": {
           "Table": {
@@ -115,7 +121,7 @@
       },
       {
         "name": "sample_rate_hz",
-        "ordinal": 10,
+        "ordinal": 11,
         "type_info": "Integer",
         "origin": {
           "Table": {
@@ -126,7 +132,7 @@
       },
       {
         "name": "bit_depth",
-        "ordinal": 11,
+        "ordinal": 12,
         "type_info": "Integer",
         "origin": {
           "Table": {
@@ -137,7 +143,7 @@
       },
       {
         "name": "channels",
-        "ordinal": 12,
+        "ordinal": 13,
         "type_info": "Integer",
         "origin": {
           "Table": {
@@ -148,7 +154,7 @@
       },
       {
         "name": "isrc",
-        "ordinal": 13,
+        "ordinal": 14,
         "type_info": "Text",
         "origin": {
           "Table": {
@@ -159,7 +165,7 @@
       },
       {
         "name": "musicbrainz_recording_id",
-        "ordinal": 14,
+        "ordinal": 15,
         "type_info": "Text",
         "origin": {
           "Table": {
@@ -170,7 +176,7 @@
       },
       {
         "name": "musicbrainz_track_id",
-        "ordinal": 15,
+        "ordinal": 16,
         "type_info": "Text",
         "origin": {
           "Table": {
@@ -181,31 +187,31 @@
       },
       {
         "name": "has_lyrics!: bool",
-        "ordinal": 16,
+        "ordinal": 17,
         "type_info": "Integer",
         "origin": "Expression"
       },
       {
         "name": "artists!: Json<Vec<ArtistRef>>",
-        "ordinal": 17,
-        "type_info": "Null",
-        "origin": "Expression"
-      },
-      {
-        "name": "credits!: Json<Vec<Credit>>",
         "ordinal": 18,
         "type_info": "Null",
         "origin": "Expression"
       },
       {
-        "name": "genres!: Json<Vec<String>>",
+        "name": "credits!: Json<Vec<Credit>>",
         "ordinal": 19,
+        "type_info": "Null",
+        "origin": "Expression"
+      },
+      {
+        "name": "genres!: Json<Vec<String>>",
+        "ordinal": 20,
         "type_info": "Text",
         "origin": "Expression"
       },
       {
         "name": "loudness_lufs",
-        "ordinal": 20,
+        "ordinal": 21,
         "type_info": "Float",
         "origin": {
           "Table": {
@@ -216,7 +222,7 @@
       },
       {
         "name": "true_peak",
-        "ordinal": 21,
+        "ordinal": 22,
         "type_info": "Float",
         "origin": {
           "Table": {
@@ -227,7 +233,7 @@
       },
       {
         "name": "album_loudness: Json<AlbumLoudness>",
-        "ordinal": 22,
+        "ordinal": 23,
         "type_info": "Null",
         "origin": "Expression"
       }
@@ -240,6 +246,7 @@
       false,
       false,
       true,
+      false,
       false,
       true,
       true,
@@ -261,5 +268,5 @@
       true
     ]
   },
-  "hash": "153688f2dfd8c437460568923f85ef30a69c21d4aadb1484f1ad90fb46f36271"
+  "hash": "15321cbfd30b6630115e56a4af09c2856a901d4cc0e4cbbf311ab6a2b89a1821"
 }

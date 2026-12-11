@@ -88,6 +88,8 @@ pub struct AlbumRef {
     pub id: Id,
     /// Album title.
     pub title: String,
+    /// Whether `GET /api/v1/albums/{id}/cover` has an image.
+    pub has_cover: bool,
 }
 
 /// An artist with at least one available track or album the user can access.
