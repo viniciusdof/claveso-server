@@ -38,6 +38,7 @@ fn keys(section: &str) -> &'static [SettingKey] {
         ],
         "scanning" => &[
             SettingKey::ScanIntervalMinutes,
+            SettingKey::MaxMissingPercent,
             SettingKey::MissingTrackDays,
         ],
         "tags" => &[
@@ -108,6 +109,10 @@ const fn describe(key: SettingKey) -> (&'static str, &'static str) {
         SettingKey::MissingTrackDays => (
             "Purge missing tracks after (days)",
             "Deletes a file missing from the disk for longer than this, with its playlist and history links; 0 keeps it forever.",
+        ),
+        SettingKey::MaxMissingPercent => (
+            "Stop a scan above missing (percent)",
+            "A scan that would mark more of a library missing at once stops instead, which is how an unmounted folder looks; 100 turns the check off.",
         ),
         SettingKey::ArtistSeparators => (
             "Artist separators",
@@ -185,6 +190,7 @@ const fn minimum(key: SettingKey) -> u32 {
         | SettingKey::WebSignInMaxHours
         | SettingKey::MaxConcurrentTranscodes
         | SettingKey::MaxTranscodesPerUser
+        | SettingKey::MaxMissingPercent
         | SettingKey::ListenPercent
         | SettingKey::BackupKeep => 1,
         _ => 0,

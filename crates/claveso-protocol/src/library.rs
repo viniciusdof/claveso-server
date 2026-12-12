@@ -67,4 +67,26 @@ pub enum ScanStatus {
         /// Unix milliseconds.
         finished_at: i64,
     },
+    /// Stopped before marking more of the library missing than the server allows; nothing went missing.
+    Stopped {
+        /// Tracks the scan would have marked missing.
+        missing: u64,
+        /// Tracks present before the scan.
+        present: u64,
+        /// Unix milliseconds.
+        finished_at: i64,
+    },
+}
+
+/// Options for starting a scan.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(
+    feature = "openapi",
+    derive(utoipa::IntoParams),
+    into_params(parameter_in = Query)
+)]
+pub struct StartScanQuery {
+    /// Skip the missing-file guard, for a library that really lost most of its files.
+    #[serde(default)]
+    pub force: bool,
 }

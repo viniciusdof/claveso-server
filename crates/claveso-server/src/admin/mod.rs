@@ -425,12 +425,13 @@ mod tests {
         assert!(page.contains("name=\"scan.interval_minutes\""));
         assert!(page.contains("Purge missing tracks after (days)"), "{page}");
         assert!(page.contains("name=\"scan.missing_track_days\""));
+        assert!(page.contains("name=\"scan.max_missing_percent\""));
 
         let (status, headers, _) = send(
             &app,
             post_form(
                 "/admin/settings/scanning",
-                "scan.interval_minutes=15&scan.missing_track_days=30",
+                "scan.interval_minutes=15&scan.missing_track_days=30&scan.max_missing_percent=80",
                 me,
             ),
         )
@@ -439,12 +440,13 @@ mod tests {
         assert_eq!(location(&headers), "/admin/settings/scanning?saved=true");
         assert_eq!(state.settings().current().scan.interval_minutes, 15);
         assert_eq!(state.settings().current().scan.missing_track_days, 30);
+        assert_eq!(state.settings().current().scan.max_missing_percent, 80);
 
         let (status, _, page) = send(
             &app,
             post_form(
                 "/admin/settings/scanning",
-                "scan.interval_minutes=soon&scan.missing_track_days=0",
+                "scan.interval_minutes=soon&scan.missing_track_days=0&scan.max_missing_percent=50",
                 me,
             ),
         )
@@ -573,6 +575,69 @@ mod tests {
         tokio::time::timeout(std::time::Duration::from_secs(30), done)
             .await
             .expect("the scan did not finish within 30 s");
+    }
+
+    #[tokio::test]
+    async fn a_stopped_scan_says_why_and_offers_to_go_on() {
+        let dir = TempDir::new();
+        let (app, state, admin_cookie) = signed_in(Config::default()).await;
+        let me = Some(admin_cookie.as_str());
+        let music = dir.child("music");
+        crate::testing::put(
+            std::path::Path::new(&music),
+            "a.flac",
+            "silence.flac",
+            &[(lofty::prelude::ItemKey::TrackTitle, "One")],
+        );
+        let library = state
+            .libraries()
+            .create("Music", &music, None)
+            .await
+            .unwrap();
+        scan_and_wait(&state, library).await;
+
+        std::fs::remove_dir_all(&music).unwrap();
+        std::fs::create_dir(&music).unwrap();
+        scan_and_wait(&state, library).await;
+
+        let (_, _, page) = send(&app, get_with(&format!("/admin/libraries/{library}"), me)).await;
+        assert!(page.contains("Last scan stopped"), "{page}");
+        assert!(
+            page.contains("1 of 1 files would have gone missing, more than the 50%"),
+            "{page}"
+        );
+        assert!(
+            page.contains(&format!("/admin/libraries/{library}/scan?force=true")),
+            "{page}"
+        );
+
+        let (status, _, page) = send(
+            &app,
+            post_form(
+                &format!("/admin/libraries/{library}/scan?force=true"),
+                "",
+                me,
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(!page.contains("Last scan stopped"), "{page}");
+        let stopped = || {
+            matches!(
+                state.scanner().status(library),
+                Some(crate::catalog::ScanStatus::Running { .. }) | None
+            )
+        };
+        tokio::time::timeout(std::time::Duration::from_secs(30), async {
+            while stopped() {
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .unwrap();
+        let (_, _, page) = send(&app, get_with(&format!("/admin/libraries/{library}"), me)).await;
+        assert!(page.contains("Last scan finished"), "{page}");
+        assert!(page.contains("1 missing"), "{page}");
     }
 
     #[tokio::test]

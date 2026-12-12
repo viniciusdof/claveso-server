@@ -1,0 +1,33 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT (SELECT value FROM generations WHERE scope = 0) AS \"catalog!: i64\",\n                      COALESCE((SELECT value FROM generations WHERE scope = ?), 0) AS \"user!: i64\"",
+  "describe": {
+    "columns": [
+      {
+        "name": "catalog!: i64",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "generations",
+            "name": "value"
+          }
+        }
+      },
+      {
+        "name": "user!: i64",
+        "ordinal": 1,
+        "type_info": "Integer",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      true,
+      false
+    ]
+  },
+  "hash": "854f9f4109e82d74327d0c5a87dc1ff8f9b60f834c09ebc48327870af141327f"
+}

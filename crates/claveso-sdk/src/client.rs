@@ -10,8 +10,8 @@ use claveso_protocol::{
     Library, ListQuery, ListenRule, Lyrics, MemberRole, NewHistoryEntry, Page, PageQuery, Playlist,
     PlaylistDetail, PlaylistOp, PlaylistPatch, RecordHistoryRequest, ScanStatus, SearchQuery,
     SearchResults, ServerInfo, SetListenRule, SetRoleRequest, SignInRequest, SignInResponse,
-    SmartRules, Track, TrackBatchRequest, TrackListQuery, UpdateProfileRequest, UserListenRule,
-    Waveform,
+    SmartRules, StartScanQuery, Track, TrackBatchRequest, TrackListQuery, UpdateProfileRequest,
+    UserListenRule, Waveform,
 };
 use reqwest::{Method, RequestBuilder, Response, StatusCode, Url, header};
 use serde::de::DeserializeOwned;
@@ -402,6 +402,18 @@ impl Client {
     pub async fn start_scan(&self, library_id: Id) -> Result<Option<ScanStatus>, SdkError> {
         let path = format!("/libraries/{library_id}/scan");
         self.data(self.request(Method::POST, &path)).await
+    }
+
+    /// Starts a scan that may mark any share of the library missing; admins only.
+    ///
+    /// # Errors
+    ///
+    /// [`SdkError::Api`] with status 403 for non-admins, [`SdkError::NotFound`] for unknown libraries.
+    pub async fn start_scan_anyway(&self, library_id: Id) -> Result<Option<ScanStatus>, SdkError> {
+        let path = format!("/libraries/{library_id}/scan");
+        let query = StartScanQuery { force: true };
+        self.data(self.request(Method::POST, &path).query(&query))
+            .await
     }
 
     /// The latest scan of a library, `None` if none ran since the server started; admins only.

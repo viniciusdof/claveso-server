@@ -162,6 +162,7 @@ pub struct ScanSettings {
     /// Minutes between scans of every library, starting at boot; 0 turns them off.
     pub interval_minutes: u32,
     pub missing_track_days: u32,
+    pub max_missing_percent: u32,
 }
 
 impl Default for ScanSettings {
@@ -169,6 +170,7 @@ impl Default for ScanSettings {
         Self {
             interval_minutes: 60,
             missing_track_days: 0,
+            max_missing_percent: 50,
         }
     }
 }
@@ -177,6 +179,11 @@ impl ScanSettings {
     #[must_use]
     pub fn interval(&self) -> Option<Duration> {
         (self.interval_minutes > 0).then(|| Duration::from_mins(u64::from(self.interval_minutes)))
+    }
+
+    #[must_use]
+    pub fn missing_guard(&self) -> Option<u32> {
+        (self.max_missing_percent < 100).then_some(self.max_missing_percent)
     }
 
     #[must_use]
@@ -309,6 +316,7 @@ pub enum SettingKey {
     MaxTranscodesPerUser,
     ScanIntervalMinutes,
     MissingTrackDays,
+    MaxMissingPercent,
     ArtistSeparators,
     RoleSeparators,
     GenreSeparators,
@@ -326,7 +334,7 @@ pub enum SettingKey {
 }
 
 impl SettingKey {
-    pub const ALL: [Self; 24] = [
+    pub const ALL: [Self; 25] = [
         Self::MinPasswordChars,
         Self::SignInAttemptsPerMinute,
         Self::WebSignInIdleMinutes,
@@ -337,6 +345,7 @@ impl SettingKey {
         Self::MaxTranscodesPerUser,
         Self::ScanIntervalMinutes,
         Self::MissingTrackDays,
+        Self::MaxMissingPercent,
         Self::ArtistSeparators,
         Self::RoleSeparators,
         Self::GenreSeparators,
@@ -367,6 +376,7 @@ impl SettingKey {
             Self::MaxTranscodesPerUser => "streaming.max_transcodes_per_user",
             Self::ScanIntervalMinutes => "scan.interval_minutes",
             Self::MissingTrackDays => "scan.missing_track_days",
+            Self::MaxMissingPercent => "scan.max_missing_percent",
             Self::ArtistSeparators => "tags.artist_separators",
             Self::RoleSeparators => "tags.role_separators",
             Self::GenreSeparators => "tags.genre_separators",
@@ -413,6 +423,7 @@ impl SettingKey {
             Self::MaxTranscodesPerUser => settings.streaming.max_transcodes_per_user.get().into(),
             Self::ScanIntervalMinutes => settings.scan.interval_minutes.into(),
             Self::MissingTrackDays => settings.scan.missing_track_days.into(),
+            Self::MaxMissingPercent => settings.scan.max_missing_percent.into(),
             Self::ArtistSeparators => tags.artist_separators.clone().into(),
             Self::RoleSeparators => tags.role_separators.clone().into(),
             Self::GenreSeparators => tags.genre_separators.clone().into(),
@@ -457,13 +468,8 @@ impl SettingKey {
             Self::HistoryRetentionDays => settings.history.retention_days = parse(value)?,
             Self::AnalysisWorkers => settings.analysis.workers = parse(value)?,
             Self::ListenMinTrackMs => settings.listens.min_track_ms = parse(value)?,
-            Self::ListenPercent => {
-                let percent: u32 = parse(value)?;
-                if !(1..=100).contains(&percent) {
-                    return Err("must be 1 to 100".to_owned());
-                }
-                settings.listens.percent = percent;
-            }
+            Self::MaxMissingPercent => settings.scan.max_missing_percent = percent(value)?,
+            Self::ListenPercent => settings.listens.percent = percent(value)?,
             Self::ListenMaxMs => settings.listens.max_ms = parse(value)?,
             Self::LyricsMissTtlDays => settings.lyrics.miss_ttl_days = parse(value)?,
             Self::BackupIntervalHours => settings.backup.interval_hours = parse(value)?,
@@ -477,6 +483,14 @@ impl SettingKey {
         }
         Ok(())
     }
+}
+
+fn percent(value: Value) -> Result<u32, String> {
+    let percent: u32 = parse(value)?;
+    if !(1..=100).contains(&percent) {
+        return Err("must be 1 to 100".to_owned());
+    }
+    Ok(percent)
 }
 
 fn parse<T: DeserializeOwned>(value: Value) -> Result<T, String> {
@@ -982,9 +996,27 @@ mod tests {
     fn zero_scan_interval_turns_scheduling_off() {
         let scan = ScanSettings {
             interval_minutes: 0,
-            missing_track_days: 0,
+            ..ScanSettings::default()
         };
         assert_eq!(scan.interval(), None);
+    }
+
+    #[test]
+    fn the_missing_guard_is_on_below_one_hundred_percent() {
+        assert_eq!(ScanSettings::default().missing_guard(), Some(50));
+        let off = ScanSettings {
+            max_missing_percent: 100,
+            ..ScanSettings::default()
+        };
+        assert_eq!(off.missing_guard(), None);
+        let mut settings = Settings::default();
+        for rejected in [0, 101] {
+            assert!(
+                SettingKey::MaxMissingPercent
+                    .write(&mut settings, rejected.into())
+                    .is_err()
+            );
+        }
     }
 
     #[test]

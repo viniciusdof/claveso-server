@@ -43,7 +43,7 @@ pub use history::{
 };
 pub use id::Id;
 pub use info::{HealthResponse, HealthStatus, ServerFeatures, ServerInfo, TranscodeProfile};
-pub use library::{Library, ScanReport, ScanStatus};
+pub use library::{Library, ScanReport, ScanStatus, StartScanQuery};
 pub use listen::{ListenRule, SetListenRule, UserListenRule};
 pub use playlist::{
     Condition, CreatePlaylistRequest, DateMatch, IdMatch, NumberMatch, Playlist, PlaylistDetail,

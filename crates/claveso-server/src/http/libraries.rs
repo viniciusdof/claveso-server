@@ -1,8 +1,8 @@
 use axum::Json;
-use axum::extract::rejection::PathRejection;
-use axum::extract::{Path, State};
+use axum::extract::rejection::{PathRejection, QueryRejection};
+use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
-use claveso_protocol::{ApiErrorResponse, ApiResponse, Id, Library, ScanStatus};
+use claveso_protocol::{ApiErrorResponse, ApiResponse, Id, Library, ScanStatus, StartScanQuery};
 
 use crate::auth::AuthUser;
 use crate::http::error::HttpError;
@@ -57,10 +57,10 @@ pub async fn list(
     path = "/api/v1/libraries/{id}/scan",
     operation_id = "startLibraryScan",
     summary = "Scan a library",
-    description = "Starts a scan unless one is already running, and returns its status. Admins only.",
+    description = "Starts a scan unless one is already running, and returns its status. The scan stops instead of marking more than `scan.max_missing_percent` of the tracks missing at once, which is what an unmounted share looks like; `force=true` skips that check. Admins only.",
     tag = "library",
     security(("bearer_auth" = [])),
-    params(("id" = Id, Path, description = "Library id")),
+    params(("id" = Id, Path, description = "Library id"), StartScanQuery),
     responses(
         (status = 202, description = "Scan running", body = ApiResponse<Option<ScanStatus>>),
         (status = 400, description = "Malformed id", body = ApiErrorResponse),
@@ -73,9 +73,11 @@ pub async fn start_scan(
     State(state): State<AppState>,
     user: AuthUser,
     id: Result<Path<Id>, PathRejection>,
+    params: Result<Query<StartScanQuery>, QueryRejection>,
 ) -> Result<(StatusCode, Json<ApiResponse<Option<ScanStatus>>>), HttpError> {
+    let Query(params) = params?;
     let id = admin_library(&state, &user, id).await?;
-    let _started = state.scanner().start(id);
+    let _started = state.scanner().start(id, params.force);
     let status = state.scanner().status(id);
     Ok((StatusCode::ACCEPTED, Json(ApiResponse::new(status))))
 }
@@ -237,6 +239,10 @@ mod tests {
         let (status, body) = send("POST", scan.clone(), &root).await;
         assert_eq!(status, axum::http::StatusCode::ACCEPTED);
         assert!(body["data"]["state"].is_string(), "{body}");
+        let (status, body) = send("POST", format!("{scan}?force=true"), &root).await;
+        assert_eq!(status, axum::http::StatusCode::ACCEPTED, "{body}");
+        let (status, body) = send("POST", format!("{scan}?force=soon"), &root).await;
+        assert_eq!(status, axum::http::StatusCode::BAD_REQUEST, "{body}");
         let (status, body) = send("GET", scan, &root).await;
         assert_eq!(status, axum::http::StatusCode::OK);
         assert!(body["data"]["state"].is_string(), "{body}");

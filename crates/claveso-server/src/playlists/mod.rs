@@ -1,4 +1,6 @@
 use std::collections::{HashMap, HashSet};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{Duration, Instant};
 
 use claveso_protocol::limits::{MAX_PLAYLIST_LEN, MAX_PLAYLIST_NAME_CHARS, MAX_PLAYLIST_OPS};
 use claveso_protocol::{
@@ -9,9 +11,13 @@ use sqlx_otel::QueryAnnotateExt as _;
 use thiserror::Error;
 
 use crate::catalog::{CatalogService, PageRequest};
-use crate::db::{ClockMovedBack, Database, Tx, now_ms};
+use crate::db::{BudgetError, ClockMovedBack, Database, Tx, now_ms};
+use crate::metrics::Metrics;
 
+mod cache;
 mod smart;
+
+const SMART_BUDGET: Duration = Duration::from_secs(5);
 
 #[derive(Debug, Error)]
 pub enum PlaylistError {
@@ -36,6 +42,9 @@ pub enum PlaylistError {
     #[error("{0}")]
     InvalidRules(String),
 
+    #[error("the rules took longer than {0:?} to evaluate; narrow them")]
+    TooSlow(Duration),
+
     #[error("database error: {0}")]
     Database(#[from] sqlx::Error),
 
@@ -58,16 +67,48 @@ struct Stored {
     updated_at: i64,
 }
 
-#[derive(Debug, Clone)]
+impl From<BudgetError> for PlaylistError {
+    fn from(err: BudgetError) -> Self {
+        match err {
+            BudgetError::Exceeded(budget) => Self::TooSlow(budget),
+            BudgetError::Database(err) => Self::Database(err),
+        }
+    }
+}
+
+#[derive(Clone)]
 pub struct PlaylistService {
     db: Database,
     catalog: CatalogService,
+    metrics: Metrics,
+    cache: Arc<Mutex<cache::SmartCache>>,
+    budget: Duration,
+}
+
+impl std::fmt::Debug for PlaylistService {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PlaylistService")
+            .field("db", &self.db)
+            .finish_non_exhaustive()
+    }
 }
 
 impl PlaylistService {
     #[must_use]
-    pub fn new(db: Database, catalog: CatalogService) -> Self {
-        Self { db, catalog }
+    pub fn new(db: Database, catalog: CatalogService, metrics: Metrics) -> Self {
+        Self {
+            db,
+            catalog,
+            metrics,
+            cache: Arc::default(),
+            budget: SMART_BUDGET,
+        }
+    }
+
+    #[cfg(test)]
+    fn with_budget(mut self, budget: Duration) -> Self {
+        self.budget = budget;
+        self
     }
 
     #[tracing::instrument(skip(self), err(level = "info"))]
@@ -121,12 +162,12 @@ impl PlaylistService {
         &self,
         user_id: i64,
         playlist_id: i64,
-    ) -> Result<Option<PlaylistDetail>, sqlx::Error> {
+    ) -> Result<Option<PlaylistDetail>, PlaylistError> {
         let Some((row, mut ids)) = self.fetch(user_id, playlist_id).await? else {
             return Ok(None);
         };
         if let Some(rules) = &row.rules {
-            ids = self.evaluate(user_id, &rules.0).await?;
+            ids = self.evaluate(user_id, &rules.0).await?.to_vec();
         }
         let available: HashMap<Id, claveso_protocol::Track> = self
             .catalog
@@ -329,16 +370,70 @@ impl PlaylistService {
         Ok(deleted.rows_affected() > 0)
     }
 
-    #[tracing::instrument(skip(self, rules), fields(matched), err(level = "info"))]
-    async fn evaluate(&self, user_id: i64, rules: &SmartRules) -> Result<Vec<i64>, sqlx::Error> {
-        let mut query = smart::query(rules, user_id, now_ms());
-        let matched: Vec<i64> = query
-            .build_query_scalar()
-            .with_operation("SELECT", "tracks")
-            .fetch_all(self.db.pool())
-            .await?;
-        tracing::Span::current().record("matched", matched.len());
-        Ok(matched)
+    #[tracing::instrument(skip(self, rules), fields(matched, cache), err(level = "info"))]
+    async fn evaluate(
+        &self,
+        user_id: i64,
+        rules: &SmartRules,
+    ) -> Result<Arc<[i64]>, PlaylistError> {
+        let stamp = self.stamp(user_id).await?;
+        let key = serde_json::to_string(rules)
+            .ok()
+            .map(|rules| cache::Key { user_id, rules });
+        let span = tracing::Span::current();
+        let cached = key.as_ref().and_then(|key| {
+            self.cache
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .get(key, stamp, Instant::now())
+        });
+        if let Some(ids) = cached {
+            span.record("cache", "hit");
+            span.record("matched", ids.len());
+            self.metrics.smart_playlist("hit");
+            return Ok(ids);
+        }
+        span.record("cache", "miss");
+        let query = smart::query(rules, user_id, now_ms());
+        let ids: Arc<[i64]> = match self.db.fetch_ids_within(query, self.budget).await {
+            Ok(ids) => ids.into(),
+            Err(err) => {
+                if matches!(err, BudgetError::Exceeded(_)) {
+                    self.metrics.smart_playlist("too_slow");
+                }
+                return Err(err.into());
+            }
+        };
+        span.record("matched", ids.len());
+        self.metrics.smart_playlist("miss");
+        if let Some(key) = key {
+            self.cache
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .put(
+                    key,
+                    stamp,
+                    smart::time_dependent(rules),
+                    Arc::clone(&ids),
+                    Instant::now(),
+                );
+        }
+        Ok(ids)
+    }
+
+    async fn stamp(&self, user_id: i64) -> Result<cache::Stamp, sqlx::Error> {
+        let row = sqlx::query!(
+            r#"SELECT (SELECT value FROM generations WHERE scope = 0) AS "catalog!: i64",
+                      COALESCE((SELECT value FROM generations WHERE scope = ?), 0) AS "user!: i64""#,
+            user_id
+        )
+        .with_operation("SELECT", "generations")
+        .fetch_one(self.db.pool())
+        .await?;
+        Ok(cache::Stamp {
+            catalog: row.catalog,
+            user: row.user,
+        })
     }
 }
 
@@ -619,7 +714,8 @@ mod tests {
                 .unwrap();
             ids.push((id, Id::from(track)));
         }
-        let service = PlaylistService::new(db.clone(), CatalogService::new(db.clone()));
+        let service =
+            PlaylistService::new(db.clone(), CatalogService::new(db.clone()), Metrics::new());
         Fixture {
             _dir: dir,
             db,

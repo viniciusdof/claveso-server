@@ -37,6 +37,9 @@ pub enum ScanError {
     #[error("scan cancelled")]
     Cancelled,
 
+    #[error("stopped before marking {missing} of {present} tracks missing at once")]
+    TooManyMissing { missing: u64, present: u64 },
+
     #[error("database error: {0}")]
     Database(#[from] sqlx::Error),
 
@@ -88,6 +91,7 @@ pub async fn scan_library(
     db: &Database,
     library: &Library,
     rules: &TagRules,
+    missing_guard: Option<u32>,
     cancel: &CancellationToken,
     progress: impl Fn(ScanReport),
 ) -> Result<ScanReport, ScanError> {
@@ -104,12 +108,9 @@ pub async fn scan_library(
     let unreadable_dirs = count(walked.unreadable.len());
     let mut walked = walked;
     let files = std::mem::take(&mut walked.files);
-    let plan = plan(
-        files,
-        &walked.unreadable,
-        existing(db, library.id).await?,
-        reread_all,
-    );
+    let existing = existing(db, library.id).await?;
+    let present = count(existing.iter().filter(|row| !row.missing).count());
+    let plan = plan(files, &walked.unreadable, existing, reread_all);
     let mut report = ScanReport {
         found: total,
         unchanged: plan.unchanged,
@@ -133,50 +134,29 @@ pub async fn scan_library(
         touched_artists: HashSet::new(),
     };
 
-    for batch in plan.read.chunks(BATCH) {
-        if cancel.is_cancelled() {
-            return Err(ScanError::Cancelled);
-        }
-        let batch_span = tracing::info_span!("scan.batch", files = batch.len());
-        async {
-            let read = read_batch(batch, &rules).await?;
-            let mut tx = db.begin_write().await?;
-            for ((file, same_path), tags) in batch.iter().zip(read) {
-                report.pending -= 1;
-                let tags = match tags {
-                    Ok(tags) => tags,
-                    Err(err) => {
-                        report.failed += 1;
-                        failures.push((file.relative_path.clone(), err.to_string()));
-                        continue;
-                    }
-                };
-                let moved_from = same_path
-                    .is_none()
-                    .then(|| take_vanished(&mut vanished, &tags.pid()))
-                    .flatten();
-                let target = same_path.as_ref().or(moved_from.as_ref());
-                if let Some(row) = target {
-                    cache.touched_albums.extend(row.album_id);
-                }
-                let target = target.map(|row| row.id);
-                write_track(&mut tx, &mut cache, library.id, file, &tags, target).await?;
-                match (same_path, &moved_from) {
-                    (Some(_), _) => report.updated += 1,
-                    (None, Some(_)) => report.moved += 1,
-                    (None, None) => report.added += 1,
-                }
-            }
-            if !cache.touched_artists.is_empty() {
-                let touched = id_list(cache.touched_artists.drain());
-                sync_artist_sort_names(&mut tx, touched).await?;
-            }
-            tx.commit().await?;
-            Ok::<_, ScanError>(())
-        }
-        .instrument(batch_span)
-        .await?;
-        progress(report);
+    read_batches(
+        db,
+        library.id,
+        &rules,
+        cancel,
+        plan.read,
+        &mut vanished,
+        &mut cache,
+        &mut report,
+        &mut failures,
+        &progress,
+    )
+    .await?;
+
+    let missing = count(
+        vanished
+            .values()
+            .flatten()
+            .filter(|row| !row.missing)
+            .count(),
+    );
+    if missing_guard.is_some_and(|percent| too_many_missing(missing, present, percent)) {
+        return Err(ScanError::TooManyMissing { missing, present });
     }
 
     reconcile(
@@ -194,6 +174,75 @@ pub async fn scan_library(
 
     progress(report);
     Ok(report)
+}
+
+fn too_many_missing(missing: u64, present: u64, percent: u32) -> bool {
+    missing.saturating_mul(100) > present.saturating_mul(u64::from(percent))
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "splitting the scan pass would only trade one signature for a context struct"
+)]
+async fn read_batches(
+    db: &Database,
+    library_id: i64,
+    rules: &Arc<TagRules>,
+    cancel: &CancellationToken,
+    files: Vec<(FoundFile, Option<Existing>)>,
+    vanished: &mut HashMap<String, Vec<Existing>>,
+    cache: &mut Cache,
+    report: &mut ScanReport,
+    failures: &mut Vec<(String, String)>,
+    progress: &impl Fn(ScanReport),
+) -> Result<(), ScanError> {
+    for batch in files.chunks(BATCH) {
+        if cancel.is_cancelled() {
+            return Err(ScanError::Cancelled);
+        }
+        let batch_span = tracing::info_span!("scan.batch", files = batch.len());
+        async {
+            let read = read_batch(batch, rules).await?;
+            let mut tx = db.begin_write().await?;
+            for ((file, same_path), tags) in batch.iter().zip(read) {
+                report.pending -= 1;
+                let tags = match tags {
+                    Ok(tags) => tags,
+                    Err(err) => {
+                        report.failed += 1;
+                        failures.push((file.relative_path.clone(), err.to_string()));
+                        continue;
+                    }
+                };
+                let moved_from = same_path
+                    .is_none()
+                    .then(|| take_vanished(vanished, &tags.pid()))
+                    .flatten();
+                let target = same_path.as_ref().or(moved_from.as_ref());
+                if let Some(row) = target {
+                    cache.touched_albums.extend(row.album_id);
+                }
+                let target = target.map(|row| row.id);
+                write_track(&mut tx, cache, library_id, file, &tags, target).await?;
+                match (same_path, &moved_from) {
+                    (Some(_), _) => report.updated += 1,
+                    (None, Some(_)) => report.moved += 1,
+                    (None, None) => report.added += 1,
+                }
+            }
+            if !cache.touched_artists.is_empty() {
+                let touched = id_list(cache.touched_artists.drain());
+                sync_artist_sort_names(&mut tx, touched).await?;
+            }
+            tx.commit().await?;
+            Ok::<_, ScanError>(())
+        }
+        .instrument(batch_span)
+        .await?;
+        progress(*report);
+    }
+
+    Ok(())
 }
 
 async fn walk_in_background(root: PathBuf, cancel: CancellationToken) -> Result<Walk, ScanError> {
@@ -1669,6 +1718,7 @@ mod tests {
             &db,
             &library,
             &TagRules::default(),
+            None,
             &CancellationToken::new(),
             |_| {},
         )
@@ -1678,6 +1728,94 @@ mod tests {
         assert_eq!(
             count(&db, "SELECT COUNT(*) FROM tracks WHERE missing_at IS NULL").await,
             1
+        );
+    }
+
+    async fn guarded(
+        db: &Database,
+        library: &Library,
+        percent: u32,
+    ) -> Result<ScanReport, ScanError> {
+        scan_library(
+            db,
+            library,
+            &TagRules::default(),
+            Some(percent),
+            &CancellationToken::new(),
+            |_| {},
+        )
+        .await
+    }
+
+    #[tokio::test]
+    async fn an_empty_mount_stops_the_scan_before_anything_goes_missing() {
+        let dir = TempDir::new();
+        let root = PathBuf::from(dir.child("music"));
+        for path in ["a/01.flac", "a/02.flac", "b/01.flac"] {
+            put(&root, path, "silence.flac", &[(ItemKey::TrackTitle, path)]);
+        }
+        let (db, library) = library(&root).await;
+        scan(&db, &library).await;
+
+        std::fs::remove_dir_all(&root).unwrap();
+        std::fs::create_dir(&root).unwrap();
+        let err = guarded(&db, &library, 50).await.unwrap_err();
+        assert!(
+            matches!(
+                err,
+                ScanError::TooManyMissing {
+                    missing: 3,
+                    present: 3
+                }
+            ),
+            "{err}"
+        );
+        assert_eq!(
+            count(&db, "SELECT COUNT(*) FROM tracks WHERE missing_at IS NULL").await,
+            3,
+            "an unmounted share is a readable empty folder"
+        );
+
+        let report = scan(&db, &library).await;
+        assert_eq!(report.missing, 3, "an unguarded scan marks them missing");
+    }
+
+    #[tokio::test]
+    async fn the_guard_counts_only_tracks_that_would_really_go_missing() {
+        let dir = TempDir::new();
+        let root = PathBuf::from(dir.child("music"));
+        for path in ["a/01.flac", "a/02.flac", "a/03.flac", "b/01.flac"] {
+            put(&root, path, "silence.flac", &[(ItemKey::TrackTitle, path)]);
+        }
+        let (db, library) = library(&root).await;
+        scan(&db, &library).await;
+
+        std::fs::rename(root.join("a"), root.join("moved")).unwrap();
+        let report = guarded(&db, &library, 50).await.unwrap();
+        assert_eq!((report.moved, report.missing), (3, 0), "{report:?}");
+
+        std::fs::remove_file(root.join("b/01.flac")).unwrap();
+        std::fs::remove_file(root.join("moved/01.flac")).unwrap();
+        let report = guarded(&db, &library, 50).await.unwrap();
+        assert_eq!(report.missing, 2, "exactly half is not more than half");
+
+        std::fs::remove_file(root.join("moved/02.flac")).unwrap();
+        let report = guarded(&db, &library, 50).await.unwrap();
+        assert_eq!(
+            report.missing, 1,
+            "already missing tracks do not count again"
+        );
+    }
+
+    #[test]
+    fn the_guard_trips_only_above_the_share() {
+        assert!(!too_many_missing(0, 0, 1));
+        assert!(!too_many_missing(5, 10, 50));
+        assert!(too_many_missing(6, 10, 50));
+        assert!(!too_many_missing(10, 10, 100));
+        assert!(
+            !too_many_missing(u64::MAX, u64::MAX, 99),
+            "saturates instead of wrapping"
         );
     }
 
@@ -1826,7 +1964,7 @@ mod tests {
         let cancel = CancellationToken::new();
         cancel.cancel();
 
-        let err = scan_library(&db, &library, &TagRules::default(), &cancel, |_| {})
+        let err = scan_library(&db, &library, &TagRules::default(), None, &cancel, |_| {})
             .await
             .unwrap_err();
         assert!(matches!(err, ScanError::Cancelled), "{err}");
@@ -2040,9 +2178,16 @@ mod tests {
         let run = |rules: TagRules| {
             let (db, library) = (db.clone(), library.clone());
             async move {
-                scan_library(&db, &library, &rules, &CancellationToken::new(), |_| {})
-                    .await
-                    .unwrap()
+                scan_library(
+                    &db,
+                    &library,
+                    &rules,
+                    None,
+                    &CancellationToken::new(),
+                    |_| {},
+                )
+                .await
+                .unwrap()
             }
         };
 
@@ -2340,11 +2485,18 @@ mod tests {
         let (db, library) = library(&root).await;
         let cancel = CancellationToken::new();
 
-        let err = scan_library(&db, &library, &TagRules::default(), &cancel, |report| {
-            if report.added > 0 {
-                cancel.cancel();
-            }
-        })
+        let err = scan_library(
+            &db,
+            &library,
+            &TagRules::default(),
+            None,
+            &cancel,
+            |report| {
+                if report.added > 0 {
+                    cancel.cancel();
+                }
+            },
+        )
         .await
         .unwrap_err();
         assert!(matches!(err, ScanError::Cancelled), "{err}");

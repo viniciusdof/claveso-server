@@ -49,6 +49,7 @@ pub enum ScanOutcome {
     Completed,
     Failed,
     Cancelled,
+    Stopped,
 }
 
 /// Instruments come from the global meter provider, a no-op until telemetry is initialized.
@@ -72,6 +73,7 @@ pub struct Metrics {
     connect_jam: opentelemetry::metrics::Counter<u64>,
     history: opentelemetry::metrics::Counter<u64>,
     playlist_edits: opentelemetry::metrics::Counter<u64>,
+    smart_playlists: opentelemetry::metrics::Counter<u64>,
     settings_updates: opentelemetry::metrics::Counter<u64>,
     favorites: opentelemetry::metrics::Counter<u64>,
     connector_requests: opentelemetry::metrics::Counter<u64>,
@@ -186,6 +188,10 @@ impl Metrics {
                 .u64_counter("claveso.playlists.edits")
                 .with_description("Playlist edit requests, by result")
                 .build(),
+            smart_playlists: meter
+                .u64_counter("claveso.playlists.smart.evaluations")
+                .with_description("Smart playlist evaluations, by cache result")
+                .build(),
             favorites: meter
                 .u64_counter("claveso.favorites.changes")
                 .with_description("Favorites added or removed, by kind and action")
@@ -268,6 +274,7 @@ impl Metrics {
             ScanOutcome::Completed => "completed",
             ScanOutcome::Failed => "failed",
             ScanOutcome::Cancelled => "cancelled",
+            ScanOutcome::Stopped => "stopped",
         };
         self.scan_duration.record(
             elapsed.as_secs_f64(),
@@ -448,6 +455,16 @@ impl Metrics {
             1,
             &[opentelemetry::KeyValue::new(
                 "claveso.playlists.result",
+                result,
+            )],
+        );
+    }
+
+    pub fn smart_playlist(&self, result: &'static str) {
+        self.smart_playlists.add(
+            1,
+            &[opentelemetry::KeyValue::new(
+                "claveso.playlists.cache",
                 result,
             )],
         );

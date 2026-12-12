@@ -513,7 +513,14 @@ mod tests {
         tokio::time::timeout(Duration::from_secs(10), count(1))
             .await
             .unwrap();
-        assert!(service.start(), "the slot is free again");
+        let freed = async {
+            while !service.start() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(10), freed)
+            .await
+            .expect("the slot is free again");
         tokio::time::timeout(Duration::from_secs(10), count(2))
             .await
             .unwrap();

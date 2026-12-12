@@ -1,7 +1,7 @@
 use std::fs::{File, OpenOptions, TryLockError};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use ferroid::generator::{AtomicSnowflakeGenerator, Poll};
 use ferroid::id::SnowflakeTwitterId;
@@ -9,7 +9,7 @@ use ferroid::time::{DirectClock, TWITTER_EPOCH};
 
 use sqlx::migrate::Migrator;
 use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions, SqliteSynchronous};
-use sqlx::{Sqlite, SqlitePool};
+use sqlx::{QueryBuilder, Sqlite, SqlitePool};
 use sqlx_otel::QueryAnnotateExt as _;
 
 use crate::error::DatabaseError;
@@ -90,9 +90,23 @@ impl ServerLock {
     }
 }
 
+const BUDGET_CHECK_OPS: i32 = 1_000;
+
+const SQLITE_INTERRUPT: &str = "9";
+
+#[derive(Debug, thiserror::Error)]
+pub enum BudgetError {
+    #[error("the query ran past its {0:?} budget")]
+    Exceeded(Duration),
+
+    #[error(transparent)]
+    Database(#[from] sqlx::Error),
+}
+
 #[derive(Clone)]
 pub struct Database {
     pool: sqlx_otel::Pool<Sqlite>,
+    raw: SqlitePool,
     ids: Arc<IdGenerator>,
 }
 
@@ -157,6 +171,7 @@ impl Database {
 
     async fn migrate(pool: SqlitePool) -> Result<Self, DatabaseError> {
         MIGRATOR.run(&pool).await?;
+        let raw = pool.clone();
         let pool = sqlx_otel::PoolBuilder::from(pool)
             .with_pool_name("claveso")
             .with_database("claveso")
@@ -164,6 +179,7 @@ impl Database {
         let ids = IdGenerator::new(0, DirectClock::with_epoch(TWITTER_EPOCH));
         Ok(Self {
             pool,
+            raw,
             ids: Arc::new(ids),
         })
     }
@@ -183,6 +199,39 @@ impl Database {
     #[must_use]
     pub fn pool(&self) -> &sqlx_otel::Pool<Sqlite> {
         &self.pool
+    }
+
+    pub async fn fetch_ids_within(
+        &self,
+        mut query: QueryBuilder<Sqlite>,
+        budget: Duration,
+    ) -> Result<Vec<i64>, BudgetError> {
+        let raw = self.raw.clone();
+        let task = tokio::spawn(async move {
+            let mut conn = raw.acquire().await?;
+            let deadline = Instant::now() + budget;
+            conn.lock_handle()
+                .await?
+                .set_progress_handler(BUDGET_CHECK_OPS, move || Instant::now() < deadline);
+            let result = query
+                .build_query_scalar::<i64>()
+                .fetch_all(&mut *conn)
+                .await;
+            conn.lock_handle().await?.remove_progress_handler();
+            result
+        });
+        match task.await.map_err(|_| sqlx::Error::WorkerCrashed)? {
+            Err(err)
+                if err
+                    .as_database_error()
+                    .and_then(sqlx::error::DatabaseError::code)
+                    .as_deref()
+                    == Some(SQLITE_INTERRUPT) =>
+            {
+                Err(BudgetError::Exceeded(budget))
+            }
+            result => Ok(result?),
+        }
     }
 
     pub async fn begin_write(&self) -> Result<Tx, sqlx::Error> {

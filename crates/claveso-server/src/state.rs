@@ -128,7 +128,7 @@ impl AppState {
                 metrics.clone(),
                 backup.clone(),
             ),
-            playlists: PlaylistService::new(db.clone(), catalog.clone()),
+            playlists: PlaylistService::new(db.clone(), catalog.clone(), metrics.clone()),
             lyrics,
             metadata,
             catalog,

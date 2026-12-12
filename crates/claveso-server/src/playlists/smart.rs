@@ -83,6 +83,10 @@ fn check_condition(condition: &Condition) -> Result<(), String> {
 
 /// Selects the ids of the matching tracks the user can play, in playlist order.
 pub(super) fn query(rules: &SmartRules, user_id: i64, now: i64) -> QueryBuilder<Sqlite> {
+    let budget = match rules.limit {
+        Some(SmartLimit::DurationMs(ms)) => Some(ms),
+        _ => None,
+    };
     let mut q = QueryBuilder::new(
         "WITH stats AS (
             SELECT track_id, SUM(kind = 'play') AS plays, SUM(kind = 'skip') AS skips,
@@ -90,11 +94,14 @@ pub(super) fn query(rules: &SmartRules, user_id: i64, now: i64) -> QueryBuilder<
             FROM history_entries WHERE track_id IS NOT NULL AND user_id = ",
     );
     q.push_bind(user_id);
-    // Materialized so random() is drawn once per track for both window functions.
+    q.push(if budget.is_some() {
+        // Materialized so random() is drawn once per track for both window functions.
+        " GROUP BY track_id), candidates AS MATERIALIZED ("
+    } else {
+        " GROUP BY track_id), candidates AS ("
+    });
     q.push(
-        " GROUP BY track_id),
-        candidates AS MATERIALIZED (
-            SELECT t.id, t.duration_ms, t.title, t.artist_tag AS artist,
+        "SELECT t.id, t.duration_ms, t.title, t.artist_tag AS artist,
                    COALESCE(al.sort_title, al.title) AS album, t.album_id,
                    t.disc_number AS disc, t.track_number AS track_no,
                    CAST(substr(al.release_date, 1, 4) AS INTEGER) AS year,
@@ -116,6 +123,17 @@ pub(super) fn query(rules: &SmartRules, user_id: i64, now: i64) -> QueryBuilder<
             WHERE t.missing_at IS NULL AND ",
     );
     push_rule(&mut q, &rules.matches, now);
+    let cap = match rules.limit {
+        Some(SmartLimit::Tracks(tracks)) => i64::from(tracks),
+        _ => i64::MAX,
+    }
+    .min(i64::try_from(MAX_PLAYLIST_LEN).unwrap_or(i64::MAX));
+    let Some(ms) = budget else {
+        q.push(") SELECT id FROM candidates ORDER BY ");
+        push_order(&mut q, rules);
+        q.push(" LIMIT ").push_bind(cap);
+        return q;
+    };
     q.push(
         "),
         ranked AS (
@@ -124,17 +142,25 @@ pub(super) fn query(rules: &SmartRules, user_id: i64, now: i64) -> QueryBuilder<
     );
     push_order(&mut q, rules);
     q.push(")) SELECT id FROM ranked WHERE n <= ");
-    let cap = match rules.limit {
-        Some(SmartLimit::Tracks(tracks)) => i64::from(tracks),
-        _ => i64::MAX,
-    };
-    q.push_bind(cap.min(i64::try_from(MAX_PLAYLIST_LEN).unwrap_or(i64::MAX)));
-    if let Some(SmartLimit::DurationMs(ms)) = rules.limit {
-        q.push(" AND running <= ");
-        q.push_bind(ms);
-    }
+    q.push_bind(cap);
+    q.push(" AND running <= ").push_bind(ms);
     q.push(" ORDER BY n");
     q
+}
+
+pub(super) fn time_dependent(rules: &SmartRules) -> bool {
+    rules.sort.iter().any(|key| key.by == SortBy::Random) || relative(&rules.matches)
+}
+
+fn relative(rule: &Rule) -> bool {
+    match rule {
+        Rule::All(rules) | Rule::Any(rules) => rules.iter().any(relative),
+        Rule::Not(rule) => relative(rule),
+        Rule::Where(Condition::AddedAt(date) | Condition::LastPlayedAt(date)) => {
+            matches!(date, DateMatch::InLast { .. } | DateMatch::NotInLast { .. })
+        }
+        Rule::Where(_) => false,
+    }
 }
 
 fn push_order(q: &mut QueryBuilder<Sqlite>, rules: &SmartRules) {
@@ -435,7 +461,11 @@ mod tests {
         }
 
         record_plays(&db, alice, bob).await;
-        let service = PlaylistService::new(db.clone(), CatalogService::new(db.clone()));
+        let service = PlaylistService::new(
+            db.clone(),
+            CatalogService::new(db.clone()),
+            crate::metrics::Metrics::new(),
+        );
         Fixture {
             _dir: dir,
             db,
@@ -795,6 +825,255 @@ mod tests {
                 .await,
             Err(PlaylistError::InvalidRules(_))
         ));
+    }
+
+    async fn exec(db: &Database, sql: &'static str, binds: &[i64]) {
+        let mut query = sqlx::query(sql);
+        for bind in binds {
+            query = query.bind(bind);
+        }
+        query.execute(db.pool()).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn cached_results_follow_every_change_that_can_alter_them() {
+        let f = fixture().await;
+        let rules = json!({"match": {"any": [
+            {"where": {"field": "favorite"}},
+            {"where": {"field": "title", "op": "starts_with", "value": "Renamed"}},
+            {"where": {"field": "plays", "op": "greater_than", "value": 0}}
+        ]}});
+        let id = f
+            .service
+            .create(
+                f.alice,
+                "Smart",
+                &[],
+                Some(&serde_json::from_value(rules).unwrap()),
+            )
+            .await
+            .unwrap()
+            .playlist
+            .id
+            .get();
+        let titles = || async {
+            let mut titles: Vec<String> = f
+                .service
+                .get(f.alice, id)
+                .await
+                .unwrap()
+                .unwrap()
+                .entries
+                .into_iter()
+                .map(|entry| entry.track.unwrap().title)
+                .collect();
+            titles.sort();
+            titles
+        };
+        assert_eq!(titles().await, ["Blue Train", "So What"]);
+
+        exec(
+            &f.db,
+            "INSERT INTO favorites (user_id, kind, target_id, created_at)
+             SELECT ?, 'track', id, 0 FROM tracks WHERE title = 'Paranoid'",
+            &[f.alice],
+        )
+        .await;
+        assert_eq!(titles().await, ["Blue Train", "Paranoid", "So What"]);
+
+        exec(
+            &f.db,
+            "UPDATE tracks SET title = 'Renamed' WHERE title = '50%_off'",
+            &[],
+        )
+        .await;
+        assert_eq!(
+            titles().await,
+            ["Blue Train", "Paranoid", "Renamed", "So What"]
+        );
+
+        exec(
+            &f.db,
+            "DELETE FROM history_entries WHERE user_id = ?",
+            &[f.alice],
+        )
+        .await;
+        assert_eq!(titles().await, ["Paranoid", "Renamed"]);
+
+        exec(
+            &f.db,
+            "DELETE FROM library_permissions WHERE user_id = ?",
+            &[f.alice],
+        )
+        .await;
+        assert_eq!(titles().await, Vec::<String>::new());
+    }
+
+    #[tokio::test]
+    async fn tag_and_delete_changes_invalidate_cached_results() {
+        let f = fixture().await;
+        let cases = [
+            (
+                json!({ "where": {"field": "album", "op": "is", "value": "Kind of Blue"} }),
+                "UPDATE albums SET title = 'Kind' WHERE title = 'Kind of Blue'",
+                vec!["So What"],
+                Vec::<&str>::new(),
+            ),
+            (
+                json!({ "where": {"field": "artist", "op": "is", "value": "Black Sabbath"} }),
+                "UPDATE artists SET name = 'Sabbath' WHERE name = 'Black Sabbath'",
+                vec!["Paranoid"],
+                Vec::<&str>::new(),
+            ),
+            (
+                json!({ "where": {"field": "genre", "op": "is", "value": "Rock"} }),
+                "DELETE FROM track_genres
+                 WHERE genre_id = (SELECT id FROM genres WHERE name = 'Rock')",
+                vec!["Paranoid", "50%_off"],
+                Vec::<&str>::new(),
+            ),
+            (
+                json!({ "all": [] }),
+                "DELETE FROM tracks WHERE title = '50%_off'",
+                vec!["Blue Train", "So What", "Paranoid", "50%_off"],
+                vec!["Blue Train", "So What", "Paranoid"],
+            ),
+        ];
+        for (matches, change, before, after) in cases {
+            let rules = json!({ "match": matches });
+            let id = f
+                .service
+                .create(
+                    f.alice,
+                    "Smart",
+                    &[],
+                    Some(&serde_json::from_value(rules).unwrap()),
+                )
+                .await
+                .unwrap()
+                .playlist
+                .id
+                .get();
+            let titles = || async {
+                f.service
+                    .get(f.alice, id)
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .entries
+                    .into_iter()
+                    .map(|entry| entry.track.unwrap().title)
+                    .collect::<Vec<_>>()
+            };
+            assert_eq!(titles().await, before, "{change}");
+            exec(&f.db, change, &[]).await;
+            assert_eq!(titles().await, after, "{change}");
+        }
+    }
+
+    #[tokio::test]
+    async fn an_unchanged_catalog_is_served_from_the_cache() {
+        let f = fixture().await;
+        let jazz = json!({"match": {"where": {"field": "title", "op": "is", "value": "So What"}}});
+        let id = f
+            .service
+            .create(
+                f.alice,
+                "Smart",
+                &[],
+                Some(&serde_json::from_value(jazz).unwrap()),
+            )
+            .await
+            .unwrap()
+            .playlist
+            .id
+            .get();
+        exec(&f.db, "DROP TRIGGER tracks_generation_update", &[]).await;
+        exec(
+            &f.db,
+            "UPDATE tracks SET title = 'Unseen' WHERE title = 'So What'",
+            &[],
+        )
+        .await;
+        let detail = f.service.get(f.alice, id).await.unwrap().unwrap();
+        assert_eq!(
+            detail.entries.len(),
+            1,
+            "without a generation bump the cached ids stand"
+        );
+    }
+
+    #[tokio::test]
+    async fn rules_past_the_time_budget_fail_instead_of_running_on() {
+        let f = fixture().await;
+        exec(
+            &f.db,
+            "WITH RECURSIVE n (i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 5000)
+             INSERT INTO history_entries
+                 (id, client_id, user_id, track_id, kind, started_at, listened_ms, created_at)
+             SELECT i, randomblob(16), ?, (SELECT MIN(id) FROM tracks), 'play', 0, 1, 0 FROM n",
+            &[f.alice],
+        )
+        .await;
+        let service = f.service.clone().with_budget(std::time::Duration::ZERO);
+        let all: SmartRules = serde_json::from_value(json!({"match": {"all": []}})).unwrap();
+        assert!(matches!(
+            service.create(f.alice, "Slow", &[], Some(&all)).await,
+            Err(PlaylistError::TooSlow(_))
+        ));
+        assert_eq!(
+            f.titles(json!({"match": {"all": []}})).await.len(),
+            4,
+            "the interrupted connection serves the next query normally"
+        );
+    }
+
+    #[tokio::test]
+    async fn play_counts_read_the_covering_history_index() {
+        let db = Database::open_in_memory().await.unwrap();
+        for rules in [
+            json!({"match": {"all": []}}),
+            json!({"match": {"all": []}, "limit": {"duration_ms": 1000}}),
+        ] {
+            let query = super::query(&serde_json::from_value(rules).unwrap(), 1, 0);
+            let plan: Vec<(i64, i64, i64, String)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+                "EXPLAIN QUERY PLAN {}",
+                query.sql().as_str()
+            )))
+            .fetch_all(db.pool())
+            .await
+            .unwrap();
+            assert!(
+                plan.iter().any(|(_, _, _, detail)| detail
+                    .contains("USING COVERING INDEX history_entries_user_track_idx")),
+                "{plan:#?}"
+            );
+        }
+    }
+
+    #[test]
+    fn only_clock_bound_rules_expire() {
+        for (json, expected) in [
+            (r#"{"match": {"all": []}}"#, false),
+            (
+                r#"{"match": {"all": []}, "sort": [{"by": "random"}]}"#,
+                true,
+            ),
+            (
+                r#"{"match": {"not": {"where": {"field": "added_at", "op": "in_last", "days": 3}}}}"#,
+                true,
+            ),
+            (
+                r#"{"match": {"any": [{"where": {"field": "last_played_at", "op": "not_in_last", "days": 3}}]}}"#,
+                true,
+            ),
+            (
+                r#"{"match": {"where": {"field": "added_at", "op": "before", "at": 0}}}"#,
+                false,
+            ),
+        ] {
+            assert_eq!(time_dependent(&rules(json)), expected, "{json}");
+        }
     }
 
     #[test]

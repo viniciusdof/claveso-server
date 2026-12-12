@@ -7,7 +7,7 @@ use claveso_protocol::{
     PlaylistDetail, PlaylistPatch,
 };
 
-use super::catalog::{found, page_request};
+use super::catalog::page_request;
 use crate::auth::AuthUser;
 use crate::http::error::{HttpError, field_error};
 use crate::playlists::PlaylistError;
@@ -36,6 +36,11 @@ impl From<PlaylistError> for HttpError {
             PlaylistError::InvalidRules(_) => {
                 Self::validation(vec![field_error("rules", "invalid", &message)])
             }
+            PlaylistError::TooSlow(_) => Self::new(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "smart_playlist_too_slow",
+                message,
+            ),
             PlaylistError::Database(err) => Self::internal(&err),
             PlaylistError::Clock(err) => Self::internal(&err),
         }
@@ -84,7 +89,8 @@ pub async fn list(
         (status = 201, description = "The new playlist", body = ApiResponse<PlaylistDetail>),
         (status = 400, description = "Malformed body", body = ApiErrorResponse),
         (status = 401, description = "Missing, invalid or revoked token", body = ApiErrorResponse),
-        (status = 422, description = "Invalid name or rules, more than 10000 tracks, a track that is not accessible, or both tracks and rules", body = ApiErrorResponse)
+        (status = 422, description = "Invalid name or rules, more than 10000 tracks, a track that is not accessible, or both tracks and rules", body = ApiErrorResponse),
+        (status = 503, description = "Saved, but the smart playlist's rules ran past the evaluation time budget", body = ApiErrorResponse)
     )
 )]
 pub async fn create(
@@ -118,7 +124,8 @@ pub async fn create(
         (status = 200, description = "The playlist", body = ApiResponse<PlaylistDetail>),
         (status = 400, description = "Malformed id", body = ApiErrorResponse),
         (status = 401, description = "Missing, invalid or revoked token", body = ApiErrorResponse),
-        (status = 404, description = "No such playlist of this user", body = ApiErrorResponse)
+        (status = 404, description = "No such playlist of this user", body = ApiErrorResponse),
+        (status = 503, description = "A smart playlist's rules ran past the evaluation time budget", body = ApiErrorResponse)
     )
 )]
 pub async fn get(
@@ -126,10 +133,12 @@ pub async fn get(
     user: AuthUser,
     id: Result<Path<Id>, PathRejection>,
 ) -> Result<Json<ApiResponse<PlaylistDetail>>, HttpError> {
-    found(
-        state.playlists().get(user.user_id, id?.0.get()).await,
-        "Playlist",
-    )
+    let detail = state
+        .playlists()
+        .get(user.user_id, id?.0.get())
+        .await?
+        .ok_or(PlaylistError::NotFound)?;
+    Ok(Json(ApiResponse::new(detail)))
 }
 
 #[utoipa::path(
@@ -149,7 +158,8 @@ pub async fn get(
         (status = 404, description = "No such playlist of this user", body = ApiErrorResponse),
         (status = 409, description = "The playlist changed since `revision`", body = ApiErrorResponse),
         (status = 415, description = "Not a JSON body", body = ApiErrorResponse),
-        (status = 422, description = "Invalid operation or result", body = ApiErrorResponse)
+        (status = 422, description = "Invalid operation or result", body = ApiErrorResponse),
+        (status = 503, description = "Saved, but the smart playlist's rules ran past the evaluation time budget", body = ApiErrorResponse)
     )
 )]
 pub async fn patch(
@@ -165,7 +175,9 @@ pub async fn patch(
         Ok(_) => "applied",
         Err(PlaylistError::Conflict) => "conflict",
         Err(PlaylistError::NotFound) => "not_found",
-        Err(PlaylistError::Database(_) | PlaylistError::Clock(_)) => "failed",
+        Err(PlaylistError::Database(_) | PlaylistError::Clock(_) | PlaylistError::TooSlow(_)) => {
+            "failed"
+        }
         Err(_) => "invalid",
     });
     Ok(Json(ApiResponse::new(result?)))

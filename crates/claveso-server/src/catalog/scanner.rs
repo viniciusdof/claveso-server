@@ -72,13 +72,13 @@ impl Scanner {
         }))
     }
 
-    /// Returns `false` when this library is already being scanned.
+    /// Returns `false` when this library is already being scanned; `force` skips the missing guard.
     #[must_use]
-    pub fn start(&self, library_id: i64) -> bool {
-        self.start_or_queue(library_id, false)
+    pub fn start(&self, library_id: i64, force: bool) -> bool {
+        self.start_or_queue(library_id, force, false)
     }
 
-    fn start_or_queue(&self, library_id: i64, queue_if_running: bool) -> bool {
+    fn start_or_queue(&self, library_id: i64, force: bool, queue_if_running: bool) -> bool {
         {
             let mut state = self.state();
             if matches!(
@@ -99,7 +99,7 @@ impl Scanner {
             );
         }
         let scanner = self.clone();
-        let scan = async move { scanner.run(library_id).await };
+        let scan = async move { scanner.run(library_id, force).await };
         self.0
             .tasks
             .spawn(scan.instrument(tracing::Span::current()));
@@ -190,7 +190,8 @@ impl Scanner {
             {
                 continue;
             }
-            let _started = self.start_or_queue(library.id, trigger == ScanTrigger::RulesChanged);
+            let _started =
+                self.start_or_queue(library.id, false, trigger == ScanTrigger::RulesChanged);
         }
     }
 
@@ -215,8 +216,13 @@ impl Scanner {
         .await?;
         let mut state = self.state();
         for row in rows {
-            if let Ok(status @ (ScanStatus::Finished { .. } | ScanStatus::Failed { .. })) =
-                serde_json::from_str::<ScanStatus>(&row.last_scan)
+            if let Ok(status) = serde_json::from_str::<ScanStatus>(&row.last_scan)
+                && matches!(
+                    status,
+                    ScanStatus::Finished { .. }
+                        | ScanStatus::Failed { .. }
+                        | ScanStatus::Stopped { .. }
+                )
             {
                 state.status.entry(row.library_id).or_insert(status);
             } else {
@@ -257,19 +263,26 @@ impl Scanner {
     }
 
     #[tracing::instrument(name = "scan", skip(self))]
-    async fn run(&self, library_id: i64) {
+    async fn run(&self, library_id: i64, force: bool) {
         let started = Instant::now();
-        let rules = self.0.settings.current().tags.clone();
+        let settings = Arc::clone(&self.0.settings.current());
         let result = match self.0.libraries.get(library_id).await {
             Ok(library) => {
-                scan_library(&self.0.db, &library, &rules, &self.0.cancel, |report| {
-                    if let Some(ScanStatus::Running {
-                        report: current, ..
-                    }) = self.state().status.get_mut(&library_id)
-                    {
-                        *current = report;
-                    }
-                })
+                scan_library(
+                    &self.0.db,
+                    &library,
+                    &settings.tags,
+                    settings.scan.missing_guard().filter(|_| !force),
+                    &self.0.cancel,
+                    |report| {
+                        if let Some(ScanStatus::Running {
+                            report: current, ..
+                        }) = self.state().status.get_mut(&library_id)
+                        {
+                            *current = report;
+                        }
+                    },
+                )
                 .await
             }
             Err(err) => {
@@ -299,6 +312,19 @@ impl Scanner {
                     duration_ms: i64::try_from(elapsed.as_millis()).unwrap_or(i64::MAX),
                 }
             }
+            Err(ScanError::TooManyMissing { missing, present }) => {
+                self.0.metrics.scan(ScanOutcome::Stopped, elapsed, None);
+                tracing::warn!(
+                    missing,
+                    present,
+                    "library scan stopped: too much of it would go missing"
+                );
+                ScanStatus::Stopped {
+                    missing,
+                    present,
+                    finished_at: now_ms(),
+                }
+            }
             Err(err) => {
                 let outcome = if matches!(err, ScanError::Cancelled) {
                     ScanOutcome::Cancelled
@@ -323,7 +349,7 @@ impl Scanner {
             state.rescan.remove(&library_id) && !self.0.cancel.is_cancelled()
         };
         if rescan {
-            let _started = self.start(library_id);
+            let _started = self.start(library_id, false);
         }
     }
 
@@ -416,13 +442,16 @@ mod tests {
     async fn runs_one_scan_per_library_and_keeps_the_result() {
         let (scanner, id, dir) = scanner_with_library().await;
 
-        assert!(scanner.start(id));
-        assert!(!scanner.start(id), "already running");
+        assert!(scanner.start(id, false));
+        assert!(!scanner.start(id, false), "already running");
         match finished(&scanner, id).await {
             ScanStatus::Finished { report, .. } => assert_eq!(report.added, 1, "{report:?}"),
             other => panic!("{other:?}"),
         }
-        assert!(scanner.start(id), "a finished library can be scanned again");
+        assert!(
+            scanner.start(id, false),
+            "a finished library can be scanned again"
+        );
 
         scanner.shutdown().await;
         drop(dir);
@@ -431,7 +460,7 @@ mod tests {
     #[tokio::test]
     async fn unknown_libraries_fail() {
         let (scanner, _, _dir) = scanner_with_library().await;
-        assert!(scanner.start(0));
+        assert!(scanner.start(0, false));
         assert!(matches!(
             finished(&scanner, 0).await,
             ScanStatus::Failed { .. }
@@ -514,7 +543,7 @@ mod tests {
         scanner.scan_all(ScanTrigger::RulesChanged).await;
         assert!(scanner.state().rescan.contains(&id));
 
-        scanner.run(id).await;
+        scanner.run(id, false).await;
         assert!(scanner.state().rescan.is_empty());
         assert!(
             matches!(scanner.status(id), Some(ScanStatus::Running { .. })),
@@ -530,18 +559,18 @@ mod tests {
         settings.scan.missing_track_days = 1;
         let (scanner, id, dir) = scanner_with(settings).await;
         std::fs::copy(fixture("silence.mp3"), dir.join("b.mp3")).unwrap();
-        assert!(scanner.start(id));
+        assert!(scanner.start(id, false));
         finished(&scanner, id).await;
 
         std::fs::remove_file(dir.join("a.flac")).unwrap();
-        assert!(scanner.start(id));
+        assert!(scanner.start(id, false));
         finished(&scanner, id).await;
         sqlx::query("UPDATE tracks SET missing_at = 1")
             .execute(scanner.0.db.pool())
             .await
             .unwrap();
 
-        assert!(scanner.start(id));
+        assert!(scanner.start(id, false));
         finished(&scanner, id).await;
 
         let tracks: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM tracks")
@@ -557,18 +586,18 @@ mod tests {
         let mut settings = Settings::default();
         settings.scan.missing_track_days = 1;
         let (scanner, id, dir) = scanner_with(settings).await;
-        assert!(scanner.start(id));
+        assert!(scanner.start(id, false));
         finished(&scanner, id).await;
 
         std::fs::remove_file(dir.join("a.flac")).unwrap();
-        assert!(scanner.start(id));
+        assert!(scanner.start(id, false));
         finished(&scanner, id).await;
         sqlx::query("UPDATE tracks SET missing_at = 1")
             .execute(scanner.0.db.pool())
             .await
             .unwrap();
 
-        assert!(scanner.start(id));
+        assert!(scanner.start(id, false));
         finished(&scanner, id).await;
 
         let tracks: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM tracks")
@@ -580,21 +609,58 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn the_default_setting_keeps_missing_tracks() {
+    async fn a_scan_that_would_empty_the_library_stops_until_forced() {
         let (scanner, id, dir) = scanner_with_library().await;
         std::fs::copy(fixture("silence.mp3"), dir.join("b.mp3")).unwrap();
-        assert!(scanner.start(id));
+        assert!(scanner.start(id, false));
         finished(&scanner, id).await;
 
         std::fs::remove_file(dir.join("a.flac")).unwrap();
-        assert!(scanner.start(id));
+        std::fs::remove_file(dir.join("b.mp3")).unwrap();
+        assert!(scanner.start(id, false));
+        let stopped = finished(&scanner, id).await;
+        assert!(
+            matches!(
+                stopped,
+                ScanStatus::Stopped {
+                    missing: 2,
+                    present: 2,
+                    ..
+                }
+            ),
+            "{stopped:?}"
+        );
+        let present: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM tracks WHERE missing_at IS NULL")
+                .fetch_one(scanner.0.db.pool())
+                .await
+                .unwrap();
+        assert_eq!(present, 2, "an unmounted folder marks nothing missing");
+
+        assert!(scanner.start(id, true));
+        match finished(&scanner, id).await {
+            ScanStatus::Finished { report, .. } => assert_eq!(report.missing, 2),
+            other => panic!("{other:?}"),
+        }
+        scanner.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn the_default_setting_keeps_missing_tracks() {
+        let (scanner, id, dir) = scanner_with_library().await;
+        std::fs::copy(fixture("silence.mp3"), dir.join("b.mp3")).unwrap();
+        assert!(scanner.start(id, false));
+        finished(&scanner, id).await;
+
+        std::fs::remove_file(dir.join("a.flac")).unwrap();
+        assert!(scanner.start(id, false));
         finished(&scanner, id).await;
         sqlx::query("UPDATE tracks SET missing_at = 1")
             .execute(scanner.0.db.pool())
             .await
             .unwrap();
 
-        assert!(scanner.start(id));
+        assert!(scanner.start(id, false));
         finished(&scanner, id).await;
 
         let tracks: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM tracks")
@@ -613,7 +679,7 @@ mod tests {
     #[tokio::test]
     async fn results_survive_a_restart_and_spare_fresh_libraries_at_boot() {
         let (scanner, id, _dir) = scanner_with_library().await;
-        assert!(scanner.start(id));
+        assert!(scanner.start(id, false));
         let first = finished(&scanner, id).await;
         scanner.shutdown().await;
 

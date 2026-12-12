@@ -129,6 +129,7 @@ pub async fn scan(db: &Database, library: &Library) -> ScanReport {
         db,
         library,
         &TagRules::default(),
+        None,
         &CancellationToken::new(),
         |_| {},
     )

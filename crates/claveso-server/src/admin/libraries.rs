@@ -66,13 +66,15 @@ struct ScanStatusPartial {
 pub(super) struct ScanView {
     pub running: bool,
     pub failed: bool,
+    pub stopped: bool,
     pub percent: i64,
     pub status: String,
     pub summary: String,
 }
 
 impl ScanView {
-    fn new(counts: LibraryStats, latest: Option<ScanStatus>) -> Self {
+    fn new(counts: LibraryStats, latest: Option<ScanStatus>, max_missing_percent: u32) -> Self {
+        let stopped = matches!(latest, Some(ScanStatus::Stopped { .. }));
         let (running, failed, percent, status, summary) = match latest {
             None => (false, false, 0, "Not scanned yet".to_owned(), String::new()),
             Some(ScanStatus::Running { report, .. }) => {
@@ -108,6 +110,17 @@ impl ScanView {
                 "Last scan failed".to_owned(),
                 format!("{error}."),
             ),
+            Some(ScanStatus::Stopped {
+                missing, present, ..
+            }) => (
+                false,
+                false,
+                0,
+                "Last scan stopped".to_owned(),
+                format!(
+                    "{missing} of {present} files would have gone missing, more than the {max_missing_percent}% a scan may mark at once. Files it found are already added; scan anyway to finish."
+                ),
+            ),
         };
         let summary = if counts.missing > 0 {
             format!("{summary} {} files are missing.", counts.missing)
@@ -117,6 +130,7 @@ impl ScanView {
         Self {
             running,
             failed,
+            stopped,
             percent,
             status,
             summary,
@@ -157,7 +171,12 @@ pub(super) async fn scan_view(state: &AppState, library_id: i64) -> Result<ScanV
         .library_stats(library_id)
         .await
         .map_err(|err| HttpError::internal(&err))?;
-    Ok(ScanView::new(counts, state.scanner().status(library_id)))
+    let max_missing_percent = state.settings().current().scan.max_missing_percent;
+    Ok(ScanView::new(
+        counts,
+        state.scanner().status(library_id),
+        max_missing_percent,
+    ))
 }
 
 #[derive(Deserialize)]
@@ -261,7 +280,7 @@ pub(super) async fn add(
         .await;
     match result {
         Ok(id) => {
-            let _started = state.scanner().start(id);
+            let _started = state.scanner().start(id, false);
             created(id)
         }
         Err(err @ LibraryError::Database(_)) => HttpError::from(err).into_response(),
@@ -366,15 +385,22 @@ pub(super) async fn scan_status(
     }
 }
 
+#[derive(Deserialize)]
+pub(super) struct ScanForm {
+    #[serde(default)]
+    force: bool,
+}
+
 pub(super) async fn start_scan(
     State(state): State<AppState>,
     _: AdminSignIn,
     Path(id): Path<i64>,
+    Query(form): Query<ScanForm>,
 ) -> Response {
     if let Err(err) = state.libraries().get(id).await {
         return HttpError::from(err).into_response();
     }
-    let _started = state.scanner().start(id);
+    let _started = state.scanner().start(id, form.force);
     match scan_view(&state, id).await {
         Ok(scan) => render(
             StatusCode::OK,

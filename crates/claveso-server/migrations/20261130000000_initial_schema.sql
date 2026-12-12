@@ -342,6 +342,7 @@ CREATE TABLE history_entries (
 ) STRICT;
 
 CREATE INDEX history_entries_user_id_started_at_idx ON history_entries (user_id, started_at);
+CREATE INDEX history_entries_user_track_idx ON history_entries (user_id, track_id, kind, started_at);
 CREATE INDEX history_entries_track_id_idx ON history_entries (track_id);
 CREATE INDEX history_entries_device_id_idx ON history_entries (device_id);
 CREATE INDEX history_entries_started_at_idx ON history_entries (started_at);
@@ -416,3 +417,89 @@ CREATE TABLE remote_lyrics (
     saved_by     INTEGER REFERENCES users (id) ON DELETE SET NULL,
     PRIMARY KEY (track_id, connector_id)
 ) STRICT, WITHOUT ROWID;
+
+CREATE TABLE generations (
+    scope INTEGER PRIMARY KEY,
+    value INTEGER NOT NULL
+) STRICT;
+
+INSERT INTO generations (scope, value) VALUES (0, 0);
+
+CREATE TRIGGER tracks_generation_insert AFTER INSERT ON tracks BEGIN
+    UPDATE generations SET value = value + 1 WHERE scope = 0;
+END;
+
+CREATE TRIGGER tracks_generation_delete AFTER DELETE ON tracks BEGIN
+    UPDATE generations SET value = value + 1 WHERE scope = 0;
+END;
+
+CREATE TRIGGER tracks_generation_update AFTER UPDATE OF
+    library_id, album_id, title, artist_tag, track_number, disc_number, duration_ms, format,
+    missing_at, created_at
+ON tracks BEGIN
+    UPDATE generations SET value = value + 1 WHERE scope = 0;
+END;
+
+CREATE TRIGGER albums_generation_update AFTER UPDATE OF title, sort_title, release_date ON albums BEGIN
+    UPDATE generations SET value = value + 1 WHERE scope = 0;
+END;
+
+CREATE TRIGGER artists_generation_update AFTER UPDATE OF name ON artists BEGIN
+    UPDATE generations SET value = value + 1 WHERE scope = 0;
+END;
+
+CREATE TRIGGER track_artists_generation_insert AFTER INSERT ON track_artists BEGIN
+    UPDATE generations SET value = value + 1 WHERE scope = 0;
+END;
+
+CREATE TRIGGER track_artists_generation_delete AFTER DELETE ON track_artists BEGIN
+    UPDATE generations SET value = value + 1 WHERE scope = 0;
+END;
+
+CREATE TRIGGER track_genres_generation_insert AFTER INSERT ON track_genres BEGIN
+    UPDATE generations SET value = value + 1 WHERE scope = 0;
+END;
+
+CREATE TRIGGER track_genres_generation_delete AFTER DELETE ON track_genres BEGIN
+    UPDATE generations SET value = value + 1 WHERE scope = 0;
+END;
+
+CREATE TRIGGER history_generation_insert AFTER INSERT ON history_entries BEGIN
+    INSERT INTO generations (scope, value) VALUES (new.user_id, 1)
+        ON CONFLICT (scope) DO UPDATE SET value = value + 1;
+END;
+
+CREATE TRIGGER history_generation_delete AFTER DELETE ON history_entries BEGIN
+    INSERT INTO generations (scope, value) VALUES (old.user_id, 1)
+        ON CONFLICT (scope) DO UPDATE SET value = value + 1;
+END;
+
+CREATE TRIGGER history_generation_update AFTER UPDATE OF track_id, kind, started_at
+ON history_entries BEGIN
+    INSERT INTO generations (scope, value) VALUES (new.user_id, 1)
+        ON CONFLICT (scope) DO UPDATE SET value = value + 1;
+END;
+
+CREATE TRIGGER favorites_generation_insert AFTER INSERT ON favorites BEGIN
+    INSERT INTO generations (scope, value) VALUES (new.user_id, 1)
+        ON CONFLICT (scope) DO UPDATE SET value = value + 1;
+END;
+
+CREATE TRIGGER favorites_generation_delete AFTER DELETE ON favorites BEGIN
+    INSERT INTO generations (scope, value) VALUES (old.user_id, 1)
+        ON CONFLICT (scope) DO UPDATE SET value = value + 1;
+END;
+
+CREATE TRIGGER permissions_generation_insert AFTER INSERT ON library_permissions BEGIN
+    INSERT INTO generations (scope, value) VALUES (new.user_id, 1)
+        ON CONFLICT (scope) DO UPDATE SET value = value + 1;
+END;
+
+CREATE TRIGGER permissions_generation_delete AFTER DELETE ON library_permissions BEGIN
+    INSERT INTO generations (scope, value) VALUES (old.user_id, 1)
+        ON CONFLICT (scope) DO UPDATE SET value = value + 1;
+END;
+
+CREATE TRIGGER users_generation_delete AFTER DELETE ON users BEGIN
+    DELETE FROM generations WHERE scope = old.id;
+END;

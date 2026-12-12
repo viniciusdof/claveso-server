@@ -4,7 +4,12 @@
       {% if scan.running %}<span class="eq" aria-hidden="true"><i></i><i></i><i></i><i></i></span>{% endif %}
       <b class="{% if scan.failed %}text-warn{% endif %}">{{ scan.status }}</b>
     </div>
-    <button type="button" class="btn btn-sm" hx-post="/admin/libraries/{{ library_id }}/scan" hx-target="#scan-status" hx-swap="outerHTML" hx-disabled-elt="this"{% if scan.running %} disabled{% endif %}>Scan now</button>
+    <div class="flex items-center gap-2">
+      {% if scan.stopped %}
+      <button type="button" class="btn btn-sm" hx-post="/admin/libraries/{{ library_id }}/scan?force=true" hx-target="#scan-status" hx-swap="outerHTML" hx-disabled-elt="this">Scan anyway</button>
+      {% endif %}
+      <button type="button" class="btn btn-sm" hx-post="/admin/libraries/{{ library_id }}/scan" hx-target="#scan-status" hx-swap="outerHTML" hx-disabled-elt="this"{% if scan.running %} disabled{% endif %}>Scan now</button>
+    </div>
   </div>
   {% if scan.running %}
   <div class="mt-3 h-2 bg-line" aria-hidden="true"><span class="block h-full bg-accent transition-[width] duration-500" style="width: {{ scan.percent }}%"></span></div>
