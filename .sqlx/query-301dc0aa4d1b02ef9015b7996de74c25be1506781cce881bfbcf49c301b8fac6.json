@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO favorites (user_id, kind, target_id, created_at)\n             VALUES (?, ?, ?, ?)\n             ON CONFLICT (user_id, kind, target_id) DO NOTHING",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 4
+    },
+    "nullable": []
+  },
+  "hash": "301dc0aa4d1b02ef9015b7996de74c25be1506781cce881bfbcf49c301b8fac6"
+}

@@ -73,6 +73,7 @@ pub struct Metrics {
     history: opentelemetry::metrics::Counter<u64>,
     playlist_edits: opentelemetry::metrics::Counter<u64>,
     settings_updates: opentelemetry::metrics::Counter<u64>,
+    favorites: opentelemetry::metrics::Counter<u64>,
     connector_requests: opentelemetry::metrics::Counter<u64>,
     connector_duration: opentelemetry::metrics::Histogram<f64>,
     listens_submitted: opentelemetry::metrics::Counter<u64>,
@@ -135,7 +136,7 @@ impl Metrics {
                 .build(),
             catalog_pruned: meter
                 .u64_counter("claveso.catalog.pruned.rows")
-                .with_description("Catalog rows removed by garbage collection, by kind")
+                .with_description("Catalog rows removed because nothing referenced them, by kind")
                 .build(),
             artwork: meter
                 .u64_counter("claveso.artwork.requests")
@@ -184,6 +185,10 @@ impl Metrics {
             playlist_edits: meter
                 .u64_counter("claveso.playlists.edits")
                 .with_description("Playlist edit requests, by result")
+                .build(),
+            favorites: meter
+                .u64_counter("claveso.favorites.changes")
+                .with_description("Favorites added or removed, by kind and action")
                 .build(),
             settings_updates: meter
                 .u64_counter("claveso.settings.updates")
@@ -511,6 +516,18 @@ impl Metrics {
             &[
                 KeyValue::new("claveso.maintenance.step", step),
                 KeyValue::new("claveso.maintenance.result", outcome),
+            ],
+        );
+    }
+
+    pub fn favorite(&self, kind: &'static str, action: &'static str) {
+        use opentelemetry::KeyValue;
+
+        self.favorites.add(
+            1,
+            &[
+                KeyValue::new("claveso.favorites.kind", kind),
+                KeyValue::new("claveso.favorites.action", action),
             ],
         );
     }

@@ -4,11 +4,102 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use claveso_sdk::protocol::Id;
 use claveso_sdk::protocol::{
-    ArtistListQuery, Condition, HistoryKind, ListQuery, ListenRule, NewHistoryEntry, NumberMatch,
-    PageQuery, Rule, ScanStatus, SearchQuery, SmartRules,
+    ArtistListQuery, Condition, Favorite, FavoriteKind, HistoryKind, ListQuery, ListenRule,
+    NewHistoryEntry, NumberMatch, PageQuery, Rule, ScanStatus, SearchQuery, SmartRules,
 };
 use claveso_sdk::{Client, SdkError};
 use common::{server, testdata};
+
+#[tokio::test]
+async fn favorites_round_trip_and_filter() {
+    let server = server("favorites").await.unwrap();
+    let mut client = Client::builder(&server.url).build().unwrap();
+    client.sign_in("alice", "password", "phone").await.unwrap();
+
+    let albums = client.albums(&ListQuery::default()).await.unwrap();
+    let album = albums.items[0].id;
+    let detail = client.album(album).await.unwrap();
+    let track = detail.tracks[0].id;
+    let artists = client.artists(&ArtistListQuery::default()).await.unwrap();
+    let artist = artists.items[0].id;
+
+    client
+        .set_favorite(FavoriteKind::Track, track)
+        .await
+        .unwrap();
+    client
+        .set_favorite(FavoriteKind::Album, album)
+        .await
+        .unwrap();
+    client
+        .set_favorite(FavoriteKind::Artist, artist)
+        .await
+        .unwrap();
+    client
+        .set_favorite(FavoriteKind::Album, album)
+        .await
+        .unwrap();
+
+    let page = client.favorites(&PageQuery::default()).await.unwrap();
+    assert_eq!(page.total, 3);
+    let mut kinds: Vec<&str> = page
+        .items
+        .iter()
+        .map(|favorite| match favorite {
+            Favorite::Track { .. } => "track",
+            Favorite::Album { .. } => "album",
+            Favorite::Artist { .. } => "artist",
+        })
+        .collect();
+    kinds.sort_unstable();
+    assert_eq!(kinds, ["album", "artist", "track"]);
+    assert!(client.album(album).await.unwrap().album.favorite);
+    assert!(client.track(track).await.unwrap().favorite);
+    assert!(client.artist(artist).await.unwrap().artist.favorite);
+
+    let favorites_only = client
+        .albums(&ListQuery {
+            favorite: Some(true),
+            ..ListQuery::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(favorites_only.total, 1);
+    assert!(favorites_only.items[0].favorite);
+    let others = client
+        .albums(&ListQuery {
+            favorite: Some(false),
+            ..ListQuery::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(others.total, 0);
+    let favorite_artists = client
+        .artists(&ArtistListQuery {
+            favorite: Some(true),
+            ..ArtistListQuery::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(favorite_artists.total, 1);
+    assert!(favorite_artists.items[0].favorite);
+
+    client
+        .remove_favorite(FavoriteKind::Album, album)
+        .await
+        .unwrap();
+    assert_eq!(
+        client.favorites(&PageQuery::default()).await.unwrap().total,
+        2
+    );
+    assert!(
+        matches!(
+            client.set_favorite(FavoriteKind::Track, Id::from(1)).await,
+            Err(SdkError::NotFound(_))
+        ),
+        "an id outside the user's libraries is refused"
+    );
+}
 
 #[tokio::test]
 async fn reads_and_sets_the_listen_rule() {

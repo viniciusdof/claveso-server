@@ -22,8 +22,9 @@ pub use auth::{
 };
 pub use catalog::{
     Album, AlbumDetail, AlbumRef, Artist, ArtistDetail, ArtistListQuery, ArtistRef, CoverQuery,
-    Credit, ListQuery, Lyrics, LyricsCandidate, LyricsText, Page, PageQuery, ReplayGain, Role,
-    SaveRemoteLyrics, SearchQuery, SearchResults, SyncedLine, Track, TrackBatchRequest, Waveform,
+    Credit, Favorite, FavoriteKind, ListQuery, Lyrics, LyricsCandidate, LyricsText, Page,
+    PageQuery, ReplayGain, Role, SaveRemoteLyrics, SearchQuery, SearchResults, SyncedLine, Track,
+    TrackBatchRequest, Waveform,
 };
 pub use connect::{
     ClientMessage, ConnectDevice, DeviceStatus, Invitation, Invitations, InviteRequest, MemberRole,

@@ -4,6 +4,7 @@ pub mod client_ip;
 pub mod connect;
 pub mod connectors;
 pub mod error;
+pub mod favorites;
 pub mod health;
 pub mod history;
 pub mod info;
@@ -101,6 +102,8 @@ fn api_routes() -> OpenApiRouter<AppState> {
             auth::revoke_other_web_sessions
         ))
         .routes(routes!(auth::revoke_web_session))
+        .routes(routes!(favorites::list))
+        .routes(routes!(favorites::add, favorites::remove))
         .routes(routes!(libraries::list))
         .routes(routes!(libraries::start_scan, libraries::scan_status))
         .routes(routes!(catalog::list_artists))

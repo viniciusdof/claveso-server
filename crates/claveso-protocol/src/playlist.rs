@@ -88,6 +88,8 @@ pub enum Condition {
     AddedAt(DateMatch),
     /// When the user last played the track; never played counts as not recently.
     LastPlayedAt(DateMatch),
+    /// The track is one of the user's favorites.
+    Favorite,
 }
 
 /// A text comparison.

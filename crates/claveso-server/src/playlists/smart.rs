@@ -76,7 +76,7 @@ fn check_condition(condition: &Condition) -> Result<(), String> {
                 return Err(format!("days must be 1 to {MAX_RULE_DAYS}"));
             }
         }
-        Condition::Library(_) => {}
+        Condition::Library(_) | Condition::Favorite => {}
     }
     Ok(())
 }
@@ -99,7 +99,13 @@ pub(super) fn query(rules: &SmartRules, user_id: i64, now: i64) -> QueryBuilder<
                    t.disc_number AS disc, t.track_number AS track_no,
                    CAST(substr(al.release_date, 1, 4) AS INTEGER) AS year,
                    COALESCE(s.plays, 0) AS plays, t.created_at AS added_at,
-                   s.last_played, random() AS shuffle
+                   s.last_played, random() AS shuffle,
+                   EXISTS (SELECT 1 FROM favorites f
+                            WHERE f.user_id = ",
+    );
+    q.push_bind(user_id);
+    q.push(
+        " AND f.kind = 'track' AND f.target_id = t.id) AS favorite
             FROM tracks t
             JOIN library_permissions p ON p.library_id = t.library_id AND p.user_id = ",
     );
@@ -233,6 +239,9 @@ fn push_condition(q: &mut QueryBuilder<Sqlite>, condition: &Condition, now: i64)
         Condition::Skips(number) => push_number(q, "COALESCE(s.skips, 0)", number),
         Condition::AddedAt(date) => push_date(q, "t.created_at", date, now),
         Condition::LastPlayedAt(date) => push_date(q, "s.last_played", date, now),
+        Condition::Favorite => {
+            q.push("favorite");
+        }
     }
 }
 
@@ -483,6 +492,35 @@ mod tests {
 
     fn cond(condition: &serde_json::Value) -> serde_json::Value {
         json!({ "match": { "where": condition } })
+    }
+
+    #[tokio::test]
+    async fn the_favorite_condition_follows_the_user() {
+        let f = fixture().await;
+        let track: i64 = sqlx::query_scalar("SELECT id FROM tracks WHERE title = 'Blue Train'")
+            .fetch_one(f.db.pool())
+            .await
+            .unwrap();
+        sqlx::query(
+            "INSERT INTO favorites (user_id, kind, target_id, created_at)
+             VALUES (?, 'track', ?, ?)",
+        )
+        .bind(f.alice)
+        .bind(track)
+        .bind(now_ms())
+        .execute(f.db.pool())
+        .await
+        .unwrap();
+
+        assert_eq!(
+            f.titles(cond(&json!({"field": "favorite"}))).await,
+            ["Blue Train"]
+        );
+        assert_eq!(
+            f.titles(json!({"match": {"not": {"where": {"field": "favorite"}}}}))
+                .await,
+            ["So What", "Paranoid", "50%_off"]
+        );
     }
 
     #[tokio::test]

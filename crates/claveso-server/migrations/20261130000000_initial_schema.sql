@@ -298,6 +298,16 @@ CREATE TABLE playlist_tracks (
 
 CREATE INDEX playlist_tracks_track_id_idx ON playlist_tracks (track_id);
 
+CREATE TABLE favorites (
+    user_id    INTEGER NOT NULL REFERENCES users (id) ON DELETE CASCADE,
+    kind       TEXT    NOT NULL CHECK (kind IN ('track', 'album', 'artist')),
+    target_id  INTEGER NOT NULL,
+    created_at INTEGER NOT NULL,
+    PRIMARY KEY (user_id, kind, target_id)
+) STRICT, WITHOUT ROWID;
+
+CREATE INDEX favorites_user_created_idx ON favorites (user_id, created_at);
+
 CREATE TABLE history_entries (
     id          INTEGER PRIMARY KEY,
     client_id   BLOB    NOT NULL CHECK (length(client_id) = 16),

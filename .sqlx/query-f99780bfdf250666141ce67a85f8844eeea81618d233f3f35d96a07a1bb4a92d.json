@@ -1,6 +1,6 @@
 {
   "db_name": "SQLite",
-  "query": "SELECT ar.id AS \"id!\", ar.name, ar.sort_name, ar.musicbrainz_id FROM artists ar\n               WHERE ar.id = ?1\n                 AND EXISTS (SELECT 1 FROM library_artists la\n                             JOIN library_permissions p ON p.library_id = la.library_id\n                             WHERE la.artist_id = ar.id AND p.user_id = ?2)",
+  "query": "SELECT ar.id AS \"id!\", ar.name, ar.sort_name, ar.musicbrainz_id,\n                      EXISTS (SELECT 1 FROM favorites f\n                               WHERE f.user_id = ?2 AND f.kind = 'artist'\n                                 AND f.target_id = ar.id) AS \"favorite!: bool\"\n               FROM json_each(?1) ids\n               JOIN artists ar ON ar.id = ids.value\n               WHERE EXISTS (SELECT 1 FROM library_artists la\n                             JOIN library_permissions p ON p.library_id = la.library_id\n                             WHERE la.artist_id = ar.id AND p.user_id = ?2)\n               ORDER BY ids.key",
   "describe": {
     "columns": [
       {
@@ -46,6 +46,12 @@
             "name": "musicbrainz_id"
           }
         }
+      },
+      {
+        "name": "favorite!: bool",
+        "ordinal": 4,
+        "type_info": "Integer",
+        "origin": "Expression"
       }
     ],
     "parameters": {
@@ -55,8 +61,9 @@
       false,
       false,
       true,
-      true
+      true,
+      false
     ]
   },
-  "hash": "bd583292d1d1bc0dfa5a853eb370302b83cacc9c655c7e1ee4b1aa146cce492a"
+  "hash": "f99780bfdf250666141ce67a85f8844eeea81618d233f3f35d96a07a1bb4a92d"
 }

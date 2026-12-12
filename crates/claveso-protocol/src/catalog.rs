@@ -104,6 +104,8 @@ pub struct Artist {
     pub sort_name: Option<String>,
     /// `MusicBrainz` artist id.
     pub musicbrainz_id: Option<String>,
+    /// Whether the signed-in user favorited this artist.
+    pub favorite: bool,
 }
 
 /// An artist with the albums they appear on.
@@ -148,6 +150,8 @@ pub struct Album {
     pub musicbrainz_release_id: Option<String>,
     /// `MusicBrainz` release group id.
     pub musicbrainz_release_group_id: Option<String>,
+    /// Whether the signed-in user favorited this album.
+    pub favorite: bool,
 }
 
 /// An album with its tracks.
@@ -208,6 +212,8 @@ pub struct Track {
     pub replay_gain: Option<ReplayGain>,
     /// Whether local or cached remote lyrics exist for `GET /api/v1/tracks/{id}/lyrics`.
     pub has_lyrics: bool,
+    /// Whether the signed-in user favorited this track.
+    pub favorite: bool,
 }
 
 /// Track ids to look up in one request.
@@ -356,6 +362,8 @@ pub struct SearchResults {
 pub struct ListQuery {
     /// Only items from this library.
     pub library_id: Option<Id>,
+    /// Only the user's favorites when `true`, only the rest when `false`; both when omitted.
+    pub favorite: Option<bool>,
     /// Index of the first item; defaults to 0.
     pub offset: Option<i64>,
     /// Items per page, 1 to 500; defaults to 50.
@@ -374,6 +382,8 @@ pub struct ArtistListQuery {
     pub role: Option<Role>,
     /// Only items from this library.
     pub library_id: Option<Id>,
+    /// Only the user's favorites when `true`, only the rest when `false`; both when omitted.
+    pub favorite: Option<bool>,
     /// Index of the first item; defaults to 0.
     pub offset: Option<i64>,
     /// Items per page, 1 to 500; defaults to 50.
@@ -394,6 +404,57 @@ pub struct SearchQuery {
     pub library_id: Option<Id>,
     /// Maximum results per kind, 1 to 100; defaults to 20.
     pub limit: Option<i64>,
+}
+
+/// What a favorite points at.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum FavoriteKind {
+    /// A track.
+    Track,
+    /// An album.
+    Album,
+    /// An artist.
+    Artist,
+}
+
+impl FavoriteKind {
+    /// The name used in paths and stored kinds.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Track => "track",
+            Self::Album => "album",
+            Self::Artist => "artist",
+        }
+    }
+}
+
+/// One of the user's favorites, newest first.
+#[allow(
+    clippy::large_enum_variant,
+    reason = "each variant carries the full item the client renders"
+)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Favorite {
+    /// A favorited track.
+    Track {
+        /// The track.
+        track: Track,
+    },
+    /// A favorited album.
+    Album {
+        /// The album.
+        album: Album,
+    },
+    /// A favorited artist.
+    Artist {
+        /// The artist.
+        artist: Artist,
+    },
 }
 
 /// Album cover size.

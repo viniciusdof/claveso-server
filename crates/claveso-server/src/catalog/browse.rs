@@ -31,6 +31,7 @@ impl CatalogService {
         user_id: i64,
         library_id: Option<i64>,
         role: Option<Role>,
+        favorite: Option<bool>,
         page: PageRequest,
     ) -> Result<Page<Artist>, sqlx::Error> {
         let role = role.map(Role::as_str);
@@ -41,23 +42,34 @@ impl CatalogService {
                              WHERE la.artist_id = ar.id AND p.user_id = ?1
                                AND (?2 IS NULL OR la.library_id = ?2)
                                AND (la.role = ?3
-                                    OR ?3 IS NULL AND la.role IN ('artist', 'album_artist')))"#,
+                                    OR ?3 IS NULL AND la.role IN ('artist', 'album_artist')))
+                  AND (?4 IS NULL OR EXISTS (SELECT 1 FROM favorites f
+                                              WHERE f.user_id = ?1 AND f.kind = 'artist'
+                                                AND f.target_id = ar.id) = ?4)"#,
             user_id,
             library_id,
             role,
+            favorite,
         )
         .with_operation("SELECT", "artists")
         .fetch_one(self.db.pool())
         .await?;
         let items = sqlx::query_as!(
             Artist,
-            r#"SELECT ar.id AS "id!", ar.name, ar.sort_name, ar.musicbrainz_id FROM artists ar
+            r#"SELECT ar.id AS "id!", ar.name, ar.sort_name, ar.musicbrainz_id,
+                      EXISTS (SELECT 1 FROM favorites f
+                               WHERE f.user_id = ?1 AND f.kind = 'artist'
+                                 AND f.target_id = ar.id) AS "favorite!: bool"
+               FROM artists ar
                WHERE EXISTS (SELECT 1 FROM library_artists la
                              JOIN library_permissions p ON p.library_id = la.library_id
                              WHERE la.artist_id = ar.id AND p.user_id = ?1
                                AND (?2 IS NULL OR la.library_id = ?2)
                                AND (la.role = ?5
                                     OR ?5 IS NULL AND la.role IN ('artist', 'album_artist')))
+                 AND (?6 IS NULL OR EXISTS (SELECT 1 FROM favorites f
+                                             WHERE f.user_id = ?1 AND f.kind = 'artist'
+                                               AND f.target_id = ar.id) = ?6)
                ORDER BY COALESCE(ar.sort_name, ar.name) COLLATE NOCASE, ar.id
                LIMIT ?3 OFFSET ?4"#,
             user_id,
@@ -65,6 +77,7 @@ impl CatalogService {
             page.limit,
             page.offset,
             role,
+            favorite,
         )
         .with_operation("SELECT", "artists")
         .fetch_all(self.db.pool())
@@ -80,7 +93,11 @@ impl CatalogService {
     ) -> Result<Option<ArtistDetail>, sqlx::Error> {
         let artist = sqlx::query_as!(
             Artist,
-            r#"SELECT ar.id AS "id!", ar.name, ar.sort_name, ar.musicbrainz_id FROM artists ar
+            r#"SELECT ar.id AS "id!", ar.name, ar.sort_name, ar.musicbrainz_id,
+                      EXISTS (SELECT 1 FROM favorites f
+                               WHERE f.user_id = ?2 AND f.kind = 'artist'
+                                 AND f.target_id = ar.id) AS "favorite!: bool"
+               FROM artists ar
                WHERE ar.id = ?1
                  AND EXISTS (SELECT 1 FROM library_artists la
                              JOIN library_permissions p ON p.library_id = la.library_id
@@ -129,14 +146,19 @@ impl CatalogService {
         &self,
         user_id: i64,
         library_id: Option<i64>,
+        favorite: Option<bool>,
         page: PageRequest,
     ) -> Result<Page<Album>, sqlx::Error> {
         let total = sqlx::query_scalar!(
             r#"SELECT COUNT(*) AS "n!: i64" FROM albums al
                JOIN library_permissions p ON p.library_id = al.library_id AND p.user_id = ?1
-               WHERE al.missing_at IS NULL AND (?2 IS NULL OR al.library_id = ?2)"#,
+               WHERE al.missing_at IS NULL AND (?2 IS NULL OR al.library_id = ?2)
+                 AND (?3 IS NULL OR EXISTS (SELECT 1 FROM favorites f
+                                             WHERE f.user_id = ?1 AND f.kind = 'album'
+                                               AND f.target_id = al.id) = ?3)"#,
             user_id,
             library_id,
+            favorite,
         )
         .with_operation("SELECT", "albums")
         .fetch_one(self.db.pool())
@@ -146,12 +168,16 @@ impl CatalogService {
                WHERE al.missing_at IS NULL AND (?2 IS NULL OR al.library_id = ?2)
                  AND EXISTS (SELECT 1 FROM library_permissions p
                              WHERE p.library_id = al.library_id AND p.user_id = ?1)
+                 AND (?5 IS NULL OR EXISTS (SELECT 1 FROM favorites f
+                                             WHERE f.user_id = ?1 AND f.kind = 'album'
+                                               AND f.target_id = al.id) = ?5)
                ORDER BY COALESCE(al.sort_title, al.title) COLLATE NOCASE, al.id
                LIMIT ?3 OFFSET ?4"#,
             user_id,
             library_id,
             page.limit,
             page.offset,
+            favorite,
         )
         .with_operation("SELECT", "albums")
         .fetch_all(self.db.pool())
@@ -229,7 +255,10 @@ impl CatalogService {
         };
         let artists = sqlx::query_as!(
             Artist,
-            r#"SELECT ar.id AS "id!", ar.name AS "name!", ar.sort_name, ar.musicbrainz_id
+            r#"SELECT ar.id AS "id!", ar.name AS "name!", ar.sort_name, ar.musicbrainz_id,
+                      EXISTS (SELECT 1 FROM favorites f
+                               WHERE f.user_id = ?2 AND f.kind = 'artist'
+                                 AND f.target_id = ar.id) AS "favorite!: bool"
                FROM artists_fts JOIN artists ar ON ar.id = artists_fts.rowid
                WHERE artists_fts MATCH ?1
                  AND EXISTS (SELECT 1 FROM library_artists la
@@ -283,7 +312,11 @@ impl CatalogService {
     }
 
     /// Keeps the order of `ids`; drops what the user cannot see.
-    async fn albums_by_id(&self, user_id: i64, ids: &[i64]) -> Result<Vec<Album>, sqlx::Error> {
+    pub(super) async fn albums_by_id(
+        &self,
+        user_id: i64,
+        ids: &[i64],
+    ) -> Result<Vec<Album>, sqlx::Error> {
         let rows = sqlx::query!(
             r#"SELECT al.id AS "id!", al.library_id AS "library_id!", al.title AS "title!",
                       al.sort_title, al.release_date,
@@ -300,7 +333,10 @@ impl CatalogService {
                       (SELECT COUNT(*) FROM tracks t
                        WHERE t.album_id = al.id AND t.missing_at IS NULL) AS "track_count!: i64",
                       (SELECT COALESCE(SUM(t.duration_ms), 0) FROM tracks t
-                       WHERE t.album_id = al.id AND t.missing_at IS NULL) AS "duration_ms!: i64"
+                       WHERE t.album_id = al.id AND t.missing_at IS NULL) AS "duration_ms!: i64",
+                      EXISTS (SELECT 1 FROM favorites f
+                               WHERE f.user_id = ?2 AND f.kind = 'album'
+                                 AND f.target_id = al.id) AS "favorite!: bool"
                FROM json_each(?1) ids
                JOIN albums al ON al.id = ids.value
                JOIN library_permissions p ON p.library_id = al.library_id AND p.user_id = ?2
@@ -327,11 +363,13 @@ impl CatalogService {
                 duration_ms: row.duration_ms,
                 musicbrainz_release_id: row.musicbrainz_release_id,
                 musicbrainz_release_group_id: row.musicbrainz_release_group_id,
+                favorite: row.favorite,
             })
             .collect())
     }
 
     /// Keeps the order of `ids`; drops what `viewer` cannot see unless in `granted`, and nothing when `viewer` is `None`.
+    #[allow(clippy::too_many_lines, reason = "one SQL statement kept in one place")]
     pub(crate) async fn tracks_by_id(
         &self,
         viewer: Option<i64>,
@@ -369,6 +407,9 @@ impl CatalogService {
                        FROM track_genres tg JOIN genres g ON g.id = tg.genre_id
                        WHERE tg.track_id = t.id) AS "genres!: Json<Vec<String>>",
                       a.loudness_lufs, a.true_peak,
+                      EXISTS (SELECT 1 FROM favorites f
+                               WHERE f.user_id = ?2 AND f.kind = 'track'
+                                 AND f.target_id = t.id) AS "favorite!: bool",
                       (SELECT CASE WHEN COUNT(*) = COUNT(a2.track_id)
                                    THEN json_object(
                                        'energy', SUM(t2.duration_ms * a2.energy) / SUM(t2.duration_ms),
@@ -432,6 +473,7 @@ impl CatalogService {
                     row.album_loudness.map(|album| album.0),
                 ),
                 has_lyrics: row.has_lyrics,
+                favorite: row.favorite,
             })
             .collect())
     }
@@ -594,7 +636,11 @@ mod tests {
     #[tokio::test]
     async fn lists_and_details_only_cover_granted_libraries() {
         let f = fixture().await;
-        let artists = f.catalog.artists(f.alice, None, None, ALL).await.unwrap();
+        let artists = f
+            .catalog
+            .artists(f.alice, None, None, None, ALL)
+            .await
+            .unwrap();
         let names: Vec<_> = artists.items.iter().map(|a| a.name.as_str()).collect();
         assert_eq!((names, artists.total), (vec!["Beyoncé", "Radiohead"], 2));
 
@@ -602,10 +648,14 @@ mod tests {
             offset: 1,
             limit: 1,
         };
-        let albums = f.catalog.albums(f.alice, None, second).await.unwrap();
+        let albums = f.catalog.albums(f.alice, None, None, second).await.unwrap();
         assert_eq!((albums.total, albums.items.len()), (2, 1));
         assert_eq!(albums.items[0].title, "Pablo Honey");
-        let filtered = f.catalog.albums(f.alice, Some(f.books), ALL).await.unwrap();
+        let filtered = f
+            .catalog
+            .albums(f.alice, Some(f.books), None, ALL)
+            .await
+            .unwrap();
         assert_eq!(filtered.total, 0);
 
         let album = f
@@ -681,9 +731,20 @@ mod tests {
                 .unwrap()
                 .is_none()
         );
-        let artists = f.catalog.artists(f.alice, None, None, ALL).await.unwrap();
+        let artists = f
+            .catalog
+            .artists(f.alice, None, None, None, ALL)
+            .await
+            .unwrap();
         assert_eq!(artists.total, 1, "Beyoncé has nothing left");
-        assert_eq!(f.catalog.albums(f.alice, None, ALL).await.unwrap().total, 1);
+        assert_eq!(
+            f.catalog
+                .albums(f.alice, None, None, ALL)
+                .await
+                .unwrap()
+                .total,
+            1
+        );
     }
 
     #[tokio::test]
@@ -715,11 +776,11 @@ mod tests {
         let names = |page: Page<Artist>| page.items.into_iter().map(|a| a.name).collect::<Vec<_>>();
 
         assert_eq!(
-            names(catalog.artists(alice, None, None, ALL).await.unwrap()),
+            names(catalog.artists(alice, None, None, None, ALL).await.unwrap()),
             ["Orchestra"]
         );
         let composers = catalog
-            .artists(alice, None, Some(Role::Composer), ALL)
+            .artists(alice, None, Some(Role::Composer), None, ALL)
             .await
             .unwrap();
         assert_eq!(names(composers), ["Bach"]);

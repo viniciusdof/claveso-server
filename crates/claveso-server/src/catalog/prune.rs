@@ -144,6 +144,16 @@ pub async fn prune_catalog(
         tokio::task::yield_now().await;
     }
 
+    sqlx::query(
+        "DELETE FROM favorites
+         WHERE NOT EXISTS (SELECT 1 FROM tracks t WHERE kind = 'track' AND t.id = target_id)
+           AND NOT EXISTS (SELECT 1 FROM albums al WHERE kind = 'album' AND al.id = target_id)
+           AND NOT EXISTS (SELECT 1 FROM artists ar WHERE kind = 'artist' AND ar.id = target_id)",
+    )
+    .with_operation("DELETE", "favorites")
+    .execute(db.pool())
+    .await?;
+
     Ok(report)
 }
 
@@ -211,6 +221,25 @@ mod tests {
             .execute(db.pool())
             .await
             .unwrap();
+        let alice = crate::testing::user(&db, "alice").await;
+        for (kind, table) in [
+            ("track", "tracks"),
+            ("album", "albums"),
+            ("artist", "artists"),
+        ] {
+            let target = only_id(&db, table).await;
+            sqlx::query(
+                "INSERT INTO favorites (user_id, kind, target_id, created_at)
+                 VALUES (?, ?, ?, ?)",
+            )
+            .bind(alice)
+            .bind(kind)
+            .bind(target)
+            .bind(now_ms())
+            .execute(db.pool())
+            .await
+            .unwrap();
+        }
 
         let report = prune_catalog(&db, Some((id, now_ms()))).await.unwrap();
 
@@ -233,6 +262,7 @@ mod tests {
             "track_genres",
             "external_ids",
             "artists_fts",
+            "favorites",
         ] {
             assert_eq!(count(&db, table).await, 0, "{table}");
         }

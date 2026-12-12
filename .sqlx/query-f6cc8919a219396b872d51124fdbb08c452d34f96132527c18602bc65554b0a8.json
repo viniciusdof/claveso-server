@@ -1,0 +1,21 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT EXISTS (SELECT 1 FROM tracks t\n                                  WHERE t.id = ?2 AND t.missing_at IS NULL\n                                    AND EXISTS (SELECT 1 FROM library_permissions p\n                                                WHERE p.library_id = t.library_id\n                                                  AND p.user_id = ?1)) AS \"visible!: bool\"",
+  "describe": {
+    "columns": [
+      {
+        "name": "visible!: bool",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "f6cc8919a219396b872d51124fdbb08c452d34f96132527c18602bc65554b0a8"
+}

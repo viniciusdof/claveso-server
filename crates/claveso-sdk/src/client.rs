@@ -5,12 +5,12 @@ use std::time::Duration;
 use bytes::Bytes;
 use claveso_protocol::{
     API_VERSION, Album, AlbumDetail, ApiResponse, Artist, ArtistDetail, ArtistListQuery,
-    ChangePasswordRequest, CoverQuery, CreatePlaylistRequest, CurrentUser, Device, HistoryEntry,
-    HistoryReceipt, Id, Invitation, Invitations, InviteRequest, Library, ListQuery, ListenRule,
-    Lyrics, MemberRole, NewHistoryEntry, Page, PageQuery, Playlist, PlaylistDetail, PlaylistOp,
-    PlaylistPatch, RecordHistoryRequest, ScanStatus, SearchQuery, SearchResults, ServerInfo,
-    SetListenRule, SetRoleRequest, SignInRequest, SignInResponse, SmartRules, Track,
-    TrackBatchRequest, UpdateProfileRequest, UserListenRule, Waveform,
+    ChangePasswordRequest, CoverQuery, CreatePlaylistRequest, CurrentUser, Device, Favorite,
+    FavoriteKind, HistoryEntry, HistoryReceipt, Id, Invitation, Invitations, InviteRequest,
+    Library, ListQuery, ListenRule, Lyrics, MemberRole, NewHistoryEntry, Page, PageQuery, Playlist,
+    PlaylistDetail, PlaylistOp, PlaylistPatch, RecordHistoryRequest, ScanStatus, SearchQuery,
+    SearchResults, ServerInfo, SetListenRule, SetRoleRequest, SignInRequest, SignInResponse,
+    SmartRules, Track, TrackBatchRequest, UpdateProfileRequest, UserListenRule, Waveform,
 };
 use reqwest::{Method, RequestBuilder, Response, StatusCode, Url, header};
 use serde::de::DeserializeOwned;
@@ -311,6 +311,38 @@ impl Client {
         let body = SetListenRule { rule };
         self.data(self.request(Method::PUT, "/me/listen-rule").json(&body))
             .await
+    }
+
+    /// The user's favorites, tracks, albums and artists mixed, newest first.
+    ///
+    /// # Errors
+    ///
+    /// See [`SdkError`].
+    pub async fn favorites(&self, query: &PageQuery) -> Result<Page<Favorite>, SdkError> {
+        self.data(self.request(Method::GET, "/me/favorites").query(query))
+            .await
+    }
+
+    /// Favorites a track, album or artist; adding an existing favorite changes nothing.
+    ///
+    /// # Errors
+    ///
+    /// [`SdkError::NotFound`] when the item is not in the user's libraries.
+    pub async fn set_favorite(&self, kind: FavoriteKind, id: Id) -> Result<(), SdkError> {
+        self.send(self.request(Method::PUT, &Self::favorite_path(kind, id)))
+            .await
+            .map(drop)
+    }
+
+    /// Removes a favorite; removing one that is not there changes nothing.
+    ///
+    /// # Errors
+    ///
+    /// See [`SdkError`].
+    pub async fn remove_favorite(&self, kind: FavoriteKind, id: Id) -> Result<(), SdkError> {
+        self.send(self.request(Method::DELETE, &Self::favorite_path(kind, id)))
+            .await
+            .map(drop)
     }
 
     /// Changes the password and signs out every other device.
@@ -904,6 +936,10 @@ impl Client {
         Ok(TrackStream {
             response: self.send(request).await?,
         })
+    }
+
+    fn favorite_path(kind: FavoriteKind, id: Id) -> String {
+        format!("/me/favorites/{}/{}", kind.as_str(), id.get())
     }
 
     fn url(&self, path: &str) -> String {

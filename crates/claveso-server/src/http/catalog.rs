@@ -84,6 +84,7 @@ pub async fn list_artists(
             user.user_id,
             params.library_id.map(Id::get),
             params.role,
+            params.favorite,
             page_request(params.offset, params.limit)?,
         )
         .await
@@ -144,6 +145,7 @@ pub async fn list_albums(
         .albums(
             user.user_id,
             params.library_id.map(Id::get),
+            params.favorite,
             page_request(params.offset, params.limit)?,
         )
         .await
