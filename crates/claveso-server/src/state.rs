@@ -7,6 +7,7 @@ use claveso_protocol::{API_VERSION, CONNECT_PROTOCOL_VERSION, ServerFeatures, Se
 
 use crate::analysis::AnalysisService;
 use crate::auth::AuthService;
+use crate::backup::BackupService;
 use crate::catalog::{ArtworkService, CatalogService, Scanner};
 use crate::config::Config;
 use crate::connect::ConnectService;
@@ -44,6 +45,7 @@ pub struct AppState {
     scanner: Scanner,
     sign_in_limiter: AuthLimiters,
     maintenance: Maintenance,
+    backup: BackupService,
     settings: SettingsService,
     metrics: Metrics,
     ready: Arc<AtomicBool>,
@@ -58,6 +60,12 @@ impl AppState {
         let libraries = LibraryService::new(db.clone());
         let metrics = Metrics::new();
         let settings = SettingsService::new(db.clone(), metrics.clone(), settings);
+        let backup = BackupService::new(
+            db.clone(),
+            settings.clone(),
+            config.storage.backups_dir(),
+            metrics.clone(),
+        );
         let catalog = CatalogService::new(db.clone());
         let auth = AuthService::new(db.clone(), settings.clone());
         let connectors = ConnectorsService::new(&config, db.clone(), metrics.clone());
@@ -118,6 +126,7 @@ impl AppState {
                 streaming.clone(),
                 settings.clone(),
                 metrics.clone(),
+                backup.clone(),
             ),
             playlists: PlaylistService::new(db.clone(), catalog.clone()),
             lyrics,
@@ -128,6 +137,7 @@ impl AppState {
             streaming,
             analysis,
             history,
+            backup,
             settings,
             libraries,
             config: Arc::new(config),
@@ -244,6 +254,11 @@ impl AppState {
     #[must_use]
     pub fn maintenance(&self) -> &Maintenance {
         &self.maintenance
+    }
+
+    #[must_use]
+    pub fn backup(&self) -> &BackupService {
+        &self.backup
     }
 
     #[must_use]

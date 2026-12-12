@@ -78,6 +78,9 @@ pub enum ServerError {
     #[error(transparent)]
     Database(#[from] DatabaseError),
 
+    #[error(transparent)]
+    Lock(#[from] crate::db::ServerLockError),
+
     #[error("failed to load settings: {0}")]
     LoadSettings(#[source] sqlx::Error),
 

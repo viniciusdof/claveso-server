@@ -1,4 +1,5 @@
-use std::path::Path;
+use std::fs::{File, OpenOptions, TryLockError};
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -15,13 +16,79 @@ use crate::error::DatabaseError;
 
 pub type Tx = sqlx_otel::Transaction<'static, Sqlite>;
 
-static MIGRATOR: Migrator = sqlx::migrate!();
+pub(crate) static MIGRATOR: Migrator = sqlx::migrate!();
+
+const LOCK_FILE: &str = "server.lock";
 
 type IdGenerator = AtomicSnowflakeGenerator<SnowflakeTwitterId, DirectClock>;
 
 #[derive(Debug, thiserror::Error)]
 #[error("system clock moved back {0:?}; refusing to generate ids")]
 pub struct ClockMovedBack(Duration);
+
+#[derive(Debug, thiserror::Error)]
+pub enum ServerLockError {
+    #[error("failed to create {path}: {source}")]
+    CreateDir {
+        path: PathBuf,
+
+        #[source]
+        source: std::io::Error,
+    },
+
+    #[error("failed to open {path}: {source}")]
+    Open {
+        path: PathBuf,
+
+        #[source]
+        source: std::io::Error,
+    },
+
+    #[error("another claveso-server is already using {path}")]
+    Busy { path: PathBuf },
+
+    #[error("failed to lock {path}: {source}")]
+    Lock {
+        path: PathBuf,
+
+        #[source]
+        source: std::io::Error,
+    },
+}
+
+/// Held for the life of the process; `restore` refuses to run while it is held.
+pub struct ServerLock {
+    _file: File,
+}
+
+impl ServerLock {
+    #[tracing::instrument(skip_all, fields(path = %data_dir.display()), err(level = "info"))]
+    pub fn try_acquire(data_dir: &Path) -> Result<Self, ServerLockError> {
+        create_private_dir(data_dir).map_err(|source| ServerLockError::CreateDir {
+            path: data_dir.to_path_buf(),
+            source,
+        })?;
+        let path = data_dir.join(LOCK_FILE);
+        let mut options = OpenOptions::new();
+        options.create(true).read(true).write(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt as _;
+            options.mode(0o600);
+        }
+        let file = options
+            .open(&path)
+            .map_err(|source| ServerLockError::Open {
+                path: path.clone(),
+                source,
+            })?;
+        match file.try_lock() {
+            Ok(()) => Ok(Self { _file: file }),
+            Err(TryLockError::WouldBlock) => Err(ServerLockError::Busy { path }),
+            Err(TryLockError::Error(source)) => Err(ServerLockError::Lock { path, source }),
+        }
+    }
+}
 
 #[derive(Clone)]
 pub struct Database {
@@ -147,6 +214,29 @@ pub fn now_ms() -> i64 {
         .map_or(0, |elapsed| {
             i64::try_from(elapsed.as_millis()).unwrap_or(i64::MAX)
         })
+}
+
+/// `(year, month, day, hour, minute, second)` in UTC.
+#[must_use]
+pub fn utc_parts(ms: i64) -> (i64, i64, i64, i64, i64, i64) {
+    let secs = ms.div_euclid(1000);
+    let (days, time) = (secs.div_euclid(86_400), secs.rem_euclid(86_400));
+    // Howard Hinnant's days-to-civil algorithm.
+    let shifted = days + 719_468;
+    let era = shifted.div_euclid(146_097);
+    let day_of_era = shifted.rem_euclid(146_097);
+    let year_of_era =
+        (day_of_era - day_of_era / 1460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
+    let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
+    let month_index = (5 * day_of_year + 2) / 153;
+    let day = day_of_year - (153 * month_index + 2) / 5 + 1;
+    let month = if month_index < 10 {
+        month_index + 3
+    } else {
+        month_index - 9
+    };
+    let year = year_of_era + era * 400 + i64::from(month <= 2);
+    (year, month, day, time / 3600, time % 3600 / 60, time % 60)
 }
 
 #[cfg(unix)]
@@ -321,6 +411,20 @@ mod tests {
             .execute(db.pool())
             .await
             .unwrap();
+    }
+
+    #[test]
+    fn the_server_lock_is_exclusive_until_it_is_dropped() {
+        let dir = TempDir::new();
+        let data = PathBuf::from(dir.path());
+
+        let first = ServerLock::try_acquire(&data).unwrap();
+        assert!(matches!(
+            ServerLock::try_acquire(&data),
+            Err(ServerLockError::Busy { .. })
+        ));
+        drop(first);
+        assert!(ServerLock::try_acquire(&data).is_ok());
     }
 
     #[tokio::test]

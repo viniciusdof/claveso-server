@@ -334,6 +334,7 @@ Deno.test("web pages work in Chromium", async (t) => {
                     `${server.url}/admin/settings/tags`,
                     `${server.url}/admin/settings/scanning`,
                     `${server.url}/admin/settings/server`,
+                    `${server.url}/admin/settings/backups`,
                 ]
             ) {
                 await goto(page, url);

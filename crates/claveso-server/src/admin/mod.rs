@@ -73,6 +73,7 @@ pub fn router(state: AppState) -> Router {
             "/admin/settings/{section}",
             get(settings::page).post(settings::save),
         )
+        .route("/admin/settings/backups/now", post(settings::backup_now))
         .route("/admin/connectors", get(connectors::page))
         .route("/admin/connectors/{id}/toggle", post(connectors::toggle))
         .route(
@@ -356,6 +357,60 @@ mod tests {
         assert_eq!(status, StatusCode::NOT_FOUND);
         let (_, headers, _) = send(&app, get_with("/admin/covers/1", None)).await;
         assert_eq!(location(&headers), "/sign-in?next=%2Fadmin%2Fcovers%2F1");
+    }
+
+    #[tokio::test]
+    async fn backups_can_be_taken_and_are_listed() {
+        let dir = TempDir::new();
+        let mut config = Config::default();
+        config.storage.data_dir = std::path::PathBuf::from(dir.path());
+        let db = crate::db::Database::open(&config.storage.database_path())
+            .await
+            .unwrap();
+        let (app, state, admin_cookie) = crate::web::tests::signed_in_db(config, db).await;
+        let me = Some(admin_cookie.as_str());
+
+        let (_, _, page) = send(&app, get_with("/admin/settings/backups", me)).await;
+        assert!(page.contains("No backups yet"), "{page}");
+        assert!(page.contains("Automatic backups (hours)"), "{page}");
+        assert_eq!(state.backup().list().await.unwrap().len(), 0);
+
+        let (status, headers, _) =
+            send(&app, post_form("/admin/settings/backups/now", "", me)).await;
+        assert_eq!(status, StatusCode::SEE_OTHER);
+        assert_eq!(location(&headers), "/admin/settings/backups?started=true");
+
+        let backups = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            loop {
+                let backups = state.backup().list().await.unwrap();
+                if !backups.is_empty() {
+                    break backups;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("the backup finished in time");
+        assert_eq!(backups.len(), 1);
+        let (_, _, page) = send(&app, get_with("/admin/settings/backups", me)).await;
+        assert!(page.contains(&backups[0].name()), "{page}");
+    }
+
+    #[tokio::test]
+    async fn a_broken_backups_directory_still_shows_the_settings() {
+        let dir = TempDir::new();
+        let broken = dir.join("not-a-dir");
+        std::fs::write(&broken, b"x").unwrap();
+        let mut config = Config::default();
+        config.storage.data_dir = std::path::PathBuf::from(dir.path());
+        config.storage.backups_dir = Some(broken.clone());
+        let (app, _, admin_cookie) = signed_in(config).await;
+        let me = Some(admin_cookie.as_str());
+
+        let (status, _, page) = send(&app, get_with("/admin/settings/backups", me)).await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(page.contains("Automatic backups (hours)"), "{page}");
+        assert!(page.contains(&broken.display().to_string()), "{page}");
     }
 
     #[tokio::test]

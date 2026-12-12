@@ -7,7 +7,9 @@ pub mod account;
 pub mod admin;
 pub mod analysis;
 pub mod auth;
+pub mod backup;
 pub mod catalog;
+pub mod cli;
 pub mod config;
 pub mod connect;
 pub mod connectors;
@@ -55,6 +57,7 @@ pub async fn run_until(
 ) -> Result<(), ServerError> {
     config.log_summary();
     let addr = config.server.socket_addr();
+    let _lock = crate::db::ServerLock::try_acquire(&config.storage.data_dir)?;
     let db = Database::open(&config.storage.database_path()).await?;
     let settings = SettingsService::load(&db)
         .await

@@ -13,7 +13,7 @@ use crate::state::AppState;
 
 const HISTORY_PAGE: i64 = 50;
 
-pub(super) const SECTIONS: [(&str, &str); 10] = [
+pub(super) const SECTIONS: [(&str, &str); 11] = [
     ("security", "Sign-in & security"),
     ("scanning", "Scanning"),
     ("tags", "Splitting tags"),
@@ -23,6 +23,7 @@ pub(super) const SECTIONS: [(&str, &str); 10] = [
     ("lyrics", "Lyrics"),
     ("analysis", "Audio analysis"),
     ("storage", "Storage"),
+    ("backups", "Backups"),
     ("server", "Server"),
 ];
 
@@ -62,6 +63,7 @@ fn keys(section: &str) -> &'static [SettingKey] {
             SettingKey::TranscodeCacheMaxMb,
             SettingKey::HistoryRetentionDays,
         ],
+        "backups" => &[SettingKey::BackupIntervalHours, SettingKey::BackupKeep],
         _ => &[],
     }
 }
@@ -164,6 +166,14 @@ const fn describe(key: SettingKey) -> (&'static str, &'static str) {
             "Retry a miss after (days)",
             "How long a track with no remote lyrics waits before it is looked up again; 0 never retries.",
         ),
+        SettingKey::BackupIntervalHours => (
+            "Automatic backups (hours)",
+            "Writes a database backup this often; 0 turns scheduled backups off.",
+        ),
+        SettingKey::BackupKeep => (
+            "Backups to keep",
+            "Older backups are removed above this count.",
+        ),
     }
 }
 
@@ -175,7 +185,8 @@ const fn minimum(key: SettingKey) -> u32 {
         | SettingKey::WebSignInMaxHours
         | SettingKey::MaxConcurrentTranscodes
         | SettingKey::MaxTranscodesPerUser
-        | SettingKey::ListenPercent => 1,
+        | SettingKey::ListenPercent
+        | SettingKey::BackupKeep => 1,
         _ => 0,
     }
 }
@@ -217,6 +228,8 @@ struct SettingsPage {
     numbers: Vec<NumberField>,
     lists: Vec<ListField>,
     saved: bool,
+    started: bool,
+    busy: bool,
     error: Option<String>,
     /// JSON for Alpine: list entries, defaults, samples and tag examples.
     data_json: String,
@@ -224,6 +237,14 @@ struct SettingsPage {
     samples: Vec<String>,
     /// `(when, who)` of the newest change in this section.
     last_change: Option<(String, String)>,
+    backups: Option<BackupsCard>,
+}
+
+struct BackupsCard {
+    dir: String,
+    /// `(name, size, when)` newest first.
+    rows: Vec<(String, String, String)>,
+    error: Option<String>,
 }
 
 struct NumberField {
@@ -266,6 +287,10 @@ struct HistoryPage {
 pub(super) struct PageQuery {
     #[serde(default)]
     saved: bool,
+    #[serde(default)]
+    started: bool,
+    #[serde(default)]
+    busy: bool,
     #[serde(default)]
     offset: i64,
     section: Option<String>,
@@ -343,12 +368,15 @@ fn settings_page(
         numbers,
         lists,
         saved: false,
+        started: false,
+        busy: false,
         error: None,
         data_json: json!({ "lists": lists_data, "numbers": numbers_data, "samples": samples })
             .to_string(),
         tags_total,
         samples,
         last_change: None,
+        backups: None,
     }
 }
 
@@ -408,8 +436,47 @@ pub(super) async fn page(
         tags_total,
     );
     page.saved = query.saved;
+    page.started = query.started;
+    page.busy = query.busy;
     page.last_change = last_change;
+    if active == "backups" {
+        page.backups = Some(backup_card(&state).await);
+    }
     render(StatusCode::OK, &page)
+}
+
+async fn backup_card(state: &AppState) -> BackupsCard {
+    let dir = state.backup().dir().display().to_string();
+    match state.backup().list().await {
+        Ok(backups) => BackupsCard {
+            dir,
+            rows: backups
+                .into_iter()
+                .map(|backup| {
+                    (
+                        backup.name(),
+                        super::server::megabytes(backup.bytes),
+                        format_utc(backup.modified),
+                    )
+                })
+                .collect(),
+            error: None,
+        },
+        Err(err) => BackupsCard {
+            dir,
+            rows: Vec::new(),
+            error: Some(err.to_string()),
+        },
+    }
+}
+
+pub(super) async fn backup_now(State(state): State<AppState>, _: AdminSignIn) -> Response {
+    let target = if state.backup().start() {
+        "/admin/settings/backups?started=true"
+    } else {
+        "/admin/settings/backups?busy=true"
+    };
+    Redirect::to(target).into_response()
 }
 
 /// Every value of this section as submitted; `update` stores only what differs.

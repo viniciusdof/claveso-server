@@ -24,6 +24,30 @@ pub struct Settings {
     pub listens: ListensSettings,
     pub lyrics: LyricsSettings,
     pub analysis: AnalysisSettings,
+    pub backup: BackupSettings,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BackupSettings {
+    /// 0 turns scheduled backups off.
+    pub interval_hours: u32,
+    pub keep: u32,
+}
+
+impl Default for BackupSettings {
+    fn default() -> Self {
+        Self {
+            interval_hours: 24,
+            keep: 7,
+        }
+    }
+}
+
+impl BackupSettings {
+    #[must_use]
+    pub fn interval(&self) -> Option<Duration> {
+        (self.interval_hours > 0).then(|| Duration::from_hours(u64::from(self.interval_hours)))
+    }
 }
 
 /// Remote lyrics cache behaviour.
@@ -297,10 +321,12 @@ pub enum SettingKey {
     ListenPercent,
     ListenMaxMs,
     LyricsMissTtlDays,
+    BackupIntervalHours,
+    BackupKeep,
 }
 
 impl SettingKey {
-    pub const ALL: [Self; 22] = [
+    pub const ALL: [Self; 24] = [
         Self::MinPasswordChars,
         Self::SignInAttemptsPerMinute,
         Self::WebSignInIdleMinutes,
@@ -323,6 +349,8 @@ impl SettingKey {
         Self::ListenPercent,
         Self::ListenMaxMs,
         Self::LyricsMissTtlDays,
+        Self::BackupIntervalHours,
+        Self::BackupKeep,
     ];
 
     /// Stored in the database: never rename.
@@ -351,6 +379,8 @@ impl SettingKey {
             Self::ListenPercent => "listens.percent",
             Self::ListenMaxMs => "listens.max_ms",
             Self::LyricsMissTtlDays => "lyrics.miss_ttl_days",
+            Self::BackupIntervalHours => "backup.interval_hours",
+            Self::BackupKeep => "backup.keep",
         }
     }
 
@@ -395,6 +425,8 @@ impl SettingKey {
             Self::ListenPercent => settings.listens.percent.into(),
             Self::ListenMaxMs => settings.listens.max_ms.into(),
             Self::LyricsMissTtlDays => settings.lyrics.miss_ttl_days.into(),
+            Self::BackupIntervalHours => settings.backup.interval_hours.into(),
+            Self::BackupKeep => settings.backup.keep.into(),
         }
     }
 
@@ -434,6 +466,14 @@ impl SettingKey {
             }
             Self::ListenMaxMs => settings.listens.max_ms = parse(value)?,
             Self::LyricsMissTtlDays => settings.lyrics.miss_ttl_days = parse(value)?,
+            Self::BackupIntervalHours => settings.backup.interval_hours = parse(value)?,
+            Self::BackupKeep => {
+                let keep: u32 = parse(value)?;
+                if keep == 0 {
+                    return Err("must be at least 1".to_owned());
+                }
+                settings.backup.keep = keep;
+            }
         }
         Ok(())
     }
@@ -736,6 +776,7 @@ mod tests {
             (SettingKey::MaxConcurrentTranscodes, json!(0)),
             (SettingKey::GenreSeparators, json!([""])),
             (SettingKey::SplitExceptions, json!("AC/DC")),
+            (SettingKey::BackupKeep, json!(0)),
         ] {
             assert!(key.write(&mut settings, value).is_err(), "{key:?}");
         }
@@ -928,6 +969,13 @@ mod tests {
             }
         );
         assert_eq!(settings.lyrics, LyricsSettings { miss_ttl_days: 7 });
+        assert_eq!(
+            settings.backup,
+            BackupSettings {
+                interval_hours: 24,
+                keep: 7
+            }
+        );
     }
 
     #[test]

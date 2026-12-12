@@ -118,6 +118,25 @@ css-check:
         exit 1
     }
 
+# Regenerate the CLI reference from the binary's usage spec.
+[group('check')]
+cli-docs:
+    cargo build -q -p claveso-server --bin claveso-server
+    ./target/debug/claveso-server __usage_spec__ > target/claveso.usage.kdl
+    usage generate markdown --file target/claveso.usage.kdl --out-file docs/cli.md
+
+# Fail if the CLI reference is out of date with the binary's usage spec.
+[group('check')]
+[script("bash", "-euo", "pipefail")]
+cli-docs-check:
+    cargo build -q -p claveso-server --bin claveso-server
+    ./target/debug/claveso-server __usage_spec__ > target/claveso.usage.kdl
+    usage generate markdown --file target/claveso.usage.kdl --out-file target/cli.md
+    cmp -s target/cli.md docs/cli.md || {
+        echo "docs/cli.md is stale: run just cli-docs" >&2
+        exit 1
+    }
+
 # Regenerate the bundled third-party license listing.
 [group('check')]
 licenses:
@@ -173,4 +192,4 @@ pre-commit: fmt-check css-check lint spell
 
 # Required gate. pre-push and GitHub Actions run this recipe and nothing else.
 [group('ci')]
-ci: fmt-check lint spell css-check toolchain-check unused-deps db-check test build licenses-check test-browser doc audit
+ci: fmt-check lint spell css-check toolchain-check unused-deps db-check cli-docs-check test build licenses-check test-browser doc audit

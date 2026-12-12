@@ -12,6 +12,8 @@ pub const DEFAULT_CONFIG_FILE: &str = "claveso.toml";
 
 const DATABASE_FILE: &str = "claveso.db";
 
+const BACKUPS_DIR: &str = "backups";
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Config {
@@ -112,12 +114,15 @@ impl Default for OpenApiConfig {
 #[serde(default, deny_unknown_fields)]
 pub struct StorageConfig {
     pub data_dir: PathBuf,
+    /// Defaults to `<data_dir>/backups`.
+    pub backups_dir: Option<PathBuf>,
 }
 
 impl Default for StorageConfig {
     fn default() -> Self {
         Self {
             data_dir: PathBuf::from("data"),
+            backups_dir: None,
         }
     }
 }
@@ -126,6 +131,13 @@ impl StorageConfig {
     #[must_use]
     pub fn database_path(&self) -> PathBuf {
         self.data_dir.join(DATABASE_FILE)
+    }
+
+    #[must_use]
+    pub fn backups_dir(&self) -> PathBuf {
+        self.backups_dir
+            .clone()
+            .unwrap_or_else(|| self.data_dir.join(BACKUPS_DIR))
     }
 
     #[must_use]
@@ -318,6 +330,12 @@ fn apply_env_overrides(
         "CLAVESO_STORAGE_DATA_DIR",
         &mut config.storage.data_dir,
         |value| Ok(PathBuf::from(value)),
+    )?;
+    override_from_env(
+        &env,
+        "CLAVESO_STORAGE_BACKUPS_DIR",
+        &mut config.storage.backups_dir,
+        |value| Ok(Some(PathBuf::from(value))),
     )?;
     override_from_env(
         &env,
@@ -528,7 +546,7 @@ data_dir = "/srv/claveso"
                 },
             logging: LoggingConfig { filter, format },
             openapi: OpenApiConfig { enabled },
-            storage: StorageConfig { data_dir },
+            storage: StorageConfig { data_dir, .. },
             streaming: StreamingConfig { ffmpeg_path },
             connectors: ConnectorsConfig { outbound },
             file: _,

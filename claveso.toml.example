@@ -17,6 +17,9 @@ trusted_proxies = []
 [storage]
 # CLAVESO_STORAGE_DATA_DIR; a relative path here is relative to this file.
 data_dir = "data"
+# CLAVESO_STORAGE_BACKUPS_DIR: where backups are written; a relative path is relative
+# to the working directory. Defaults to <data_dir>/backups.
+# backups_dir = "data/backups"
 
 [streaming]
 # CLAVESO_STREAMING_FFMPEG_PATH: the executable used for on-demand transcoding.

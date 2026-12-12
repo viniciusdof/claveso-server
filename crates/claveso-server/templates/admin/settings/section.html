@@ -14,6 +14,8 @@
     <h2 class="mb-1 text-lg font-semibold">{{ title }}</h2>
     {% if let Some((at, who)) = last_change %}<p class="mono mt-2 mb-6 text-xs text-faint">Last changed {{ at }} by {{ who }} · <a href="/admin/settings/history?section={{ active }}" class="text-soft">history</a></p>{% endif %}
     {% if saved %}<p class="mono mb-4 text-sm text-ok" role="status">Saved.</p>{% endif %}
+    {% if started %}<p class="mono mb-4 text-sm text-ok" role="status">Backup started.</p>{% endif %}
+    {% if busy %}<p class="mono mb-4 text-sm text-soft" role="status">A backup is already running.</p>{% endif %}
     {% if let Some(error) = error %}<p class="alert-error" role="alert" tabindex="-1">{{ error }}</p>{% endif %}
     <form method="post" action="/admin/settings/{{ active }}" x-data="sectionSettings" data-settings="{{ data_json }}" data-active="{{ active }}" :data-dirty="dirty || null">
       {% if !numbers.is_empty() %}
@@ -81,6 +83,32 @@
         <button type="submit" class="btn btn-sm btn-primary">Save changes</button>
       </div>
     </form>
+    {% if let Some(card) = backups %}
+    <section class="mt-10 border-t border-line pt-6">
+      <div class="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h3>Saved backups</h3>
+          <p class="hint mono">{{ card.dir }}</p>
+        </div>
+        <form method="post" action="/admin/settings/backups/now"><button type="submit" class="btn btn-sm">Back up now</button></form>
+      </div>
+      {% if let Some(error) = card.error %}
+      <p class="alert-error mt-4" role="alert">{{ error }}</p>
+      {% else if card.rows.is_empty() %}
+      <p class="mt-4 text-sm text-soft">No backups yet.</p>
+      {% else %}
+      <ul class="rows mt-4">
+        {% for (name, size, created) in card.rows %}
+        <li class="flex flex-wrap items-baseline gap-4 py-2.5 text-sm">
+          <span class="mono min-w-0 flex-1 break-all">{{ name }}</span>
+          <span class="mono text-faint">{{ size }}</span>
+          <span class="mono text-soft">{{ created }}</span>
+        </li>
+        {% endfor %}
+      </ul>
+      {% endif %}
+    </section>
+    {% endif %}
   </div>
 </div>
 {% endblock %}

@@ -80,6 +80,8 @@ pub struct Metrics {
     listens_queued: opentelemetry::metrics::Gauge<u64>,
     maintenance: opentelemetry::metrics::Counter<u64>,
     artwork_cache: opentelemetry::metrics::Gauge<u64>,
+    backup_duration: opentelemetry::metrics::Histogram<f64>,
+    backup_failures: opentelemetry::metrics::Counter<u64>,
 }
 
 impl std::fmt::Debug for Metrics {
@@ -221,6 +223,15 @@ impl Metrics {
                 .u64_gauge("claveso.artwork.cache.size")
                 .with_unit("By")
                 .with_description("Size of the cover thumbnail cache")
+                .build(),
+            backup_duration: meter
+                .f64_histogram("claveso.backup.duration")
+                .with_unit("s")
+                .with_description("Time to write a database backup")
+                .build(),
+            backup_failures: meter
+                .u64_counter("claveso.backup.failures")
+                .with_description("Database backups that failed")
                 .build(),
         }
     }
@@ -483,6 +494,13 @@ impl Metrics {
                 connector.to_owned(),
             )],
         );
+    }
+
+    pub fn backup(&self, ok: bool, elapsed: Duration) {
+        self.backup_duration.record(elapsed.as_secs_f64(), &[]);
+        if !ok {
+            self.backup_failures.add(1, &[]);
+        }
     }
 
     pub fn maintenance(&self, step: &'static str, outcome: &'static str) {

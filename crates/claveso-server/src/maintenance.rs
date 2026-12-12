@@ -9,6 +9,7 @@ use tokio_util::task::TaskTracker;
 use tracing::Instrument as _;
 
 use crate::auth::AuthService;
+use crate::backup::BackupService;
 use crate::catalog::ArtworkService;
 use crate::history::HistoryService;
 use crate::listens::ListensService;
@@ -30,6 +31,7 @@ struct Inner {
     streaming: StreamingService,
     settings: SettingsService,
     metrics: Metrics,
+    backup: BackupService,
     cancel: CancellationToken,
     tasks: TaskTracker,
 }
@@ -42,6 +44,10 @@ impl std::fmt::Debug for Maintenance {
 
 impl Maintenance {
     #[must_use]
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "one wiring point; each service is independent"
+    )]
     pub fn new(
         auth: AuthService,
         artwork: ArtworkService,
@@ -50,6 +56,7 @@ impl Maintenance {
         streaming: StreamingService,
         settings: SettingsService,
         metrics: Metrics,
+        backup: BackupService,
     ) -> Self {
         Self(Arc::new(Inner {
             auth,
@@ -59,6 +66,7 @@ impl Maintenance {
             streaming,
             settings,
             metrics,
+            backup,
             cancel: CancellationToken::new(),
             tasks: TaskTracker::new(),
         }))
@@ -86,6 +94,7 @@ impl Maintenance {
             history,
             listens,
             streaming,
+            backup,
             ..
         } = &*self.0;
         let settings = self.0.settings.current();
@@ -107,6 +116,7 @@ impl Maintenance {
             streaming.trim_cache(settings.storage.transcode_cache_max_bytes()),
         )
         .await;
+        self.step("backup", backup.run_due()).await;
     }
 
     async fn step<E: Display>(
@@ -156,8 +166,9 @@ mod tests {
     #[tokio::test]
     async fn runs_at_start_and_stops_on_shutdown() {
         let db = Database::open_in_memory().await.unwrap();
-        let settings_service =
-            SettingsService::new(db.clone(), Metrics::new(), Settings::default());
+        let mut settings = Settings::default();
+        settings.backup.interval_hours = 0;
+        let settings_service = SettingsService::new(db.clone(), Metrics::new(), settings);
         let auth = AuthService::new(db.clone(), settings_service.clone());
         let admin = auth
             .create_first_admin(auth.setup_code(), "root", "password")
@@ -206,8 +217,14 @@ mod tests {
             history,
             listens,
             streaming,
-            settings_service,
+            settings_service.clone(),
             Metrics::new(),
+            BackupService::new(
+                db.clone(),
+                settings_service,
+                PathBuf::from("/nonexistent/backups"),
+                Metrics::new(),
+            ),
         );
         maintenance.start();
         tokio::time::timeout(Duration::from_secs(30), async {

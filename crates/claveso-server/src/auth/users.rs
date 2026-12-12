@@ -27,6 +27,21 @@ pub struct NewDevice {
 }
 
 impl AuthService {
+    /// The CLI has no actor to authorize; it resolves a name before resetting.
+    #[tracing::instrument(skip(self), err(level = "info"))]
+    pub async fn find_by_username(&self, username: &str) -> Result<(i64, bool), AuthError> {
+        let user = sqlx::query!(
+            r#"SELECT id AS "id", is_admin AS "is_admin: bool"
+               FROM users WHERE username = ?"#,
+            username.trim(),
+        )
+        .with_operation("SELECT", "users")
+        .fetch_optional(self.db.pool())
+        .await?
+        .ok_or(AuthError::UserNotFound)?;
+        Ok((user.id, user.is_admin))
+    }
+
     #[tracing::instrument(skip(self))]
     pub async fn list_users(&self) -> Result<Vec<UserSummary>, AuthError> {
         let rows = sqlx::query!(
