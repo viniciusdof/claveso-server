@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE artists SET sort_name = best.sort_name, updated_at = ?1\n         FROM (SELECT ids.value AS id,\n                      (SELECT s.sort_name FROM artist_sort_names s\n                       WHERE s.artist_id = ids.value\n                       GROUP BY s.sort_name ORDER BY COUNT(*) DESC, s.sort_name LIMIT 1) AS sort_name\n               FROM json_each(?2) ids) best\n         WHERE artists.id = best.id AND artists.sort_name IS NOT best.sort_name",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": []
+  },
+  "hash": "e1b7a539e3ac7973c929955a4c08be39aa2cf1f1ae05c63e77416b90f9f2f0ba"
+}

@@ -4,6 +4,7 @@ use crate::db::{Database, now_ms};
 use crate::metrics::Metrics;
 
 const PRUNE_BATCH: i64 = 500;
+const SORT_NAME_BATCH: usize = 500;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct PruneReport {
@@ -121,6 +122,23 @@ pub async fn prune_catalog(
         if deleted == 0 {
             break;
         }
+        tokio::task::yield_now().await;
+    }
+
+    let stale = sqlx::query_scalar!(
+        r#"SELECT ar.id AS "id!" FROM artists ar
+           WHERE ar.sort_name IS NOT NULL
+             AND NOT EXISTS (SELECT 1 FROM artist_sort_names s
+                             WHERE s.artist_id = ar.id AND s.sort_name = ar.sort_name)"#
+    )
+    .with_operation("SELECT", "artists")
+    .fetch_all(db.pool())
+    .await?;
+    for chunk in stale.chunks(SORT_NAME_BATCH) {
+        let mut tx = db.begin_write().await?;
+        super::scan::sync_artist_sort_names(&mut tx, super::scan::id_list(chunk.iter().copied()))
+            .await?;
+        tx.commit().await?;
         tokio::task::yield_now().await;
     }
 
@@ -405,5 +423,38 @@ mod tests {
         assert!(report.is_empty(), "{report:?}");
         assert_eq!(count(&db, "tracks").await, 1);
         assert_eq!(count(&db, "artists").await, 1);
+    }
+
+    #[tokio::test]
+    async fn a_sort_name_left_only_in_a_deleted_library_is_cleared() {
+        let dir = TempDir::new();
+        let db = Database::open_in_memory().await.unwrap();
+        let libraries = LibraryService::new(db.clone());
+        let mut ids = Vec::new();
+        for (folder, sort) in [("sorted", "Ann, The"), ("plain", "")] {
+            let root = std::path::PathBuf::from(dir.child(folder));
+            let items = [
+                (ItemKey::TrackArtist, "The Ann"),
+                (ItemKey::TrackArtistSortOrder, sort),
+            ];
+            put(&root, "1.flac", "silence.flac", &items);
+            let id = libraries
+                .create(folder, root.to_str().unwrap(), None)
+                .await
+                .unwrap();
+            scan(&db, &libraries.get(id).await.unwrap()).await;
+            ids.push(id);
+        }
+        let sort_name = || async {
+            sqlx::query_scalar::<_, Option<String>>("SELECT sort_name FROM artists")
+                .fetch_one(db.pool())
+                .await
+                .unwrap()
+        };
+        assert_eq!(sort_name().await.as_deref(), Some("Ann, The"));
+
+        libraries.delete(ids[0]).await.unwrap();
+        prune_catalog(&db, None).await.unwrap();
+        assert_eq!(sort_name().await, None);
     }
 }

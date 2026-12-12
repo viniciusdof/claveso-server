@@ -44,10 +44,12 @@ pub struct TrackTags {
     pub artist_tag: Option<String>,
     pub artists: Vec<String>,
     pub artist_mbids: Vec<String>,
+    pub artist_sorts: Vec<String>,
     pub album: Option<String>,
     pub sort_album: Option<String>,
     pub album_artists: Vec<String>,
     pub album_artist_mbids: Vec<String>,
+    pub album_artist_sorts: Vec<String>,
     pub track_number: Option<u32>,
     pub disc_number: Option<u32>,
     pub release_date: Option<String>,
@@ -266,6 +268,7 @@ fn from_tag(tag: Option<&Tag>, file_stem: &str, rules: &TagRules) -> TrackTags {
         artist_tag,
         artists,
         artist_mbids,
+        artist_sorts: split(ItemKey::TrackArtistSortOrder, &[]),
         album: tag
             .album()
             .map(|album| clip(album.trim(), MAX_TAG_CHARS).to_owned())
@@ -273,6 +276,7 @@ fn from_tag(tag: Option<&Tag>, file_stem: &str, rules: &TagRules) -> TrackTags {
         sort_album: text(ItemKey::AlbumTitleSortOrder),
         album_artists,
         album_artist_mbids,
+        album_artist_sorts: split(ItemKey::AlbumArtistSortOrder, &[]),
         track_number: tag.track(),
         disc_number: tag.disk(),
         release_date,

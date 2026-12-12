@@ -130,6 +130,7 @@ pub async fn scan_library(
         albums: HashMap::new(),
         genres: HashMap::new(),
         touched_albums: HashSet::new(),
+        touched_artists: HashSet::new(),
     };
 
     for batch in plan.read.chunks(BATCH) {
@@ -165,6 +166,10 @@ pub async fn scan_library(
                     (None, Some(_)) => report.moved += 1,
                     (None, None) => report.added += 1,
                 }
+            }
+            if !cache.touched_artists.is_empty() {
+                let touched = id_list(cache.touched_artists.drain());
+                sync_artist_sort_names(&mut tx, touched).await?;
             }
             tx.commit().await?;
             Ok::<_, ScanError>(())
@@ -564,6 +569,7 @@ struct Cache {
     genres: HashMap<String, i64>,
     /// Albums whose tracks changed this scan; only these are aggregated again.
     touched_albums: HashSet<i64>,
+    touched_artists: HashSet<i64>,
 }
 
 async fn write_track(
@@ -575,9 +581,15 @@ async fn write_track(
     existing_id: Option<i64>,
 ) -> Result<(), ScanError> {
     let mut album_artist_ids = Vec::with_capacity(tags.album_artists.len());
+    let mut sorts = Vec::new();
     for name in &tags.album_artists {
         let mbid = aligned(&tags.album_artist_mbids, &tags.album_artists, name);
-        album_artist_ids.push(resolve_artist(tx, cache, name, mbid).await?);
+        let artist_id = resolve_artist(tx, cache, name, mbid).await?;
+        album_artist_ids.push(artist_id);
+        sorts.extend(
+            aligned(&tags.album_artist_sorts, &tags.album_artists, name)
+                .map(|sort| (artist_id, sort)),
+        );
     }
     let album_id = match album::pid(tags, &file.relative_path) {
         Some(pid) => Some(resolve_album(tx, cache, library_id, &pid, tags).await?),
@@ -592,7 +604,8 @@ async fn write_track(
     };
     let track_id = save_track_row(tx, &cache.db, &row, file, tags).await?;
     let replace = existing_id.is_some();
-    link_artists(tx, cache, track_id, tags, replace).await?;
+    link_artists(tx, cache, track_id, tags, replace, &mut sorts).await?;
+    save_sort_names(tx, cache, track_id, &sorts, replace).await?;
     link_genres(tx, cache, track_id, tags, replace).await?;
     search::index_track(tx, track_id).await?;
     Ok(())
@@ -700,12 +713,13 @@ async fn save_track_row(
     Ok(id)
 }
 
-async fn link_artists(
+async fn link_artists<'a>(
     tx: &mut Tx,
     cache: &mut Cache,
     track_id: i64,
-    tags: &TrackTags,
+    tags: &'a TrackTags,
     replace: bool,
+    sorts: &mut Vec<(i64, &'a str)>,
 ) -> Result<(), ScanError> {
     if replace {
         sqlx::query!("DELETE FROM track_artists WHERE track_id = ?", track_id)
@@ -715,14 +729,16 @@ async fn link_artists(
     }
     let artists = tags.artists.iter().map(|name| {
         let mbid = aligned(&tags.artist_mbids, &tags.artists, name);
-        (Role::Artist, name.as_str(), "", mbid)
+        let sort = aligned(&tags.artist_sorts, &tags.artists, name);
+        (Role::Artist, name.as_str(), "", mbid, sort)
     });
     let credits = tags.credits.iter().map(|credit| {
         let instrument = credit.instrument.as_deref().unwrap_or_default();
-        (credit.role, credit.name.as_str(), instrument, None)
+        (credit.role, credit.name.as_str(), instrument, None, None)
     });
-    for (position, (role, name, instrument, mbid)) in (0_i64..).zip(artists.chain(credits)) {
+    for (position, (role, name, instrument, mbid, sort)) in (0_i64..).zip(artists.chain(credits)) {
         let artist_id = resolve_artist(tx, cache, name, mbid).await?;
+        sorts.extend(sort.map(|sort| (artist_id, sort)));
         let role = role.as_str();
         sqlx::query!(
             "INSERT OR IGNORE INTO track_artists (track_id, artist_id, role, instrument, position)
@@ -767,13 +783,46 @@ async fn link_genres(
     Ok(())
 }
 
-/// `MusicBrainz` ids only line up with names when both lists have the same length.
-fn aligned<'a>(mbids: &'a [String], names: &[String], name: &String) -> Option<&'a str> {
-    if mbids.len() != names.len() {
+async fn save_sort_names(
+    tx: &mut Tx,
+    cache: &mut Cache,
+    track_id: i64,
+    sorts: &[(i64, &str)],
+    replace: bool,
+) -> Result<(), sqlx::Error> {
+    if replace {
+        let previous = sqlx::query_scalar!(
+            "DELETE FROM artist_sort_names WHERE track_id = ? RETURNING artist_id",
+            track_id
+        )
+        .with_operation("DELETE", "artist_sort_names")
+        .fetch_all(&mut *tx)
+        .await?;
+        cache.touched_artists.extend(previous);
+    }
+    for &(artist_id, sort) in sorts {
+        sqlx::query!(
+            "INSERT OR IGNORE INTO artist_sort_names (track_id, artist_id, sort_name)
+             VALUES (?, ?, ?)",
+            track_id,
+            artist_id,
+            sort,
+        )
+        .with_operation("INSERT", "artist_sort_names")
+        .execute(&mut *tx)
+        .await?;
+        cache.touched_artists.insert(artist_id);
+    }
+    Ok(())
+}
+
+/// Per-artist values (`MusicBrainz` ids, sort names) only line up with names when both lists have the same length.
+fn aligned<'a>(values: &'a [String], names: &[String], name: &String) -> Option<&'a str> {
+    if values.len() != names.len() {
         return None;
     }
     let index = names.iter().position(|candidate| candidate == name)?;
-    mbids.get(index).map(String::as_str)
+    values.get(index).map(String::as_str)
 }
 
 async fn resolve_artist(
@@ -1237,6 +1286,26 @@ async fn sync_library_artists(db: &Database, library_id: i64) -> Result<(), sqlx
         after = end;
         tokio::task::yield_now().await;
     }
+    Ok(())
+}
+
+/// The most common tagged sort name wins; ties go to the first in order.
+pub(super) async fn sync_artist_sort_names(tx: &mut Tx, ids: String) -> Result<(), sqlx::Error> {
+    let now = now_ms();
+    sqlx::query!(
+        "UPDATE artists SET sort_name = best.sort_name, updated_at = ?1
+         FROM (SELECT ids.value AS id,
+                      (SELECT s.sort_name FROM artist_sort_names s
+                       WHERE s.artist_id = ids.value
+                       GROUP BY s.sort_name ORDER BY COUNT(*) DESC, s.sort_name LIMIT 1) AS sort_name
+               FROM json_each(?2) ids) best
+         WHERE artists.id = best.id AND artists.sort_name IS NOT best.sort_name",
+        now,
+        ids,
+    )
+    .with_operation("UPDATE", "artists")
+    .execute(&mut *tx)
+    .await?;
     Ok(())
 }
 
@@ -2144,6 +2213,141 @@ mod tests {
             2,
             "the untouched track follows its artist's new name"
         );
+    }
+
+    #[tokio::test]
+    async fn artist_sort_names_follow_the_most_common_tag() {
+        let dir = TempDir::new();
+        let root = PathBuf::from(dir.child("music"));
+        let sorted = |artist: &'static str, sort: &'static str| {
+            [
+                (ItemKey::TrackArtist, artist),
+                (ItemKey::TrackArtistSortOrder, sort),
+                (ItemKey::AlbumArtist, "The Band"),
+                (ItemKey::AlbumArtistSortOrder, "Band, The"),
+            ]
+        };
+        put(
+            &root,
+            "1.flac",
+            "silence.flac",
+            &sorted("The Who", "Who, The"),
+        );
+        put(
+            &root,
+            "2.flac",
+            "silence.flac",
+            &sorted("The Who", "Who, The"),
+        );
+        put(
+            &root,
+            "3.flac",
+            "silence.flac",
+            &sorted("The Who", "Who The"),
+        );
+        put(
+            &root,
+            "4.flac",
+            "silence.flac",
+            &[
+                (ItemKey::TrackArtist, "A; B"),
+                (ItemKey::TrackArtistSortOrder, "A & B"),
+                (ItemKey::AlbumArtist, "Same"),
+                (ItemKey::AlbumArtistSortOrder, "Same"),
+            ],
+        );
+        for (file, sort) in [
+            ("q1.flac", "Queen"),
+            ("q2.flac", "Queen"),
+            ("q3.flac", "Queen"),
+            ("q4.flac", "Queen, The"),
+        ] {
+            let items = [
+                (ItemKey::TrackArtist, "Queen"),
+                (ItemKey::TrackArtistSortOrder, sort),
+            ];
+            put(&root, file, "silence.flac", &items);
+        }
+        let (db, library) = library(&root).await;
+        let sort_names = || async {
+            sqlx::query_as::<_, (String, Option<String>)>(
+                "SELECT name, sort_name FROM artists ORDER BY name",
+            )
+            .fetch_all(db.pool())
+            .await
+            .unwrap()
+        };
+        let owned = |pairs: &[(&str, Option<&str>)]| -> Vec<(String, Option<String>)> {
+            pairs
+                .iter()
+                .map(|(name, sort)| ((*name).to_owned(), sort.map(ToOwned::to_owned)))
+                .collect()
+        };
+        scan(&db, &library).await;
+        assert_eq!(
+            sort_names().await,
+            owned(&[
+                ("A", None),
+                ("B", None),
+                ("Queen", Some("Queen")),
+                ("Same", Some("Same")),
+                ("The Band", Some("Band, The")),
+                ("The Who", Some("Who, The")),
+            ]),
+            "unaligned sort tags are ignored and ones equal to the name still vote"
+        );
+
+        retag(&root.join("1.flac"), &sorted("The Who", "Who The"));
+        scan(&db, &library).await;
+        assert_eq!(sort_names().await[5].1.as_deref(), Some("Who The"));
+
+        for file in ["1.flac", "2.flac", "3.flac"] {
+            retag(
+                &root.join(file),
+                &[
+                    (ItemKey::TrackArtist, "The Who"),
+                    (ItemKey::AlbumArtist, "The Band"),
+                    (ItemKey::AlbumArtistSortOrder, "Band, The"),
+                ],
+            );
+        }
+        scan(&db, &library).await;
+        let after = sort_names().await;
+        assert_eq!(after[4].1.as_deref(), Some("Band, The"));
+        assert_eq!(
+            after[5],
+            ("The Who".to_owned(), None),
+            "removing the tags clears the sort name"
+        );
+    }
+
+    #[tokio::test]
+    async fn sort_names_land_with_their_batch_when_a_scan_is_cancelled() {
+        let dir = TempDir::new();
+        let root = PathBuf::from(dir.child("music"));
+        let items = [
+            (ItemKey::TrackArtist, "The Who"),
+            (ItemKey::TrackArtistSortOrder, "Who, The"),
+        ];
+        for index in 0..=BATCH {
+            put(&root, &format!("{index}.flac"), "silence.flac", &items);
+        }
+        let (db, library) = library(&root).await;
+        let cancel = CancellationToken::new();
+
+        let err = scan_library(&db, &library, &TagRules::default(), &cancel, |report| {
+            if report.added > 0 {
+                cancel.cancel();
+            }
+        })
+        .await
+        .unwrap_err();
+        assert!(matches!(err, ScanError::Cancelled), "{err}");
+        let sort_name: Option<String> = sqlx::query_scalar("SELECT sort_name FROM artists")
+            .fetch_one(db.pool())
+            .await
+            .unwrap();
+        assert_eq!(sort_name.as_deref(), Some("Who, The"));
     }
 
     #[tokio::test]

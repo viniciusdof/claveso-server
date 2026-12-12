@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT OR IGNORE INTO artist_sort_names (track_id, artist_id, sort_name)\n             VALUES (?, ?, ?)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": []
+  },
+  "hash": "a62f3156a0c2b6041920b11f68947fc7262c65b3b84f1362b492c6445f4a698a"
+}

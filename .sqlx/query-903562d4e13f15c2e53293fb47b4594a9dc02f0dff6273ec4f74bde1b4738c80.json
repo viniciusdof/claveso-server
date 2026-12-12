@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT ar.id AS \"id!\" FROM artists ar\n           WHERE ar.sort_name IS NOT NULL\n             AND NOT EXISTS (SELECT 1 FROM artist_sort_names s\n                             WHERE s.artist_id = ar.id AND s.sort_name = ar.sort_name)",
+  "describe": {
+    "columns": [
+      {
+        "name": "id!",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "artists",
+            "name": "id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 0
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "903562d4e13f15c2e53293fb47b4594a9dc02f0dff6273ec4f74bde1b4738c80"
+}

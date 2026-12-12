@@ -218,6 +218,16 @@ CREATE TABLE track_artists (
 
 CREATE INDEX track_artists_artist_id_idx ON track_artists (artist_id);
 
+-- Each file's artist sort tags; artists.sort_name is the most common value.
+CREATE TABLE artist_sort_names (
+    track_id  INTEGER NOT NULL REFERENCES tracks (id) ON DELETE CASCADE,
+    artist_id INTEGER NOT NULL REFERENCES artists (id) ON DELETE CASCADE,
+    sort_name TEXT    NOT NULL,
+    PRIMARY KEY (track_id, artist_id)
+) STRICT, WITHOUT ROWID;
+
+CREATE INDEX artist_sort_names_artist_id_idx ON artist_sort_names (artist_id, sort_name);
+
 -- Valid while the file keeps this size and mtime; energy is 10^(LUFS/10), so album loudness needs no log().
 CREATE TABLE track_analysis (
     track_id         INTEGER PRIMARY KEY REFERENCES tracks (id) ON DELETE CASCADE,
