@@ -17,11 +17,6 @@ compatibility for now: clients talk to it over HTTP and WebSocket.
 - Your own: `claveso-sdk` (Rust) wraps the HTTP API and Connect, and the server serves its OpenAPI
   document with Scalar for clients in other languages.
 
-## Operations
-
-Backups, restore, password recovery and the Docker commands for them: [docs/operations.md](docs/operations.md).
-The full command-line reference is [docs/cli.md](docs/cli.md).
-
 ## License
 
 - `claveso-server` and `claveso-connectors`: **GPL-3.0-only** — [LICENSE](LICENSE).

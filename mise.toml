@@ -20,7 +20,6 @@ typos = "1.52.2"
 taplo = "0.10.0"
 deno = "2.9.8"
 "cargo:sqlx-cli" = { version = "0.9.1", default-features = "false", features = "sqlite" }
-usage = "7.6.0"
 ffmpeg = "9.1.0"
 "aqua:tailwindlabs/tailwindcss" = "4.3.5"
 jactionlint = "2.7.1"
