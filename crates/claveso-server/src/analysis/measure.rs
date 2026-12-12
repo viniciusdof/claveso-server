@@ -49,9 +49,14 @@ fn number(text: &str, unit: &str) -> Option<f64> {
 }
 
 #[must_use]
-/// Rounded to 0.01 dB, the precision `ReplayGain` tags use.
 pub fn gain_db(lufs: f64) -> f64 {
-    ((REFERENCE_LUFS - lufs) * 100.0).round() / 100.0
+    round_db(REFERENCE_LUFS - lufs)
+}
+
+/// Rounded to 0.01 dB, the precision `ReplayGain` tags use.
+#[must_use]
+pub fn round_db(db: f64) -> f64 {
+    (db * 100.0).round() / 100.0
 }
 
 #[must_use]

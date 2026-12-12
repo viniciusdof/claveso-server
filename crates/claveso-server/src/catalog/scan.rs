@@ -632,8 +632,10 @@ async fn save_track_row(
                     bit_depth, channels, file_size_bytes, file_modified_at, isrc,
                     musicbrainz_recording_id, musicbrainz_track_id, has_cover, has_embedded_lyrics,
                     lyrics_path, pid, album_title, album_sort_title, album_artist_ids, release_date,
-                    is_compilation, musicbrainz_release_group_id, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    is_compilation, musicbrainz_release_group_id, tag_track_gain_db, tag_track_peak,
+                    tag_album_gain_db, tag_album_peak, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
+                 ?, ?, ?, ?)
          ON CONFLICT (id) DO UPDATE SET
             album_id = excluded.album_id, relative_path = excluded.relative_path,
             title = excluded.title, artist_tag = excluded.artist_tag,
@@ -651,6 +653,10 @@ async fn save_track_row(
             album_artist_ids = excluded.album_artist_ids, release_date = excluded.release_date,
             is_compilation = excluded.is_compilation,
             musicbrainz_release_group_id = excluded.musicbrainz_release_group_id,
+            tag_track_gain_db = excluded.tag_track_gain_db,
+            tag_track_peak = excluded.tag_track_peak,
+            tag_album_gain_db = excluded.tag_album_gain_db,
+            tag_album_peak = excluded.tag_album_peak,
             missing_at = NULL, updated_at = excluded.updated_at",
         id,
         library_id,
@@ -681,6 +687,10 @@ async fn save_track_row(
         tags.release_date,
         tags.is_compilation,
         tags.mb_release_group_id,
+        tags.track_gain_db,
+        tags.track_peak,
+        tags.album_gain_db,
+        tags.album_peak,
         now,
         now,
     )

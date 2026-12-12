@@ -182,6 +182,10 @@ CREATE TABLE tracks (
                              ),
     is_compilation           INTEGER NOT NULL DEFAULT 0 CHECK (is_compilation IN (0, 1)),
     musicbrainz_release_group_id TEXT,
+    tag_track_gain_db        REAL,
+    tag_track_peak           REAL CHECK (tag_track_peak >= 0),
+    tag_album_gain_db        REAL,
+    tag_album_peak           REAL CHECK (tag_album_peak >= 0),
     -- Kept on removal, so offline mounts and moves keep history.
     missing_at               INTEGER,
     created_at               INTEGER NOT NULL,

@@ -564,7 +564,7 @@ mod tests {
         f.drain().await;
         let loud = f.track("loud.flac").await.replay_gain.unwrap();
         assert!((loud.track_gain_db - 3.8).abs() < 0.3, "{loud:?}");
-        assert!((loud.track_peak - 0.125).abs() < 0.01, "{loud:?}");
+        assert!((loud.track_peak.unwrap() - 0.125).abs() < 0.01, "{loud:?}");
         assert_eq!(
             loud.album_gain_db, None,
             "quiet.flac failed, so no album gain"
@@ -582,7 +582,7 @@ mod tests {
             (album - 6.5).abs() < 0.3,
             "energy mean of -21.8 and -33.8 LUFS: {album}"
         );
-        assert_eq!(quiet.album_peak, Some(loud.track_peak));
+        assert_eq!(quiet.album_peak, loud.track_peak);
         assert_eq!(
             f.track("loud.flac")
                 .await

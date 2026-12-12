@@ -475,15 +475,20 @@ impl CatalogService {
                       (SELECT json_group_array(g.name ORDER BY g.name)
                        FROM track_genres tg JOIN genres g ON g.id = tg.genre_id
                        WHERE tg.track_id = t.id) AS "genres!: Json<Vec<String>>",
-                      a.loudness_lufs, a.true_peak,
+                      a.loudness_lufs, a.true_peak, t.tag_track_gain_db, t.tag_track_peak,
+                      t.tag_album_gain_db, t.tag_album_peak,
                       EXISTS (SELECT 1 FROM favorites f
                                WHERE f.user_id = ?2 AND f.kind = 'track'
                                  AND f.target_id = t.id) AS "favorite!: bool",
-                      (SELECT CASE WHEN COUNT(*) = COUNT(a2.track_id)
-                                   THEN json_object(
-                                       'energy', SUM(t2.duration_ms * a2.energy) / SUM(t2.duration_ms),
-                                       'peak', MAX(a2.true_peak))
-                              END
+                      (SELECT json_object(
+                                  'energy', CASE WHEN COUNT(*) = COUNT(a2.track_id)
+                                                 THEN SUM(t2.duration_ms * a2.energy) / SUM(t2.duration_ms)
+                                            END,
+                                  'peak', CASE WHEN COUNT(*) = COUNT(a2.track_id)
+                                               THEN MAX(a2.true_peak)
+                                          END,
+                                  'tagged', json(CASE WHEN COUNT(*) = COUNT(t2.tag_album_gain_db)
+                                                      THEN 'true' ELSE 'false' END))
                        FROM tracks t2
                        LEFT JOIN track_analysis a2 ON a2.track_id = t2.id AND a2.error IS NULL
                                                    AND a2.file_modified_at = t2.file_modified_at
@@ -538,6 +543,12 @@ impl CatalogService {
                 musicbrainz_recording_id: row.musicbrainz_recording_id,
                 musicbrainz_track_id: row.musicbrainz_track_id,
                 replay_gain: replay_gain(
+                    &Tagged {
+                        track_gain_db: row.tag_track_gain_db,
+                        track_peak: row.tag_track_peak,
+                        album_gain_db: row.tag_album_gain_db,
+                        album_peak: row.tag_album_peak,
+                    },
                     row.loudness_lufs.zip(row.true_peak),
                     row.album_loudness.map(|album| album.0),
                 ),
@@ -552,6 +563,7 @@ impl CatalogService {
 struct AlbumLoudness {
     energy: Option<f64>,
     peak: Option<f64>,
+    tagged: bool,
 }
 
 fn year_pattern(year: u16) -> String {
@@ -645,14 +657,33 @@ fn push_track_filters(q: &mut QueryBuilder<Sqlite>, filter: &TrackFilter, user_i
     }
 }
 
-fn replay_gain(track: Option<(f64, f64)>, album: Option<AlbumLoudness>) -> Option<ReplayGain> {
-    let (lufs, track_peak) = track?;
+#[derive(Debug, Default)]
+struct Tagged {
+    track_gain_db: Option<f64>,
+    track_peak: Option<f64>,
+    album_gain_db: Option<f64>,
+    album_peak: Option<f64>,
+}
+
+fn replay_gain(
+    tagged: &Tagged,
+    track: Option<(f64, f64)>,
+    album: Option<AlbumLoudness>,
+) -> Option<ReplayGain> {
+    let tagged_album = album.as_ref().is_none_or(|album| album.tagged);
     let album = album.and_then(|album| Some((gain_from_energy(album.energy?)?, album.peak?)));
+    let (tag_album_gain, tag_album_peak) = if tagged_album {
+        (tagged.album_gain_db, tagged.album_peak)
+    } else {
+        (None, None)
+    };
     Some(ReplayGain {
-        track_gain_db: gain_db(lufs),
-        track_peak,
-        album_gain_db: album.map(|(gain, _)| gain),
-        album_peak: album.map(|(_, peak)| peak),
+        track_gain_db: tagged
+            .track_gain_db
+            .or_else(|| track.map(|(lufs, _)| gain_db(lufs)))?,
+        track_peak: tagged.track_peak.or(track.map(|(_, peak)| peak)),
+        album_gain_db: tag_album_gain.or(album.map(|(gain, _)| gain)),
+        album_peak: tag_album_peak.or(album.map(|(_, peak)| peak)),
     })
 }
 
@@ -1283,5 +1314,123 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(bach.artist.name, "Bach");
+    }
+
+    #[test]
+    fn tagged_gains_win_and_analysis_fills_the_rest() {
+        let measured = Some((-20.0, 0.5));
+        let album = |tagged| {
+            Some(AlbumLoudness {
+                energy: Some(0.01),
+                peak: Some(0.9),
+                tagged,
+            })
+        };
+        let gain = |tagged: &Tagged, track, album| {
+            replay_gain(tagged, track, album).map(|gain| {
+                (
+                    gain.track_gain_db,
+                    gain.track_peak,
+                    gain.album_gain_db,
+                    gain.album_peak,
+                )
+            })
+        };
+        let r128 = Tagged {
+            track_gain_db: Some(-3.0),
+            ..Tagged::default()
+        };
+        let full = Tagged {
+            track_gain_db: Some(-3.0),
+            track_peak: Some(0.7),
+            album_gain_db: Some(-4.0),
+            album_peak: Some(0.8),
+        };
+
+        assert_eq!(gain(&Tagged::default(), None, None), None);
+        assert_eq!(
+            gain(&Tagged::default(), measured, album(false)),
+            Some((2.0, Some(0.5), Some(2.0), Some(0.9)))
+        );
+        assert_eq!(gain(&r128, None, None), Some((-3.0, None, None, None)));
+        assert_eq!(
+            gain(&r128, measured, album(false)),
+            Some((-3.0, Some(0.5), Some(2.0), Some(0.9)))
+        );
+        assert_eq!(
+            gain(&full, measured, album(true)),
+            Some((-3.0, Some(0.7), Some(-4.0), Some(0.8)))
+        );
+        assert_eq!(
+            gain(&full, measured, album(false)),
+            Some((-3.0, Some(0.7), Some(2.0), Some(0.9))),
+            "an album tagged on some tracks only uses the measured gain on all"
+        );
+    }
+
+    #[tokio::test]
+    async fn tagged_gains_reach_tracks_without_analysis() {
+        let dir = TempDir::new();
+        let root = std::path::PathBuf::from(dir.child("music"));
+        put(
+            &root,
+            "a.flac",
+            "silence.flac",
+            &[
+                (ItemKey::TrackTitle, "Tagged"),
+                (ItemKey::ReplayGainTrackGain, "-6.50 dB"),
+                (ItemKey::ReplayGainTrackPeak, "0.988"),
+                (ItemKey::R128AlbumGain, "-1280"),
+            ],
+        );
+        for (file, title, album_gain) in [
+            ("m/1.flac", "Mixed one", "-7.00 dB"),
+            ("m/2.flac", "Mixed two", ""),
+        ] {
+            put(
+                &root,
+                file,
+                "silence.flac",
+                &[
+                    (ItemKey::TrackTitle, title),
+                    (ItemKey::AlbumTitle, "Mixed"),
+                    (ItemKey::AlbumArtist, "Band"),
+                    (ItemKey::ReplayGainTrackGain, "-1.00 dB"),
+                    (ItemKey::ReplayGainAlbumGain, album_gain),
+                ],
+            );
+        }
+        let db = Database::open_in_memory().await.unwrap();
+        let alice = user(&db, "alice").await;
+        let libraries = LibraryService::new(db.clone());
+        let id = libraries
+            .create("Music", root.to_str().unwrap(), None)
+            .await
+            .unwrap();
+        libraries.set_access(id, &[alice]).await.unwrap();
+        scan(&db, &libraries.get(id).await.unwrap()).await;
+        let catalog = CatalogService::new(db);
+        let found = catalog.search(alice, None, "tagged", ALL).await.unwrap();
+
+        assert_eq!(
+            found.tracks[0].replay_gain,
+            Some(ReplayGain {
+                track_gain_db: -6.5,
+                track_peak: Some(0.988),
+                album_gain_db: Some(0.0),
+                album_peak: None,
+            })
+        );
+        let mixed = catalog.search(alice, None, "mixed", ALL).await.unwrap();
+        let album_gains: Vec<_> = mixed
+            .tracks
+            .iter()
+            .map(|track| track.replay_gain.and_then(|gain| gain.album_gain_db))
+            .collect();
+        assert_eq!(
+            album_gains,
+            [None, None],
+            "half-tagged album, nothing measured"
+        );
     }
 }

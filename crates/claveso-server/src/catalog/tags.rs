@@ -12,6 +12,7 @@ use lofty::tag::Tag;
 use lofty::tag::items::Timestamp;
 use sha2::{Digest as _, Sha256};
 
+use crate::analysis::measure::round_db;
 use crate::settings::TagRules;
 
 const AUDIO_TYPES: [(&str, &str); 15] = [
@@ -36,7 +37,7 @@ const AUDIO_TYPES: [(&str, &str); 15] = [
     clippy::struct_excessive_bools,
     reason = "independent facts read from a file's tags"
 )]
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct TrackTags {
     pub title: String,
     /// The single artist tag as written, before splitting.
@@ -66,6 +67,10 @@ pub struct TrackTags {
     pub has_cover: bool,
     pub has_lyrics: bool,
     pub credits: Vec<TagCredit>,
+    pub track_gain_db: Option<f64>,
+    pub track_peak: Option<f64>,
+    pub album_gain_db: Option<f64>,
+    pub album_peak: Option<f64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -154,6 +159,7 @@ pub fn read(path: &Path, rules: &TagRules) -> Result<TrackTags, lofty::error::Fi
     tags.bit_depth = properties.bit_depth();
     tags.channels = properties.channels();
     tags.has_cover = file.tags().iter().any(|tag| !tag.pictures().is_empty());
+    read_gains(&mut tags, file.tags());
     tags.has_lyrics = lyrics_of(file.tags())
         .and_then(crate::lyrics::parse)
         .is_some();
@@ -284,6 +290,47 @@ fn from_tag(tag: Option<&Tag>, file_stem: &str, rules: &TagRules) -> TrackTags {
         mb_release_group_id: text(ItemKey::MusicBrainzReleaseGroupId),
         ..TrackTags::default()
     }
+}
+
+const MAX_TAG_GAIN_DB: f64 = 64.0;
+const MAX_TAG_PEAK: f64 = 16.0;
+
+/// mp3gain writes `ReplayGain` to an `APEv2` tag beside the `ID3v2` one, so every tag is searched.
+fn read_gains(tags: &mut TrackTags, found: &[Tag]) {
+    let first = |key: ItemKey, parse: fn(&str) -> Option<f64>| {
+        found
+            .iter()
+            .flat_map(|tag| tag.get_strings(key))
+            .find_map(|value| parse(clip(value, MAX_TAG_CHARS)))
+    };
+    tags.track_gain_db = first(ItemKey::ReplayGainTrackGain, replay_gain_db)
+        .or_else(|| first(ItemKey::R128TrackGain, r128_db));
+    tags.track_peak = first(ItemKey::ReplayGainTrackPeak, peak);
+    tags.album_gain_db = first(ItemKey::ReplayGainAlbumGain, replay_gain_db)
+        .or_else(|| first(ItemKey::R128AlbumGain, r128_db));
+    tags.album_peak = first(ItemKey::ReplayGainAlbumPeak, peak);
+}
+
+fn replay_gain_db(raw: &str) -> Option<f64> {
+    let lower = raw.trim().to_ascii_lowercase();
+    let db: f64 = lower
+        .strip_suffix("db")
+        .unwrap_or(&lower)
+        .trim()
+        .parse()
+        .ok()?;
+    (db.abs() <= MAX_TAG_GAIN_DB).then(|| round_db(db))
+}
+
+/// Q7.8 fixed point relative to -23 LUFS (RFC 7845), moved to the -18 LUFS `ReplayGain` reference.
+fn r128_db(raw: &str) -> Option<f64> {
+    let q78: i16 = raw.trim().parse().ok()?;
+    Some(round_db(f64::from(q78) / 256.0 + 5.0))
+}
+
+fn peak(raw: &str) -> Option<f64> {
+    let peak: f64 = raw.trim().parse().ok()?;
+    (0.0..=MAX_TAG_PEAK).contains(&peak).then_some(peak)
 }
 
 fn credits(tag: &Tag, rules: &TagRules) -> Vec<TagCredit> {
@@ -763,6 +810,104 @@ mod tests {
         crate::testing::put(root, "headers.flac", "silence.flac", &headers);
         let tags = read(&root.join("headers.flac"), &TagRules::default()).unwrap();
         assert!(!tags.has_lyrics, "LRC headers alone are not lyrics");
+    }
+
+    #[test]
+    fn gain_tags_parse_or_are_dropped() {
+        for (raw, expected) in [
+            ("-6.50 dB", Some(-6.5)),
+            ("+3.2 DB", Some(3.2)),
+            ("-6.504", Some(-6.5)),
+            ("2.1", Some(2.1)),
+            ("-64.5 dB", None),
+            ("NaN dB", None),
+            ("inf", None),
+            ("loud", None),
+        ] {
+            assert_eq!(replay_gain_db(raw), expected, "{raw}");
+        }
+        for (raw, expected) in [
+            ("0", Some(5.0)),
+            ("-1280", Some(0.0)),
+            ("-2560", Some(-5.0)),
+            ("99999", None),
+            ("1.5", None),
+        ] {
+            assert_eq!(r128_db(raw), expected, "{raw}");
+        }
+        for (raw, expected) in [
+            ("0.988", Some(0.988)),
+            ("1.2", Some(1.2)),
+            ("-0.1", None),
+            ("1e9", None),
+            ("NaN", None),
+        ] {
+            assert_eq!(peak(raw), expected, "{raw}");
+        }
+    }
+
+    #[test]
+    fn gains_are_read_from_replay_gain_and_r128_tags() {
+        let dir = crate::testing::TempDir::new();
+        let root = Path::new(dir.path());
+        let replay_gain = [
+            (ItemKey::ReplayGainTrackGain, "-6.50 dB"),
+            (ItemKey::ReplayGainTrackPeak, "0.988"),
+            (ItemKey::ReplayGainAlbumGain, "-7.25 dB"),
+            (ItemKey::ReplayGainAlbumPeak, "1.000"),
+            (ItemKey::R128TrackGain, "0"),
+        ];
+        for file in ["rg.flac", "rg.mp3"] {
+            let source = format!("silence.{}", &file[3..]);
+            crate::testing::put(root, file, &source, &replay_gain);
+            let tags = read(&root.join(file), &TagRules::default()).unwrap();
+            assert_eq!(
+                (
+                    tags.track_gain_db,
+                    tags.track_peak,
+                    tags.album_gain_db,
+                    tags.album_peak
+                ),
+                (Some(-6.5), Some(0.988), Some(-7.25), Some(1.0)),
+                "{file}: ReplayGain wins over R128"
+            );
+        }
+        let r128 = [
+            (ItemKey::R128TrackGain, "-1280"),
+            (ItemKey::R128AlbumGain, "256"),
+        ];
+        crate::testing::put(root, "r128.flac", "silence.flac", &r128);
+        let tags = read(&root.join("r128.flac"), &TagRules::default()).unwrap();
+        assert_eq!(
+            (
+                tags.track_gain_db,
+                tags.track_peak,
+                tags.album_gain_db,
+                tags.album_peak
+            ),
+            (Some(0.0), None, Some(6.0), None)
+        );
+
+        let mp3gain = root.join("mp3gain.mp3");
+        crate::testing::put(
+            root,
+            "mp3gain.mp3",
+            "silence.mp3",
+            &[(ItemKey::TrackTitle, "Id3")],
+        );
+        let mut file = lofty::read_from_path(&mp3gain).unwrap();
+        let mut ape = Tag::new(TagType::Ape);
+        ape.insert_text(ItemKey::ReplayGainTrackGain, "-4.00 dB".to_owned());
+        ape.insert_text(ItemKey::ReplayGainTrackPeak, "0.5".to_owned());
+        file.insert_tag(ape);
+        file.save_to_path(&mp3gain, lofty::config::WriteOptions::default())
+            .unwrap();
+        let tags = read(&mp3gain, &TagRules::default()).unwrap();
+        assert_eq!(
+            (tags.title.as_str(), tags.track_gain_db, tags.track_peak),
+            ("Id3", Some(-4.0), Some(0.5)),
+            "ID3v2 stays primary, APEv2 supplies the gain"
+        );
     }
 
     #[test]
