@@ -173,6 +173,9 @@ impl Default for SessionState {
 }
 
 /// A request to change a session.
+///
+/// `PlayQueue`, `Resume` and `SkipTo` make a player sender the active device when the session
+/// has none.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum SessionCommand {

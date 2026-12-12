@@ -168,6 +168,9 @@ fn execute(
     let now = ctx.now_ms;
     let mut rng = Rng(ctx.seed);
     let mut next = state.clone();
+    if claims_active_device(state, &command) && ctx.players.contains(&ctx.sender) {
+        next.active_device = Some(ctx.sender);
+    }
     match command {
         SessionCommand::PlayQueue {
             tracks,
@@ -175,14 +178,14 @@ fn execute(
         } => {
             check_len(tracks.len())?;
             check_index(start_index, tracks.len())?;
-            require_player(state)?;
+            require_player(&next)?;
             if state.shuffle.is_some() {
                 next.shuffle = Some(shuffled(tracks.len(), Some(start_index), &mut rng));
             }
             next.queue = tracks;
             next.playback = playing(start_index, 0, now);
         }
-        SessionCommand::Resume => next.playback = resume(state, now)?,
+        SessionCommand::Resume => next.playback = resume(&next, now)?,
         SessionCommand::Pause => next.playback = paused(state, now, ctx.duration),
         SessionCommand::Seek { position_ms } => {
             next.playback = match state.playback {
@@ -210,7 +213,7 @@ fn execute(
         }
         SessionCommand::SkipTo { index } => {
             check_index(index, state.queue.len())?;
-            require_player(state)?;
+            require_player(&next)?;
             next.playback = playing(index, 0, now);
         }
         SessionCommand::Enqueue { tracks } => {
@@ -484,6 +487,18 @@ fn position(state: &SessionState, now: i64) -> u64 {
 
 fn current(state: &SessionState) -> Result<usize, CommandError> {
     state.playback.index().ok_or(CommandError::NothingPlaying)
+}
+
+fn claims_active_device(state: &SessionState, command: &SessionCommand) -> bool {
+    state.active_device.is_none()
+        && match command {
+            SessionCommand::PlayQueue { .. } | SessionCommand::SkipTo { .. } => true,
+            SessionCommand::Resume => !matches!(
+                state.playback,
+                Playback::Playing { .. } | Playback::Buffering { .. }
+            ),
+            _ => false,
+        }
 }
 
 fn require_player(state: &SessionState) -> Result<(), CommandError> {
@@ -873,7 +888,11 @@ mod tests {
             tracks: tracks(3),
             start_index,
         };
-        assert_eq!(err(&idle, play(0)), CommandError::NoActiveDevice);
+        assert_eq!(
+            apply_from(&idle, play(0), None, 0, Id::from(3)),
+            Err(CommandError::NoActiveDevice),
+            "a sender that is not a player cannot claim the session"
+        );
 
         let ready = run(&idle, SessionCommand::TransferTo { device_id: phone() }, 0);
         assert_eq!(
@@ -964,8 +983,15 @@ mod tests {
         );
         assert_eq!(changes.len(), 2, "{changes:?}");
         assert_eq!(
-            err(&state, SessionCommand::Resume),
-            CommandError::NoActiveDevice
+            apply_from(
+                &state,
+                SessionCommand::Resume,
+                Some(state.seq),
+                0,
+                Id::from(3)
+            ),
+            Err(CommandError::NoActiveDevice),
+            "a device that is not a player cannot resume"
         );
 
         let other = playing_at(1, 1_000);
@@ -974,6 +1000,87 @@ mod tests {
             (other.clone(), vec![]),
             "other devices leaving change nothing"
         );
+    }
+
+    #[test]
+    fn a_player_claims_a_cold_session_with_the_command_that_needs_it() {
+        let cold = SessionState {
+            seq: 5,
+            queue: tracks(3),
+            playback: Playback::Paused {
+                index: 1,
+                position_ms: 2_000,
+            },
+            ..SessionState::default()
+        };
+
+        let (resumed, changes) =
+            apply_from(&cold, SessionCommand::Resume, Some(cold.seq), 9, speaker()).unwrap();
+        assert_eq!(resumed.active_device, Some(speaker()));
+        assert_eq!(resumed.playback, playing(1, 2_000, 9));
+        assert!(changes.contains(&SessionChange::ActiveDevice {
+            device_id: Some(speaker())
+        }));
+
+        let (played, _) = apply_from(
+            &SessionState::default(),
+            SessionCommand::PlayQueue {
+                tracks: tracks(2),
+                start_index: 1,
+            },
+            None,
+            4,
+            phone(),
+        )
+        .unwrap();
+        assert_eq!(played.active_device, Some(phone()));
+        assert_eq!(played.playback, playing(1, 0, 4));
+
+        let (skipped, _) = apply_from(
+            &cold,
+            SessionCommand::SkipTo { index: 2 },
+            Some(cold.seq),
+            7,
+            phone(),
+        )
+        .unwrap();
+        assert_eq!(skipped.active_device, Some(phone()));
+        assert_eq!(skipped.playback, playing(2, 0, 7));
+    }
+
+    #[test]
+    fn only_a_player_claims_a_cold_session_and_a_no_op_resume_claims_nothing() {
+        let cold = SessionState {
+            queue: tracks(3),
+            playback: Playback::Paused {
+                index: 0,
+                position_ms: 1_000,
+            },
+            ..SessionState::default()
+        };
+        assert_eq!(
+            apply_from(
+                &cold,
+                SessionCommand::Resume,
+                Some(cold.seq),
+                9,
+                Id::from(3)
+            ),
+            Err(CommandError::NoActiveDevice)
+        );
+
+        let mut playing = playing_at(0, 0);
+        playing.active_device = None;
+        let (resumed, changes) = apply_from(
+            &playing,
+            SessionCommand::Resume,
+            Some(playing.seq),
+            9,
+            speaker(),
+        )
+        .unwrap();
+        assert_eq!(resumed.active_device, None);
+        assert!(changes.is_empty(), "{changes:?}");
     }
 
     #[test]
