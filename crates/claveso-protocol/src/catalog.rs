@@ -186,8 +186,14 @@ pub struct Track {
     pub album: Option<AlbumRef>,
     /// Track number on its disc.
     pub track_number: Option<i64>,
+    /// Tracks on its disc.
+    pub track_total: Option<i64>,
     /// Disc number.
     pub disc_number: Option<i64>,
+    /// Discs in the release.
+    pub disc_total: Option<i64>,
+    /// Title of its disc, such as `Live at Leeds`.
+    pub disc_subtitle: Option<String>,
     /// Duration in milliseconds.
     pub duration_ms: i64,
     /// Container format, such as `flac` or `mp3`.

@@ -641,18 +641,20 @@ async fn save_track_row(
     };
     sqlx::query!(
         "INSERT INTO tracks (id, library_id, album_id, relative_path, title, artist_tag,
-                    track_number, disc_number, duration_ms, format, bitrate_kbps, sample_rate_hz,
+                    track_number, track_total, disc_number, disc_total, disc_subtitle, duration_ms, format, bitrate_kbps, sample_rate_hz,
                     bit_depth, channels, file_size_bytes, file_modified_at, isrc,
                     musicbrainz_recording_id, musicbrainz_track_id, has_cover, has_embedded_lyrics,
                     lyrics_path, pid, album_title, album_sort_title, album_artist_ids, release_date,
                     is_compilation, musicbrainz_release_group_id, tag_track_gain_db, tag_track_peak,
                     tag_album_gain_db, tag_album_peak, created_at, updated_at)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
-                 ?, ?, ?, ?)
+                 ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT (id) DO UPDATE SET
             album_id = excluded.album_id, relative_path = excluded.relative_path,
             title = excluded.title, artist_tag = excluded.artist_tag,
-            track_number = excluded.track_number, disc_number = excluded.disc_number,
+            track_number = excluded.track_number, track_total = excluded.track_total,
+            disc_number = excluded.disc_number, disc_total = excluded.disc_total,
+            disc_subtitle = excluded.disc_subtitle,
             duration_ms = excluded.duration_ms, format = excluded.format,
             bitrate_kbps = excluded.bitrate_kbps, sample_rate_hz = excluded.sample_rate_hz,
             bit_depth = excluded.bit_depth, channels = excluded.channels,
@@ -678,7 +680,10 @@ async fn save_track_row(
         tags.title,
         tags.artist_tag,
         tags.track_number,
+        tags.track_total,
         tags.disc_number,
+        tags.disc_total,
+        tags.disc_subtitle,
         tags.duration_ms,
         tags.format,
         tags.bitrate_kbps,

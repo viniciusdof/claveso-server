@@ -51,7 +51,10 @@ pub struct TrackTags {
     pub album_artist_mbids: Vec<String>,
     pub album_artist_sorts: Vec<String>,
     pub track_number: Option<u32>,
+    pub track_total: Option<u32>,
     pub disc_number: Option<u32>,
+    pub disc_total: Option<u32>,
+    pub disc_subtitle: Option<String>,
     pub release_date: Option<String>,
     pub is_compilation: bool,
     pub genres: Vec<String>,
@@ -278,7 +281,10 @@ fn from_tag(tag: Option<&Tag>, file_stem: &str, rules: &TagRules) -> TrackTags {
         album_artist_mbids,
         album_artist_sorts: split(ItemKey::AlbumArtistSortOrder, &[]),
         track_number: tag.track(),
+        track_total: tag.track_total().filter(|total| *total > 0),
         disc_number: tag.disk(),
+        disc_total: tag.disk_total().filter(|total| *total > 0),
+        disc_subtitle: text(ItemKey::SetSubtitle),
         release_date,
         is_compilation,
         genres: split_values(
@@ -912,6 +918,39 @@ mod tests {
             ("Id3", Some(-4.0), Some(0.5)),
             "ID3v2 stays primary, APEv2 supplies the gain"
         );
+    }
+
+    #[test]
+    fn disc_subtitles_and_totals_are_read() {
+        let dir = crate::testing::TempDir::new();
+        let root = Path::new(dir.path());
+        let items = [
+            (ItemKey::TrackNumber, "3"),
+            (ItemKey::TrackTotal, "12"),
+            (ItemKey::DiscNumber, "2"),
+            (ItemKey::DiscTotal, "3"),
+            (ItemKey::SetSubtitle, "Live at Leeds"),
+        ];
+        for file in ["a.flac", "a.mp3"] {
+            let source = format!("silence.{}", &file[2..]);
+            crate::testing::put(root, file, &source, &items);
+            let tags = read(&root.join(file), &TagRules::default()).unwrap();
+            assert_eq!(
+                (
+                    tags.track_number,
+                    tags.track_total,
+                    tags.disc_number,
+                    tags.disc_total,
+                    tags.disc_subtitle.as_deref()
+                ),
+                (Some(3), Some(12), Some(2), Some(3), Some("Live at Leeds")),
+                "{file}"
+            );
+        }
+        let zero = [(ItemKey::TrackTotal, "0"), (ItemKey::DiscTotal, "0")];
+        crate::testing::put(root, "zero.flac", "silence.flac", &zero);
+        let tags = read(&root.join("zero.flac"), &TagRules::default()).unwrap();
+        assert_eq!((tags.track_total, tags.disc_total), (None, None));
     }
 
     #[test]

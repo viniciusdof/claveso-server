@@ -452,7 +452,8 @@ impl CatalogService {
                          SELECT 1 FROM album_artwork aw
                           WHERE aw.album_id = al.id AND aw.path IS NOT NULL
                       )) AS "album_has_cover!: bool",
-                      t.track_number, t.disc_number, t.duration_ms AS "duration_ms!",
+                      t.track_number, t.track_total, t.disc_number, t.disc_total, t.disc_subtitle,
+                      t.duration_ms AS "duration_ms!",
                       t.format AS "format!", t.bitrate_kbps, t.sample_rate_hz, t.bit_depth,
                       t.channels, t.isrc, t.musicbrainz_recording_id, t.musicbrainz_track_id,
                       (t.lyrics_path IS NOT NULL OR EXISTS (
@@ -531,7 +532,10 @@ impl CatalogService {
                 artists: row.artists.0,
                 credits: row.credits.0,
                 track_number: row.track_number,
+                track_total: row.track_total,
                 disc_number: row.disc_number,
+                disc_total: row.disc_total,
+                disc_subtitle: row.disc_subtitle,
                 duration_ms: row.duration_ms,
                 format: row.format,
                 bitrate_kbps: row.bitrate_kbps,
@@ -1365,6 +1369,50 @@ mod tests {
             gain(&full, measured, album(false)),
             Some((-3.0, Some(0.7), Some(2.0), Some(0.9))),
             "an album tagged on some tracks only uses the measured gain on all"
+        );
+    }
+
+    #[tokio::test]
+    async fn disc_subtitles_and_totals_reach_tracks() {
+        let dir = TempDir::new();
+        let root = std::path::PathBuf::from(dir.child("music"));
+        put(
+            &root,
+            "a.flac",
+            "silence.flac",
+            &[
+                (ItemKey::TrackTitle, "Totals"),
+                (ItemKey::TrackNumber, "3"),
+                (ItemKey::TrackTotal, "12"),
+                (ItemKey::DiscNumber, "2"),
+                (ItemKey::DiscTotal, "4"),
+                (ItemKey::SetSubtitle, "Encore"),
+            ],
+        );
+        let db = Database::open_in_memory().await.unwrap();
+        let alice = user(&db, "alice").await;
+        let libraries = LibraryService::new(db.clone());
+        let id = libraries
+            .create("Music", root.to_str().unwrap(), None)
+            .await
+            .unwrap();
+        libraries.set_access(id, &[alice]).await.unwrap();
+        scan(&db, &libraries.get(id).await.unwrap()).await;
+        let found = CatalogService::new(db)
+            .search(alice, None, "totals", ALL)
+            .await
+            .unwrap();
+        let track = &found.tracks[0];
+
+        assert_eq!(
+            (
+                track.track_number,
+                track.track_total,
+                track.disc_number,
+                track.disc_total,
+                track.disc_subtitle.as_deref()
+            ),
+            (Some(3), Some(12), Some(2), Some(4), Some("Encore"))
         );
     }
 
