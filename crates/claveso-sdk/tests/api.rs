@@ -4,11 +4,47 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use claveso_sdk::protocol::Id;
 use claveso_sdk::protocol::{
-    ArtistListQuery, Condition, HistoryKind, ListQuery, NewHistoryEntry, NumberMatch, PageQuery,
-    Rule, ScanStatus, SearchQuery, SmartRules,
+    ArtistListQuery, Condition, HistoryKind, ListQuery, ListenRule, NewHistoryEntry, NumberMatch,
+    PageQuery, Rule, ScanStatus, SearchQuery, SmartRules,
 };
 use claveso_sdk::{Client, SdkError};
 use common::{server, testdata};
+
+#[tokio::test]
+async fn reads_and_sets_the_listen_rule() {
+    let server = server("listen-rule").await.unwrap();
+    let mut client = Client::builder(&server.url).build().unwrap();
+    client.sign_in("alice", "password", "phone").await.unwrap();
+
+    let inherited = client.listen_rule().await.unwrap();
+    assert_eq!(inherited.rule, inherited.server);
+    assert!(!inherited.custom);
+
+    let custom = ListenRule {
+        min_track_ms: 45_000,
+        percent: 80,
+        max_ms: 60_000,
+    };
+    let set = client.set_listen_rule(Some(custom)).await.unwrap();
+    assert_eq!(set.rule, custom);
+    assert!(set.custom);
+    assert_eq!(client.listen_rule().await.unwrap().rule, custom);
+
+    let impossible = client
+        .set_listen_rule(Some(ListenRule {
+            percent: 0,
+            ..custom
+        }))
+        .await;
+    assert!(
+        matches!(impossible, Err(SdkError::Validation(_))),
+        "{impossible:?}"
+    );
+
+    let cleared = client.set_listen_rule(None).await.unwrap();
+    assert_eq!(cleared.rule, cleared.server);
+    assert!(!cleared.custom);
+}
 
 #[tokio::test]
 async fn logs_in_browses_and_streams() {
@@ -60,10 +96,27 @@ async fn logs_in_browses_and_streams() {
         "{invalid:?}"
     );
 
-    let cover = client.album_cover(album.album.id, None).await.unwrap();
+    let cover = client
+        .album_cover(album.album.id, None, None)
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(cover.content_type, "image/png");
     assert_eq!(cover.bytes, std::fs::read(testdata("cover.png")).unwrap());
-    let thumbnail = client.album_cover(album.album.id, Some(256)).await.unwrap();
+    let etag = cover.etag.clone().expect("the server sends an ETag");
+    assert!(
+        client
+            .album_cover(album.album.id, None, Some(&etag))
+            .await
+            .unwrap()
+            .is_none(),
+        "304 when the cover has not changed"
+    );
+    let thumbnail = client
+        .album_cover(album.album.id, Some(256), None)
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(thumbnail.content_type, "image/jpeg");
 
     let original = std::fs::read(testdata("creep.flac")).unwrap();

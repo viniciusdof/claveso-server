@@ -383,7 +383,7 @@ Deno.test("web pages work in Chromium", async (t) => {
             );
             assertEquals(
                 await page.evaluate(() => document.getElementById("confirm-message").textContent),
-                `Sign ${name} out? It will need to sign in again.`,
+                `Sign ${name} out?`,
             );
             await page.evaluate(() => document.getElementById("confirm").close());
         });

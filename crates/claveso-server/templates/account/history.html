@@ -9,7 +9,26 @@
 {% if let Some(deleted) = deleted %}<p class="mono mt-6 text-sm text-ok" role="status">{{ deleted }}</p>{% endif %}
 
 <p class="mt-6 text-sm">{% if entries == 0 %}No listening history yet.{% else %}{{ entries }} entr{% if entries == 1 %}y{% else %}ies{% endif %}.{% endif %}</p>
-<p class="hint">{% if retention_days == 0 %}Nothing is deleted automatically; it stays until you delete it.{% else %}History older than {{ retention_days }} days is deleted automatically.{% endif %}</p>
+{% if retention_days > 0 %}<p class="hint">History older than {{ retention_days }} days is deleted automatically.</p>{% endif %}
+
+{% if !rows.is_empty() %}
+<ul class="rows mt-6">
+  {% for row in rows %}
+  <li class="flex flex-wrap items-baseline gap-x-4 gap-y-1 py-2.5 text-sm">
+    <span class="mono w-36 shrink-0 text-faint">{{ row.when }}</span>
+    <span class="min-w-0 flex-1">{{ row.title }}{% if row.skipped %} <span class="mono text-xs text-faint">skipped</span>{% endif %}</span>
+    <span class="min-w-0 text-soft">{{ row.artist }}</span>
+    <span class="mono text-faint">{{ row.heard }}</span>
+  </li>
+  {% endfor %}
+</ul>
+{% if newer.is_some() || older.is_some() %}
+<nav class="mt-4 flex gap-5 text-sm" aria-label="History pages">
+  {% if let Some(newer) = newer %}<a href="{{ newer }}" class="text-soft">← Newer</a>{% endif %}
+  {% if let Some(older) = older %}<a href="{{ older }}" class="text-soft">Older →</a>{% endif %}
+</nav>
+{% endif %}
+{% endif %}
 
 <section class="mt-8 max-w-md space-y-4 rounded-ui border border-warn/30 p-4">
   <h2 class="text-base">Delete history</h2>

@@ -10,7 +10,10 @@ use serde::Deserialize;
 mod connections;
 mod listening;
 
+use claveso_protocol::HistoryKind;
+
 use crate::auth::{AuthError, Keep};
+use crate::catalog::PageRequest;
 use crate::http::error::HttpError;
 use crate::state::AppState;
 use crate::web::{self, Shell, SignedIn, capitalize, format_utc, parse_day, render};
@@ -425,10 +428,33 @@ async fn preferences_submit(
     }
 }
 
+const HISTORY_PAGE: i64 = 50;
+
 #[derive(Deserialize)]
 struct HistoryQuery {
     #[serde(default)]
     deleted: Option<i64>,
+    #[serde(default)]
+    offset: i64,
+}
+
+struct HistoryRow {
+    when: String,
+    title: String,
+    artist: String,
+    heard: String,
+    skipped: bool,
+}
+
+fn heard(listened_ms: u64) -> String {
+    let hours = listened_ms / 3_600_000;
+    let minutes = listened_ms % 3_600_000 / 60_000;
+    let seconds = listened_ms % 60_000 / 1000;
+    if hours > 0 {
+        format!("{hours}:{minutes:02}:{seconds:02}")
+    } else {
+        format!("{minutes}:{seconds:02}")
+    }
 }
 
 #[derive(Template)]
@@ -438,6 +464,9 @@ struct HistoryPage {
     entries: i64,
     retention_days: u32,
     deleted: Option<String>,
+    rows: Vec<HistoryRow>,
+    newer: Option<String>,
+    older: Option<String>,
 }
 
 async fn history_page(
@@ -445,16 +474,56 @@ async fn history_page(
     user: SignedIn,
     Query(query): Query<HistoryQuery>,
 ) -> Response {
-    let entries = match state.history().count_own(user.user.user_id).await {
-        Ok(entries) => entries,
+    let offset = query.offset.max(0);
+    let page = match state
+        .history()
+        .list(
+            user.user.user_id,
+            PageRequest {
+                offset,
+                limit: HISTORY_PAGE,
+            },
+        )
+        .await
+    {
+        Ok(page) => page,
         Err(err) => return HttpError::from(err).into_response(),
     };
+    let link = |offset: i64| format!("/account/history?offset={offset}");
+    let rows = page
+        .items
+        .iter()
+        .map(|entry| {
+            let track = entry.track.as_ref();
+            HistoryRow {
+                when: format_utc(entry.started_at),
+                title: track.map_or_else(
+                    || "Track no longer in your library".to_owned(),
+                    |track| track.title.clone(),
+                ),
+                artist: track.map_or_else(String::new, |track| {
+                    track
+                        .artists
+                        .iter()
+                        .map(|artist| artist.name.as_str())
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                }),
+                heard: heard(entry.listened_ms),
+                skipped: entry.kind == HistoryKind::Skip,
+            }
+        })
+        .collect();
+    let more = page.offset + i64::try_from(page.items.len()).unwrap_or(i64::MAX) < page.total;
     render(
         StatusCode::OK,
         &HistoryPage {
             shell: Shell::account(&user, "history"),
-            entries,
+            entries: page.total,
             retention_days: state.settings().current().history.retention_days,
+            rows,
+            newer: (offset > 0).then(|| link((offset - HISTORY_PAGE).max(0))),
+            older: more.then(|| link(offset + HISTORY_PAGE)),
             deleted: query.deleted.map(|deleted| {
                 format!(
                     "Deleted {deleted} entr{}.",
@@ -587,6 +656,76 @@ mod tests {
         assert_eq!(location(&headers), "/account/history?deleted=1");
         let (_, _, html) = send(&app, get_with("/account/history", me)).await;
         assert!(html.contains("No listening history yet"), "{html}");
+    }
+
+    #[tokio::test]
+    async fn history_lists_the_newest_first_and_pages_by_offset() {
+        let (app, state, cookie) = signed_in(Config::default()).await;
+        let me = Some(cookie.as_str());
+        let root = state.auth().list_users().await.unwrap()[0].id;
+        for (id, day) in [(1_i64, "2026-01-01"), (2, "2026-06-01")] {
+            let started_at = parse_day(day).unwrap();
+            sqlx::query(
+                "INSERT INTO history_entries
+                   (id, client_id, user_id, kind, started_at, listened_ms, created_at)
+                 VALUES (?1, randomblob(16), ?2, 'play', ?3, 1000, ?3)",
+            )
+            .bind(id)
+            .bind(root)
+            .bind(started_at)
+            .execute(state.db().pool())
+            .await
+            .unwrap();
+        }
+
+        let (_, _, html) = send(&app, get_with("/account/history", me)).await;
+        assert!(html.contains("2 entries"), "{html}");
+        assert!(html.contains("2026-06-01 00:00"), "{html}");
+        assert!(html.contains("2026-01-01 00:00"), "{html}");
+        assert_eq!(html.matches("Track no longer in your library").count(), 2);
+
+        let (_, _, html) = send(&app, get_with("/account/history?offset=1", me)).await;
+        assert!(!html.contains("2026-06-01 00:00"), "{html}");
+        assert!(html.contains("2026-01-01 00:00"), "{html}");
+        assert_eq!(html.matches("Track no longer in your library").count(), 1);
+
+        let older = parse_day("2025-01-01").unwrap();
+        for id in 10..=58 {
+            sqlx::query(
+                "INSERT INTO history_entries
+                   (id, client_id, user_id, kind, started_at, listened_ms, created_at)
+                 VALUES (?1, randomblob(16), ?2, 'play', ?3, 1000, ?3)",
+            )
+            .bind(id)
+            .bind(root)
+            .bind(older + (id - 10) * 60_000)
+            .execute(state.db().pool())
+            .await
+            .unwrap();
+        }
+
+        let (_, _, html) = send(&app, get_with("/account/history", me)).await;
+        assert!(html.contains("51 entries"), "{html}");
+        assert!(
+            html.contains("href=\"/account/history?offset=50\""),
+            "the older page is reachable: {html}"
+        );
+        let (_, _, html) = send(&app, get_with("/account/history?offset=50", me)).await;
+        assert_eq!(html.matches("Track no longer in your library").count(), 1);
+        assert!(!html.contains("2026-06-01 00:00"), "{html}");
+        assert!(
+            html.contains("href=\"/account/history?offset=0\""),
+            "the newer page is reachable: {html}"
+        );
+    }
+
+    #[test]
+    fn listened_time_shows_hours_only_when_needed() {
+        assert_eq!(heard(0), "0:00");
+        assert_eq!(heard(59_000), "0:59");
+        assert_eq!(heard(3_599_000), "59:59");
+        assert_eq!(heard(3_600_000), "1:00:00");
+        assert_eq!(heard(4_500_000), "1:15:00");
     }
 
     #[tokio::test]

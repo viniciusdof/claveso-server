@@ -6,13 +6,13 @@ use bytes::Bytes;
 use claveso_protocol::{
     API_VERSION, Album, AlbumDetail, ApiResponse, Artist, ArtistDetail, ArtistListQuery,
     ChangePasswordRequest, CoverQuery, CreatePlaylistRequest, CurrentUser, Device, HistoryEntry,
-    HistoryReceipt, Id, Invitation, Invitations, InviteRequest, Library, ListQuery, Lyrics,
-    MemberRole, NewHistoryEntry, Page, PageQuery, Playlist, PlaylistDetail, PlaylistOp,
+    HistoryReceipt, Id, Invitation, Invitations, InviteRequest, Library, ListQuery, ListenRule,
+    Lyrics, MemberRole, NewHistoryEntry, Page, PageQuery, Playlist, PlaylistDetail, PlaylistOp,
     PlaylistPatch, RecordHistoryRequest, ScanStatus, SearchQuery, SearchResults, ServerInfo,
-    SetRoleRequest, SignInRequest, SignInResponse, SmartRules, Track, TrackBatchRequest,
-    UpdateProfileRequest, Waveform,
+    SetListenRule, SetRoleRequest, SignInRequest, SignInResponse, SmartRules, Track,
+    TrackBatchRequest, UpdateProfileRequest, UserListenRule, Waveform,
 };
-use reqwest::{Method, RequestBuilder, Response, Url, header};
+use reqwest::{Method, RequestBuilder, Response, StatusCode, Url, header};
 use serde::de::DeserializeOwned;
 
 use crate::connect::Backoff;
@@ -141,6 +141,8 @@ pub struct Cover {
     pub content_type: String,
     /// Image bytes.
     pub bytes: Bytes,
+    /// Validator to send back as `if_none_match`; changes when the cover is replaced.
+    pub etag: Option<String>,
 }
 
 /// An open audio stream.
@@ -282,6 +284,32 @@ impl Client {
             username: username.to_owned(),
         };
         self.data(self.request(Method::PATCH, "/me").json(&body))
+            .await
+    }
+
+    /// The listen rule that applies to the signed-in user.
+    ///
+    /// Read it after sign-in so a play recorded offline counts the way the server will count it.
+    ///
+    /// # Errors
+    ///
+    /// See [`SdkError`].
+    pub async fn listen_rule(&self) -> Result<UserListenRule, SdkError> {
+        self.data(self.request(Method::GET, "/me/listen-rule"))
+            .await
+    }
+
+    /// Sets the user's own listen rule, or `None` to inherit the server default.
+    ///
+    /// # Errors
+    ///
+    /// [`SdkError::Validation`] when the rule is impossible, such as a share outside 1 to 100.
+    pub async fn set_listen_rule(
+        &self,
+        rule: Option<ListenRule>,
+    ) -> Result<UserListenRule, SdkError> {
+        let body = SetListenRule { rule };
+        self.data(self.request(Method::PUT, "/me/listen-rule").json(&body))
             .await
     }
 
@@ -783,24 +811,47 @@ impl Client {
 
     /// An album cover, as a 256 or 512 pixel JPEG or the original image.
     ///
+    /// Pass the previous cover's [`etag`](Cover::etag) as `if_none_match`; `Ok(None)` means it
+    /// did not change (HTTP 304).
+    ///
     /// # Errors
     ///
     /// [`SdkError::NotFound`] if the album has no cover.
-    pub async fn album_cover(&self, album_id: Id, size: Option<u32>) -> Result<Cover, SdkError> {
-        let request = self
+    pub async fn album_cover(
+        &self,
+        album_id: Id,
+        size: Option<u32>,
+        if_none_match: Option<&str>,
+    ) -> Result<Option<Cover>, SdkError> {
+        let mut request = self
             .request(Method::GET, &format!("/albums/{album_id}/cover"))
             .query(&CoverQuery { size });
-        let response = self.send(request).await?;
+        if let Some(etag) = if_none_match {
+            request = request.header(header::IF_NONE_MATCH, etag);
+        }
+        let response = request.send().await?;
+        if response.status() == StatusCode::NOT_MODIFIED {
+            return Ok(None);
+        }
+        if !response.status().is_success() {
+            return Err(SdkError::from_response(response).await);
+        }
+        let etag = response
+            .headers()
+            .get(header::ETAG)
+            .and_then(|value| value.to_str().ok())
+            .map(ToOwned::to_owned);
         let content_type = response
             .headers()
             .get(header::CONTENT_TYPE)
             .and_then(|value| value.to_str().ok())
             .unwrap_or("application/octet-stream")
             .to_owned();
-        Ok(Cover {
+        Ok(Some(Cover {
             content_type,
             bytes: response.bytes().await?,
-        })
+            etag,
+        }))
     }
 
     /// Original audio file URL; needs the Bearer token and honors `Range`.

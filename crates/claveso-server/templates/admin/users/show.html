@@ -58,7 +58,7 @@
           <input type="hidden" name="shared" value="{% if device.shared %}false{% else %}true{% endif %}">
           <button type="submit" class="btn btn-sm">{% if device.shared %}Stop sharing{% else %}Share with everyone{% endif %}</button>
         </form>
-        <form method="post" action="/admin/users/{{ user.id }}/devices/{{ device.id }}/revoke" data-confirm="Sign {{ device.name }} out? It will need to sign in again." data-confirm-action="Sign device out">
+        <form method="post" action="/admin/users/{{ user.id }}/devices/{{ device.id }}/revoke" data-confirm="Sign {{ device.name }} out?" data-confirm-action="Sign device out">
           <button type="submit" class="btn btn-sm">Sign out</button>
         </form>
       </li>
@@ -72,7 +72,7 @@
       {% for (id, started, expires) in sign_ins %}
       <li class="flex items-center gap-3 py-3">
         <div class="min-w-0 flex-1"><span class="block text-sm">Started {{ started }}</span><span class="block text-xs text-soft">signs out after {{ expires }} unless used</span></div>
-        <form method="post" action="/admin/users/{{ user.id }}/sign-ins/{{ id }}/revoke" data-confirm="Sign this browser out? It will need to sign in again." data-confirm-action="Sign out">
+        <form method="post" action="/admin/users/{{ user.id }}/sign-ins/{{ id }}/revoke" data-confirm="Sign this browser out?" data-confirm-action="Sign out">
           <button type="submit" class="btn btn-sm">Sign out</button>
         </form>
       </li>
@@ -84,7 +84,7 @@
 </div>
 
 <section class="mt-10 flex flex-wrap items-center justify-between gap-4 rounded-ui border border-warn/30 p-4">
-  <div><b>Delete {{ user.username }}</b><p class="text-sm text-soft">Removes the user, signs out every device and erases listening history. Music files are not touched.</p></div>
+  <div><b>Delete {{ user.username }}</b></div>
   {% if me %}
   <span class="text-sm text-faint">You cannot delete yourself.</span>
   {% else %}

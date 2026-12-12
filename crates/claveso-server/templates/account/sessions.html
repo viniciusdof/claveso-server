@@ -20,7 +20,7 @@
       <b class="font-medium">Started {{ session.created }}</b>{% if session.current %} <span class="badge badge-accent">this browser</span>{% endif %}
       <span class="block text-xs text-soft">signs out after {{ session.expires }} unless used</span>
     </div>
-    <form method="post" action="/account/sessions/{{ session.id }}/revoke" data-confirm="Sign this browser out? It will need to sign in again." data-confirm-action="Sign out">
+    <form method="post" action="/account/sessions/{{ session.id }}/revoke" data-confirm="Sign this browser out?" data-confirm-action="Sign out">
       <button type="submit" class="btn btn-sm">Sign out</button>
     </form>
   </li>
