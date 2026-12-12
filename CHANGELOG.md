@@ -2,6 +2,34 @@
 
 All notable changes to this project are documented in this file.
 
+## [0.0.3] - 2026-12-12
+
+### Added
+
+- **catalog:** Add POST /api/v1/tracks/batch and Client::tracks (aaaf6b5)
+- **history:** Embed hydrated Track in HistoryEntry (e40a7b9)
+- **catalog:** Add has_cover to AlbumRef (77370e7)
+- **server:** Add backups, restore and a user CLI (6b2ea6d)
+- **connect:** Claim the active device with the command that needs it (70444a3)
+- **auth:** Expose the caller's device id in CurrentUser (a0ef7b7)
+- Add cover revalidation, listen rule and account history (40a3add)
+- Add per-user favorites for tracks, albums and artists (a50c611)
+- **catalog:** Sort and filter album and track lists (cef0dfe)
+- **catalog:** Page search results and cap ranked candidates (3868ceb)
+- **catalog:** Read ReplayGain and R128 gains from tags (644253a)
+- **catalog:** Read artist sort names from tags (8fa9138)
+- **catalog:** Read disc subtitles and track and disc totals (b738c0f)
+- **server:** Cache smart playlists and guard scans against empty mounts (d45b57b)
+
+### Fixed
+
+- **catalog:** Ignore stored remote artwork paths (24b5351)
+- **history:** Skip out-of-range started_at entries instead of rejecting the batch (c6e9df7)
+- **catalog:** Include cached remote lyrics in Track.has_lyrics (0b6a941)
+
+### Changed
+
+- **ci:** Run packaging beside check and cache the image rebuild (de92bf7)
 ## [0.0.2] - 2026-12-10
 
 ### Added
