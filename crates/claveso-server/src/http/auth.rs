@@ -204,6 +204,7 @@ impl From<AuthUser> for CurrentUser {
             id: user.user_id.into(),
             username: user.username,
             is_admin: user.is_admin,
+            device_id: user.device_id.into(),
         }
     }
 }
@@ -914,11 +915,17 @@ mod tests {
         assert_eq!(status, StatusCode::OK);
         let sign_in: SignInResponse = serde_json::from_value(body["data"].clone()).unwrap();
         assert_eq!(sign_in.user.username, "alice");
+        assert_eq!(sign_in.user.device_id, sign_in.device_id);
 
         let (status, body) =
             send(&app, with_token(Request::get("/api/v1/me"), &sign_in.token)).await;
         assert_eq!(status, StatusCode::OK);
         assert_eq!(body["data"]["id"], sign_in.user.id.to_string());
+        assert_eq!(
+            body["data"]["device_id"],
+            sign_in.device_id.to_string(),
+            "the client learns its own device without waiting for Connect"
+        );
 
         let (status, _) = send(
             &app,

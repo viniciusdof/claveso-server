@@ -100,6 +100,8 @@ pub struct CurrentUser {
     pub username: String,
     /// Whether the user can administer the server.
     pub is_admin: bool,
+    /// The device behind this request's token.
+    pub device_id: Id,
 }
 
 #[cfg(test)]
@@ -120,6 +122,7 @@ mod tests {
                 id: Id::from(1),
                 username: "alice".to_owned(),
                 is_admin: false,
+                device_id: Id::from(1),
             },
         };
 
