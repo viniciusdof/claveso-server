@@ -12,6 +12,9 @@ pub const DEFAULT_SEARCH_LIMIT: i64 = 20;
 /// Largest number of results per kind a search may ask for.
 pub const MAX_SEARCH_LIMIT: i64 = 100;
 
+/// Matches per kind a search ranks, the most recently added first.
+pub const MAX_SEARCH_CANDIDATES: i64 = 1000;
+
 /// Longest search query, in characters.
 pub const MAX_SEARCH_QUERY_CHARS: usize = 200;
 

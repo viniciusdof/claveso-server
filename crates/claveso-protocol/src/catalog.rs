@@ -452,6 +452,8 @@ pub struct SearchQuery {
     pub q: String,
     /// Only items from this library.
     pub library_id: Option<Id>,
+    /// Index of the first result per kind; defaults to 0. Only the 1000 most recently added matches per kind are ranked, so results end there.
+    pub offset: Option<i64>,
     /// Maximum results per kind, 1 to 100; defaults to 20.
     pub limit: Option<i64>,
 }

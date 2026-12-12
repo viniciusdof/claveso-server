@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT c.id AS \"id!\"\n               FROM (SELECT t.id AS id, tracks_fts.rank AS rank\n                     FROM tracks_fts JOIN tracks t ON t.id = tracks_fts.rowid\n                     JOIN library_permissions p\n                       ON p.library_id = t.library_id AND p.user_id = ?2\n                     WHERE tracks_fts MATCH ?1 AND t.missing_at IS NULL\n                       AND (?3 IS NULL OR t.library_id = ?3)\n                     ORDER BY tracks_fts.rowid DESC LIMIT ?4) c\n               ORDER BY c.rank, c.id LIMIT ?5 OFFSET ?6",
+  "describe": {
+    "columns": [
+      {
+        "name": "id!",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "tracks",
+            "name": "id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 6
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "076a260d2caef4ed12f28f623228e6aa9257b037c4a0bbb2d3ae6c29aae38f4f"
+}

@@ -631,7 +631,7 @@ pub async fn reset_track_lyrics(
         (status = 200, description = "Best matches per kind", body = ApiResponse<SearchResults>),
         (status = 400, description = "Malformed query string", body = ApiErrorResponse),
         (status = 401, description = "Missing, invalid or revoked token", body = ApiErrorResponse),
-        (status = 422, description = "Empty or too long query, or invalid limit", body = ApiErrorResponse)
+        (status = 422, description = "Empty or too long query, or invalid limit or offset", body = ApiErrorResponse)
     )
 )]
 pub async fn search(
@@ -659,12 +659,21 @@ pub async fn search(
             &format!("Must be 1 to {MAX_SEARCH_LIMIT}"),
         ));
     }
+    let offset = params.offset.unwrap_or(0);
+    if offset < 0 {
+        details.push(field_error("offset", "out_of_range", "Must be 0 or more"));
+    }
     if !details.is_empty() {
         return Err(HttpError::validation(details));
     }
     let results = state
         .catalog()
-        .search(user.user_id, params.library_id.map(Id::get), query, limit)
+        .search(
+            user.user_id,
+            params.library_id.map(Id::get),
+            query,
+            PageRequest { offset, limit },
+        )
         .await
         .map_err(|err| HttpError::internal(&err))?;
     Ok(Json(ApiResponse::new(results)))
@@ -685,7 +694,7 @@ pub(super) fn found<T>(
 mod tests {
     use axum::body::Body;
     use axum::http::{Request, StatusCode, header};
-    use claveso_protocol::limits::MAX_GENRE_CHARS;
+    use claveso_protocol::limits::{MAX_GENRE_CHARS, MAX_SEARCH_CANDIDATES};
     use http_body_util::BodyExt as _;
     use lofty::prelude::ItemKey;
     use serde_json::Value;
@@ -1263,6 +1272,18 @@ mod tests {
             spec["components"]["schemas"]["AlbumSort"]["enum"],
             serde_json::json!(["title", "artist", "release_date", "added", "random"])
         );
+        let offset = spec["paths"]["/api/v1/search"]["get"]["parameters"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|param| param["name"] == "offset")
+            .unwrap();
+        assert!(
+            offset["description"]
+                .as_str()
+                .unwrap()
+                .contains(&format!("{MAX_SEARCH_CANDIDATES} most recently added"))
+        );
         for path in [
             "/api/v1/artists/{id}",
             "/api/v1/albums/{id}",
@@ -1366,6 +1387,17 @@ mod tests {
             get(&app, "/api/v1/search?q=%20", me).await.0,
             StatusCode::UNPROCESSABLE_ENTITY
         );
+        let (status, body) = get(&app, "/api/v1/search?q=a&offset=-1", me).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(body["error"]["details"][0]["field"], "offset");
+        for uri in [
+            "/api/v1/search?q=pablo&offset=1",
+            "/api/v1/search?q=pablo&offset=990&limit=100",
+        ] {
+            let (status, body) = get(&app, uri, me).await;
+            assert_eq!(status, StatusCode::OK, "{uri}");
+            assert_eq!(body["data"]["tracks"].as_array().unwrap().len(), 0, "{uri}");
+        }
         let (status, body) = get(&app, "/api/v1/tracks/nope", me).await;
         assert_eq!(
             (status, body["error"]["code"].as_str()),

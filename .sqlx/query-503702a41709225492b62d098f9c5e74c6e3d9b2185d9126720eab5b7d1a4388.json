@@ -1,6 +1,6 @@
 {
   "db_name": "SQLite",
-  "query": "SELECT ar.id AS \"id!\", ar.name AS \"name!\", ar.sort_name, ar.musicbrainz_id,\n                      EXISTS (SELECT 1 FROM favorites f\n                               WHERE f.user_id = ?2 AND f.kind = 'artist'\n                                 AND f.target_id = ar.id) AS \"favorite!: bool\"\n               FROM artists_fts JOIN artists ar ON ar.id = artists_fts.rowid\n               WHERE artists_fts MATCH ?1\n                 AND EXISTS (SELECT 1 FROM library_artists la\n                             JOIN library_permissions p ON p.library_id = la.library_id\n                             WHERE la.artist_id = ar.id AND p.user_id = ?2\n                               AND (?3 IS NULL OR la.library_id = ?3))\n               ORDER BY artists_fts.rank LIMIT ?4",
+  "query": "SELECT ar.id AS \"id!\", ar.name AS \"name!\", ar.sort_name, ar.musicbrainz_id,\n                      EXISTS (SELECT 1 FROM favorites f\n                               WHERE f.user_id = ?2 AND f.kind = 'artist'\n                                 AND f.target_id = ar.id) AS \"favorite!: bool\"\n               FROM (SELECT artists_fts.rowid AS id, artists_fts.rank AS rank\n                     FROM artists_fts\n                     WHERE artists_fts MATCH ?1\n                       AND EXISTS (SELECT 1 FROM library_artists la\n                                   JOIN library_permissions p ON p.library_id = la.library_id\n                                   WHERE la.artist_id = artists_fts.rowid AND p.user_id = ?2\n                                     AND (?3 IS NULL OR la.library_id = ?3))\n                     ORDER BY artists_fts.rowid DESC LIMIT ?4) c\n               JOIN artists ar ON ar.id = c.id\n               ORDER BY c.rank, c.id LIMIT ?5 OFFSET ?6",
   "describe": {
     "columns": [
       {
@@ -55,7 +55,7 @@
       }
     ],
     "parameters": {
-      "Right": 4
+      "Right": 6
     },
     "nullable": [
       false,
@@ -65,5 +65,5 @@
       false
     ]
   },
-  "hash": "063e7d58b1c67be624ec9ce1d65ee28d718ccd5987d27a54ce10e4c3db459c20"
+  "hash": "503702a41709225492b62d098f9c5e74c6e3d9b2185d9126720eab5b7d1a4388"
 }

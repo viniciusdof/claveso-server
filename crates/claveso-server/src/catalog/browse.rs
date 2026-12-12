@@ -1,5 +1,6 @@
 use super::{CatalogService, search};
 use crate::analysis::measure::{gain_db, gain_from_energy};
+use claveso_protocol::limits::MAX_SEARCH_CANDIDATES;
 use claveso_protocol::{
     Album, AlbumDetail, AlbumRef, AlbumSort, Artist, ArtistDetail, ArtistRef, Credit, Page,
     ReplayGain, Role, SearchResults, Track,
@@ -301,7 +302,7 @@ impl CatalogService {
         user_id: i64,
         library_id: Option<i64>,
         query: &str,
-        limit: i64,
+        page: PageRequest,
     ) -> Result<SearchResults, sqlx::Error> {
         let Some(expression) = search::match_expression(query) else {
             return Ok(SearchResults::default());
@@ -312,47 +313,62 @@ impl CatalogService {
                       EXISTS (SELECT 1 FROM favorites f
                                WHERE f.user_id = ?2 AND f.kind = 'artist'
                                  AND f.target_id = ar.id) AS "favorite!: bool"
-               FROM artists_fts JOIN artists ar ON ar.id = artists_fts.rowid
-               WHERE artists_fts MATCH ?1
-                 AND EXISTS (SELECT 1 FROM library_artists la
-                             JOIN library_permissions p ON p.library_id = la.library_id
-                             WHERE la.artist_id = ar.id AND p.user_id = ?2
-                               AND (?3 IS NULL OR la.library_id = ?3))
-               ORDER BY artists_fts.rank LIMIT ?4"#,
+               FROM (SELECT artists_fts.rowid AS id, artists_fts.rank AS rank
+                     FROM artists_fts
+                     WHERE artists_fts MATCH ?1
+                       AND EXISTS (SELECT 1 FROM library_artists la
+                                   JOIN library_permissions p ON p.library_id = la.library_id
+                                   WHERE la.artist_id = artists_fts.rowid AND p.user_id = ?2
+                                     AND (?3 IS NULL OR la.library_id = ?3))
+                     ORDER BY artists_fts.rowid DESC LIMIT ?4) c
+               JOIN artists ar ON ar.id = c.id
+               ORDER BY c.rank, c.id LIMIT ?5 OFFSET ?6"#,
             expression,
             user_id,
             library_id,
-            limit,
+            MAX_SEARCH_CANDIDATES,
+            page.limit,
+            page.offset,
         )
         .with_operation("SELECT", "artists_fts")
         .fetch_all(self.db.pool())
         .await?;
         let album_ids = sqlx::query_scalar!(
-            r#"SELECT al.id AS "id!"
-               FROM albums_fts JOIN albums al ON al.id = albums_fts.rowid
-               JOIN library_permissions p ON p.library_id = al.library_id AND p.user_id = ?2
-               WHERE albums_fts MATCH ?1 AND al.missing_at IS NULL
-                 AND (?3 IS NULL OR al.library_id = ?3)
-               ORDER BY albums_fts.rank LIMIT ?4"#,
+            r#"SELECT c.id AS "id!"
+               FROM (SELECT al.id AS id, albums_fts.rank AS rank
+                     FROM albums_fts JOIN albums al ON al.id = albums_fts.rowid
+                     JOIN library_permissions p
+                       ON p.library_id = al.library_id AND p.user_id = ?2
+                     WHERE albums_fts MATCH ?1 AND al.missing_at IS NULL
+                       AND (?3 IS NULL OR al.library_id = ?3)
+                     ORDER BY albums_fts.rowid DESC LIMIT ?4) c
+               ORDER BY c.rank, c.id LIMIT ?5 OFFSET ?6"#,
             expression,
             user_id,
             library_id,
-            limit,
+            MAX_SEARCH_CANDIDATES,
+            page.limit,
+            page.offset,
         )
         .with_operation("SELECT", "albums_fts")
         .fetch_all(self.db.pool())
         .await?;
         let track_ids = sqlx::query_scalar!(
-            r#"SELECT t.id AS "id!"
-               FROM tracks_fts JOIN tracks t ON t.id = tracks_fts.rowid
-               JOIN library_permissions p ON p.library_id = t.library_id AND p.user_id = ?2
-               WHERE tracks_fts MATCH ?1 AND t.missing_at IS NULL
-                 AND (?3 IS NULL OR t.library_id = ?3)
-               ORDER BY tracks_fts.rank LIMIT ?4"#,
+            r#"SELECT c.id AS "id!"
+               FROM (SELECT t.id AS id, tracks_fts.rank AS rank
+                     FROM tracks_fts JOIN tracks t ON t.id = tracks_fts.rowid
+                     JOIN library_permissions p
+                       ON p.library_id = t.library_id AND p.user_id = ?2
+                     WHERE tracks_fts MATCH ?1 AND t.missing_at IS NULL
+                       AND (?3 IS NULL OR t.library_id = ?3)
+                     ORDER BY tracks_fts.rowid DESC LIMIT ?4) c
+               ORDER BY c.rank, c.id LIMIT ?5 OFFSET ?6"#,
             expression,
             user_id,
             library_id,
-            limit,
+            MAX_SEARCH_CANDIDATES,
+            page.limit,
+            page.offset,
         )
         .with_operation("SELECT", "tracks_fts")
         .fetch_all(self.db.pool())
@@ -749,7 +765,7 @@ mod tests {
         let f = fixture().await;
         let search = |user: i64, query: &'static str| {
             let catalog = f.catalog.clone();
-            async move { catalog.search(user, None, query, 20).await.unwrap() }
+            async move { catalog.search(user, None, query, ALL).await.unwrap() }
         };
 
         assert_eq!(titles(&search(f.alice, "creep").await.tracks), ["Creep"]);
@@ -771,10 +787,71 @@ mod tests {
 
         let only_books = f
             .catalog
-            .search(f.alice, Some(f.books), "creep", 20)
+            .search(f.alice, Some(f.books), "creep", ALL)
             .await
             .unwrap();
         assert_eq!(titles(&only_books.tracks), NONE);
+    }
+
+    #[tokio::test]
+    async fn search_pages_and_ranks_a_bounded_number_of_candidates() {
+        let f = fixture().await;
+        let page = |offset, limit| PageRequest { offset, limit };
+        let first = f
+            .catalog
+            .search(f.alice, None, "radiohead", page(0, 1))
+            .await
+            .unwrap();
+        let second = f
+            .catalog
+            .search(f.alice, None, "radiohead", page(1, 1))
+            .await
+            .unwrap();
+        assert_eq!((first.tracks.len(), second.tracks.len()), (1, 1));
+        assert_ne!(first.tracks[0].id, second.tracks[0].id);
+
+        sqlx::query(
+            "WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM n WHERE x < ?2)
+             INSERT INTO tracks (library_id, relative_path, title, duration_ms, format,
+                                 file_size_bytes, file_modified_at, pid, created_at, updated_at)
+             SELECT ?1, 'many/' || x || '.flac', 'Common ' || x, 1000, 'FLAC', 1, 0, 'c' || x, 0, 0
+             FROM n",
+        )
+        .bind(f.music)
+        .bind(MAX_SEARCH_CANDIDATES + 10)
+        .execute(f.db.pool())
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO tracks (library_id, relative_path, title, duration_ms, format,
+                                 file_size_bytes, file_modified_at, pid, created_at, updated_at)
+             VALUES (?1, 'new.flac', 'Common', 1000, 'FLAC', 1, 0, 'new', 0, 0)",
+        )
+        .bind(f.music)
+        .execute(f.db.pool())
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO tracks_fts (rowid, title, artists, album)
+             SELECT id, title, '', '' FROM tracks
+             WHERE relative_path LIKE 'many/%' OR relative_path = 'new.flac'",
+        )
+        .execute(f.db.pool())
+        .await
+        .unwrap();
+        let common = |offset| {
+            let catalog = f.catalog.clone();
+            async move {
+                catalog
+                    .search(f.alice, None, "common", page(offset, 100))
+                    .await
+                    .unwrap()
+                    .tracks
+            }
+        };
+        assert_eq!(titles(&common(0).await)[0], "Common", "newest exact match");
+        assert_eq!(common(MAX_SEARCH_CANDIDATES - 3).await.len(), 3);
+        assert_eq!(common(MAX_SEARCH_CANDIDATES).await.len(), 0);
     }
 
     #[tokio::test]
@@ -1114,7 +1191,7 @@ mod tests {
         let f = fixture().await;
         let halo = f
             .catalog
-            .search(f.alice, None, "halo", 20)
+            .search(f.alice, None, "halo", ALL)
             .await
             .unwrap()
             .tracks;
@@ -1122,7 +1199,7 @@ mod tests {
         let library = f.libraries.get(f.music).await.unwrap();
         scan(&f.db, &library).await;
 
-        let after = f.catalog.search(f.alice, None, "halo", 20).await.unwrap();
+        let after = f.catalog.search(f.alice, None, "halo", ALL).await.unwrap();
         assert_eq!(titles(&after.tracks), NONE);
         assert!(
             f.catalog
@@ -1185,7 +1262,7 @@ mod tests {
             .unwrap();
         assert_eq!(names(composers), ["Bach"]);
 
-        let found = catalog.search(alice, None, "bach", 20).await.unwrap();
+        let found = catalog.search(alice, None, "bach", ALL).await.unwrap();
         assert_eq!(titles(&found.tracks), ["Air"], "composers are searchable");
         let credits: Vec<_> = found.tracks[0]
             .credits
