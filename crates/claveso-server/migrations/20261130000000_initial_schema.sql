@@ -105,6 +105,8 @@ CREATE TABLE albums (
 ) STRICT;
 
 CREATE INDEX albums_sort_idx ON albums (COALESCE(sort_title, title) COLLATE NOCASE, id);
+CREATE INDEX albums_release_date_idx ON albums (release_date, id);
+CREATE INDEX albums_created_idx ON albums (created_at, id);
 CREATE INDEX albums_musicbrainz_release_id_idx ON albums (musicbrainz_release_id);
 
 CREATE TABLE album_artists (
@@ -195,6 +197,7 @@ CREATE TABLE unreadable_files (
 ) STRICT, WITHOUT ROWID;
 
 CREATE INDEX tracks_album_id_idx ON tracks (album_id);
+CREATE INDEX tracks_title_idx ON tracks (title COLLATE NOCASE, id);
 CREATE INDEX tracks_missing_idx ON tracks (library_id, missing_at) WHERE missing_at IS NOT NULL;
 
 CREATE TABLE track_artists (

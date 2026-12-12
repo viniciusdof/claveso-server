@@ -10,7 +10,8 @@ use claveso_protocol::{
     Library, ListQuery, ListenRule, Lyrics, MemberRole, NewHistoryEntry, Page, PageQuery, Playlist,
     PlaylistDetail, PlaylistOp, PlaylistPatch, RecordHistoryRequest, ScanStatus, SearchQuery,
     SearchResults, ServerInfo, SetListenRule, SetRoleRequest, SignInRequest, SignInResponse,
-    SmartRules, Track, TrackBatchRequest, UpdateProfileRequest, UserListenRule, Waveform,
+    SmartRules, Track, TrackBatchRequest, TrackListQuery, UpdateProfileRequest, UserListenRule,
+    Waveform,
 };
 use reqwest::{Method, RequestBuilder, Response, StatusCode, Url, header};
 use serde::de::DeserializeOwned;
@@ -467,6 +468,25 @@ impl Client {
     pub async fn albums(&self, query: &ListQuery) -> Result<Page<Album>, SdkError> {
         self.data(self.request(Method::GET, "/albums").query(query))
             .await
+    }
+
+    /// One page of tracks, by title.
+    ///
+    /// # Errors
+    ///
+    /// See [`SdkError`].
+    pub async fn list_tracks(&self, query: &TrackListQuery) -> Result<Page<Track>, SdkError> {
+        self.data(self.request(Method::GET, "/tracks").query(query))
+            .await
+    }
+
+    /// Genres of the tracks the user can access, by name.
+    ///
+    /// # Errors
+    ///
+    /// See [`SdkError`].
+    pub async fn genres(&self) -> Result<Vec<String>, SdkError> {
+        self.data(self.request(Method::GET, "/genres")).await
     }
 
     /// An album and its tracks.

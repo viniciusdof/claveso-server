@@ -21,10 +21,10 @@ pub use auth::{
     SignInResponse, UpdateProfileRequest, WebSession,
 };
 pub use catalog::{
-    Album, AlbumDetail, AlbumRef, Artist, ArtistDetail, ArtistListQuery, ArtistRef, CoverQuery,
-    Credit, Favorite, FavoriteKind, ListQuery, Lyrics, LyricsCandidate, LyricsText, Page,
-    PageQuery, ReplayGain, Role, SaveRemoteLyrics, SearchQuery, SearchResults, SyncedLine, Track,
-    TrackBatchRequest, Waveform,
+    Album, AlbumDetail, AlbumRef, AlbumSort, Artist, ArtistDetail, ArtistListQuery, ArtistRef,
+    CoverQuery, Credit, Favorite, FavoriteKind, ListQuery, Lyrics, LyricsCandidate, LyricsText,
+    Page, PageQuery, ReplayGain, Role, SaveRemoteLyrics, SearchQuery, SearchResults, SyncedLine,
+    Track, TrackBatchRequest, TrackListQuery, Waveform,
 };
 pub use connect::{
     ClientMessage, ConnectDevice, DeviceStatus, Invitation, Invitations, InviteRequest, MemberRole,

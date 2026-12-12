@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT DISTINCT g.name AS \"name!\" FROM genres g\n               JOIN track_genres tg ON tg.genre_id = g.id\n               JOIN tracks t ON t.id = tg.track_id\n               WHERE t.missing_at IS NULL\n                 AND EXISTS (SELECT 1 FROM library_permissions p\n                             WHERE p.library_id = t.library_id AND p.user_id = ?1)\n               ORDER BY g.name COLLATE NOCASE",
+  "describe": {
+    "columns": [
+      {
+        "name": "name!",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "genres",
+            "name": "name"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "91ce699f603870b4105f3936970d7a14775fd39daf5ef2fc97c7430d753ed297"
+}

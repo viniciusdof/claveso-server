@@ -1,5 +1,5 @@
 use crate::auth::AuthUser;
-use crate::catalog::PageRequest;
+use crate::catalog::{AlbumFilter, PageRequest, TrackFilter};
 use crate::http::error::{HttpError, field_error};
 use crate::lyrics::LyricsError;
 use crate::metrics::ArtworkOutcome;
@@ -10,13 +10,13 @@ use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse as _, Response};
 use claveso_protocol::limits::{
-    COVER_SIZES, DEFAULT_PAGE_LIMIT, DEFAULT_SEARCH_LIMIT, MAX_PAGE_LIMIT, MAX_SEARCH_LIMIT,
-    MAX_SEARCH_QUERY_CHARS, MAX_TRACK_BATCH,
+    COVER_SIZES, DEFAULT_PAGE_LIMIT, DEFAULT_SEARCH_LIMIT, MAX_GENRE_CHARS, MAX_PAGE_LIMIT,
+    MAX_SEARCH_LIMIT, MAX_SEARCH_QUERY_CHARS, MAX_TRACK_BATCH,
 };
 use claveso_protocol::{
     Album, AlbumDetail, ApiErrorResponse, ApiResponse, Artist, ArtistDetail, ArtistListQuery,
     CoverQuery, Id, ListQuery, Lyrics, LyricsCandidate, Page, SaveRemoteLyrics, SearchQuery,
-    SearchResults, Track, TrackBatchRequest, Waveform,
+    SearchResults, Track, TrackBatchRequest, TrackListQuery, Waveform,
 };
 
 const COVER_CACHE_CONTROL: &str = "private, no-cache";
@@ -54,6 +54,20 @@ pub(super) fn page_request(
     } else {
         Err(HttpError::validation(details))
     }
+}
+
+fn genre_filter(genre: Option<&str>) -> Result<Option<String>, HttpError> {
+    let Some(genre) = genre.map(str::trim).filter(|genre| !genre.is_empty()) else {
+        return Ok(None);
+    };
+    if genre.chars().count() > MAX_GENRE_CHARS {
+        return Err(HttpError::validation(vec![field_error(
+            "genre",
+            "too_long",
+            &format!("Must be at most {MAX_GENRE_CHARS} characters"),
+        )]));
+    }
+    Ok(Some(genre.to_owned()))
 }
 
 #[utoipa::path(
@@ -123,7 +137,7 @@ pub async fn get_artist(
     path = "/api/v1/albums",
     operation_id = "listAlbums",
     summary = "List albums",
-    description = "Available albums in the libraries the user can access, by sort title.",
+    description = "Available albums in the libraries the user can access, by sort title unless a sort is given.",
     tag = "catalog",
     security(("bearer_auth" = [])),
     params(ListQuery),
@@ -131,7 +145,7 @@ pub async fn get_artist(
         (status = 200, description = "One page of albums", body = ApiResponse<Page<Album>>),
         (status = 400, description = "Malformed query string", body = ApiErrorResponse),
         (status = 401, description = "Missing, invalid or revoked token", body = ApiErrorResponse),
-        (status = 422, description = "Invalid paging", body = ApiErrorResponse)
+        (status = 422, description = "Invalid paging or genre", body = ApiErrorResponse)
     )
 )]
 pub async fn list_albums(
@@ -144,13 +158,84 @@ pub async fn list_albums(
         .catalog()
         .albums(
             user.user_id,
-            params.library_id.map(Id::get),
-            params.favorite,
+            AlbumFilter {
+                library_id: params.library_id.map(Id::get),
+                favorite: params.favorite,
+                genre: genre_filter(params.genre.as_deref())?,
+                year: params.year,
+                compilation: params.compilation,
+                sort: params.sort.unwrap_or_default(),
+            },
             page_request(params.offset, params.limit)?,
         )
         .await
         .map_err(|err| HttpError::internal(&err))?;
     Ok(Json(ApiResponse::new(page)))
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/v1/tracks",
+    operation_id = "listTracks",
+    summary = "List tracks",
+    description = "Available tracks in the libraries the user can access, by title.",
+    tag = "catalog",
+    security(("bearer_auth" = [])),
+    params(TrackListQuery),
+    responses(
+        (status = 200, description = "One page of tracks", body = ApiResponse<Page<Track>>),
+        (status = 400, description = "Malformed query string", body = ApiErrorResponse),
+        (status = 401, description = "Missing, invalid or revoked token", body = ApiErrorResponse),
+        (status = 422, description = "Invalid paging or genre", body = ApiErrorResponse)
+    )
+)]
+pub async fn list_tracks(
+    State(state): State<AppState>,
+    user: AuthUser,
+    params: Result<Query<TrackListQuery>, QueryRejection>,
+) -> Result<Json<ApiResponse<Page<Track>>>, HttpError> {
+    let Query(params) = params?;
+    let page = state
+        .catalog()
+        .tracks_list(
+            user.user_id,
+            TrackFilter {
+                library_id: params.library_id.map(Id::get),
+                favorite: params.favorite,
+                genre: genre_filter(params.genre.as_deref())?,
+                year: params.year,
+                compilation: params.compilation,
+            },
+            page_request(params.offset, params.limit)?,
+        )
+        .await
+        .map_err(|err| HttpError::internal(&err))?;
+    Ok(Json(ApiResponse::new(page)))
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/v1/genres",
+    operation_id = "listGenres",
+    summary = "List genres",
+    description = "Genres of the available tracks in the libraries the user can access, by name.",
+    tag = "catalog",
+    security(("bearer_auth" = [])),
+    responses(
+        (status = 200, description = "The genre names", body = ApiResponse<Vec<String>>),
+        (status = 401, description = "Missing, invalid or revoked token", body = ApiErrorResponse)
+    )
+)]
+pub async fn list_genres(
+    State(state): State<AppState>,
+    user: AuthUser,
+) -> Result<Json<ApiResponse<Vec<String>>>, HttpError> {
+    let genres = state
+        .catalog()
+        .genres(user.user_id)
+        .await
+        .map_err(|err| HttpError::internal(&err))?;
+    Ok(Json(ApiResponse::new(genres)))
 }
 
 #[utoipa::path(
@@ -600,6 +685,7 @@ pub(super) fn found<T>(
 mod tests {
     use axum::body::Body;
     use axum::http::{Request, StatusCode, header};
+    use claveso_protocol::limits::MAX_GENRE_CHARS;
     use http_body_util::BodyExt as _;
     use lofty::prelude::ItemKey;
     use serde_json::Value;
@@ -1144,6 +1230,88 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn openapi_documents_the_list_routes_and_resolves_refs() {
+        let state = AppState::new(
+            Config::default(),
+            Settings::default(),
+            Database::open_in_memory().await.unwrap(),
+        );
+        let app = build_router(state).unwrap();
+        let (_, spec) = get(&app, "/api/openapi.json", None).await;
+
+        let params = |path: &str| -> Vec<String> {
+            spec["paths"][path]["get"]["parameters"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|param| param["name"].as_str().unwrap().to_owned())
+                .collect()
+        };
+        for name in ["sort", "genre", "year", "compilation"] {
+            assert!(
+                params("/api/v1/albums").contains(&name.to_owned()),
+                "albums document {name}"
+            );
+        }
+        for name in ["genre", "year", "compilation"] {
+            assert!(
+                params("/api/v1/tracks").contains(&name.to_owned()),
+                "tracks document {name}"
+            );
+        }
+        assert_eq!(
+            spec["components"]["schemas"]["AlbumSort"]["enum"],
+            serde_json::json!(["title", "artist", "release_date", "added", "random"])
+        );
+        for path in [
+            "/api/v1/artists/{id}",
+            "/api/v1/albums/{id}",
+            "/api/v1/tracks",
+            "/api/v1/genres",
+            "/api/v1/search",
+        ] {
+            assert!(
+                spec["paths"][path]["get"]["operationId"].is_string(),
+                "{path}"
+            );
+        }
+
+        let schemas = spec["components"]["schemas"].as_object().unwrap();
+        let text = spec.to_string();
+        for part in text.split(r##""$ref":"#/components/schemas/"##).skip(1) {
+            let name = part.split('"').next().unwrap();
+            assert!(schemas.contains_key(name), "unresolved schema {name}");
+        }
+    }
+
+    async fn list_routes_serve_tracks_genres_and_sorted_albums(app: &axum::Router, token: &str) {
+        let (status, body) = get(app, "/api/v1/tracks?genre=rock&year=2020", Some(token)).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["data"]["total"], 0, "no release date matches 2020");
+        let (status, body) = get(app, "/api/v1/tracks?genre=rock", Some(token)).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["data"]["items"][0]["title"], "Creep");
+        let (_, genres) = get(app, "/api/v1/genres", Some(token)).await;
+        assert_eq!(genres["data"], serde_json::json!(["Rock"]));
+
+        let (status, body) = get(app, "/api/v1/albums?sort=release_date", Some(token)).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["data"]["items"][0]["title"], "Pablo Honey");
+        assert_eq!(
+            get(app, "/api/v1/albums?sort=bogus", Some(token)).await.0,
+            StatusCode::BAD_REQUEST
+        );
+        assert_eq!(
+            get(app, "/api/v1/albums?year=abc", Some(token)).await.0,
+            StatusCode::BAD_REQUEST
+        );
+        let long = "g".repeat(MAX_GENRE_CHARS + 1);
+        let (status, body) = get(app, &format!("/api/v1/tracks?genre={long}"), Some(token)).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(body["error"]["details"][0]["field"], "genre");
+    }
+
+    #[tokio::test]
     async fn catalog_routes_validate_authenticate_and_search() {
         let state = AppState::new(
             Config::default(),
@@ -1164,6 +1332,7 @@ mod tests {
             &[
                 (ItemKey::TrackTitle, "Creep"),
                 (ItemKey::AlbumTitle, "Pablo Honey"),
+                (ItemKey::Genre, "Rock"),
             ],
         );
         let id = state
@@ -1223,18 +1392,7 @@ mod tests {
         assert_eq!(body["data"]["album"]["has_cover"], false);
         let (_, albums) = get(&app, "/api/v1/albums", me).await;
         assert_eq!(albums["data"]["total"], 1);
-
-        let (_, spec) = get(&app, "/api/openapi.json", None).await;
-        for path in [
-            "/api/v1/artists/{id}",
-            "/api/v1/albums/{id}",
-            "/api/v1/search",
-        ] {
-            assert!(
-                spec["paths"][path]["get"]["operationId"].is_string(),
-                "{path}"
-            );
-        }
+        list_routes_serve_tracks_genres_and_sorted_albums(&app, &token).await;
     }
 
     async fn raw(

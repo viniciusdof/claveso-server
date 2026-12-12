@@ -15,6 +15,9 @@ pub const MAX_SEARCH_LIMIT: i64 = 100;
 /// Longest search query, in characters.
 pub const MAX_SEARCH_QUERY_CHARS: usize = 200;
 
+/// Longest genre filter, in characters.
+pub const MAX_GENRE_CHARS: usize = 200;
+
 /// Cover sizes, in pixels of the longest side, the server renders.
 pub const COVER_SIZES: [u32; 2] = [256, 512];
 

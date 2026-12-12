@@ -24,7 +24,7 @@ use axum::http::HeaderValue;
 use axum::middleware;
 use axum::routing::get;
 use axum::{Json, Router};
-use claveso_protocol::{ApiError, ApiErrorResponse, FieldError};
+use claveso_protocol::{AlbumSort, ApiError, ApiErrorResponse, FavoriteKind, FieldError};
 use tower::limit::ConcurrencyLimitLayer;
 use tower_http::compression::predicate::{NotForContentType, Predicate as _};
 use tower_http::compression::{CompressionLayer, DefaultPredicate};
@@ -64,7 +64,7 @@ impl Modify for SecurityAddon {
         description = "Self-hosted, headless music streaming and playback orchestration server."
     ),
     modifiers(&SecurityAddon),
-    components(schemas(ApiErrorResponse, ApiError, FieldError)),
+    components(schemas(ApiErrorResponse, ApiError, FieldError, AlbumSort, FavoriteKind)),
     tags(
         (name = "system", description = "Health probes and server capability discovery"),
         (name = "auth", description = "Device sign-in and tokens"),
@@ -109,6 +109,8 @@ fn api_routes() -> OpenApiRouter<AppState> {
         .routes(routes!(catalog::list_artists))
         .routes(routes!(catalog::get_artist))
         .routes(routes!(catalog::list_albums))
+        .routes(routes!(catalog::list_tracks))
+        .routes(routes!(catalog::list_genres))
         .routes(routes!(catalog::get_album))
         .routes(routes!(catalog::get_album_cover))
         .routes(routes!(catalog::get_track))

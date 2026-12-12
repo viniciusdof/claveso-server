@@ -352,7 +352,25 @@ pub struct SearchResults {
     pub tracks: Vec<Track>,
 }
 
-/// Paging and library filter for album lists.
+/// How album lists are ordered.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum AlbumSort {
+    /// By sort title.
+    #[default]
+    Title,
+    /// By the first album artist's sort name.
+    Artist,
+    /// Newest release first.
+    ReleaseDate,
+    /// Most recently added first.
+    Added,
+    /// A different order on every request; page with `limit` only.
+    Random,
+}
+
+/// Paging, filters and sort order for album lists.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(
     feature = "openapi",
@@ -364,6 +382,38 @@ pub struct ListQuery {
     pub library_id: Option<Id>,
     /// Only the user's favorites when `true`, only the rest when `false`; both when omitted.
     pub favorite: Option<bool>,
+    /// Only albums with a track in this genre, at most 200 characters.
+    pub genre: Option<String>,
+    /// Only albums released in this year.
+    pub year: Option<u16>,
+    /// Only compilations when `true`, only the rest when `false`; both when omitted.
+    pub compilation: Option<bool>,
+    /// Order of the list; by sort title when omitted.
+    pub sort: Option<AlbumSort>,
+    /// Index of the first item; defaults to 0.
+    pub offset: Option<i64>,
+    /// Items per page, 1 to 500; defaults to 50.
+    pub limit: Option<i64>,
+}
+
+/// Paging and filters for track lists.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(
+    feature = "openapi",
+    derive(utoipa::IntoParams),
+    into_params(parameter_in = Query)
+)]
+pub struct TrackListQuery {
+    /// Only items from this library.
+    pub library_id: Option<Id>,
+    /// Only the user's favorites when `true`, only the rest when `false`; both when omitted.
+    pub favorite: Option<bool>,
+    /// Only tracks in this genre, at most 200 characters.
+    pub genre: Option<String>,
+    /// Only tracks released in this year.
+    pub year: Option<u16>,
+    /// Only compilations when `true`, only the rest when `false`; both when omitted.
+    pub compilation: Option<bool>,
     /// Index of the first item; defaults to 0.
     pub offset: Option<i64>,
     /// Items per page, 1 to 500; defaults to 50.

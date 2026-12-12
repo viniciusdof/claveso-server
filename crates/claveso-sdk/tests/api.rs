@@ -4,11 +4,44 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use claveso_sdk::protocol::Id;
 use claveso_sdk::protocol::{
-    ArtistListQuery, Condition, Favorite, FavoriteKind, HistoryKind, ListQuery, ListenRule,
-    NewHistoryEntry, NumberMatch, PageQuery, Rule, ScanStatus, SearchQuery, SmartRules,
+    AlbumSort, ArtistListQuery, Condition, Favorite, FavoriteKind, HistoryKind, ListQuery,
+    ListenRule, NewHistoryEntry, NumberMatch, PageQuery, Rule, ScanStatus, SearchQuery, SmartRules,
+    TrackListQuery,
 };
 use claveso_sdk::{Client, SdkError};
 use common::{server, testdata};
+
+#[tokio::test]
+async fn albums_sort_and_track_lists_and_genres_are_served() {
+    let server = server("lists").await.unwrap();
+    let mut client = Client::builder(&server.url).build().unwrap();
+    client.sign_in("alice", "password", "phone").await.unwrap();
+
+    let albums = client
+        .albums(&ListQuery {
+            sort: Some(AlbumSort::Artist),
+            ..ListQuery::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(albums.items[0].title, "Pablo Honey");
+
+    let all = client
+        .list_tracks(&TrackListQuery::default())
+        .await
+        .unwrap();
+    assert_eq!(all.total, 1);
+    assert_eq!(all.items[0].title, "Creep");
+    let rock = client
+        .list_tracks(&TrackListQuery {
+            genre: Some("Rock".to_owned()),
+            ..TrackListQuery::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(rock.total, 0);
+    assert_eq!(client.genres().await.unwrap(), Vec::<String>::new());
+}
 
 #[tokio::test]
 async fn favorites_round_trip_and_filter() {

@@ -1,10 +1,11 @@
 use super::{CatalogService, search};
 use crate::analysis::measure::{gain_db, gain_from_energy};
 use claveso_protocol::{
-    Album, AlbumDetail, AlbumRef, Artist, ArtistDetail, ArtistRef, Credit, Page, ReplayGain, Role,
-    SearchResults, Track,
+    Album, AlbumDetail, AlbumRef, AlbumSort, Artist, ArtistDetail, ArtistRef, Credit, Page,
+    ReplayGain, Role, SearchResults, Track,
 };
 use sqlx::types::Json;
+use sqlx::{QueryBuilder, Sqlite};
 use sqlx_otel::QueryAnnotateExt as _;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -22,6 +23,27 @@ impl PageRequest {
             limit: self.limit,
         }
     }
+}
+
+/// Filters and order of an album list.
+#[derive(Debug, Clone, Default)]
+pub struct AlbumFilter {
+    pub library_id: Option<i64>,
+    pub favorite: Option<bool>,
+    pub genre: Option<String>,
+    pub year: Option<u16>,
+    pub compilation: Option<bool>,
+    pub sort: AlbumSort,
+}
+
+/// Filters of a track list.
+#[derive(Debug, Clone, Default)]
+pub struct TrackFilter {
+    pub library_id: Option<i64>,
+    pub favorite: Option<bool>,
+    pub genre: Option<String>,
+    pub year: Option<u16>,
+    pub compilation: Option<bool>,
 }
 
 impl CatalogService {
@@ -145,44 +167,75 @@ impl CatalogService {
     pub async fn albums(
         &self,
         user_id: i64,
-        library_id: Option<i64>,
-        favorite: Option<bool>,
+        filter: AlbumFilter,
         page: PageRequest,
     ) -> Result<Page<Album>, sqlx::Error> {
-        let total = sqlx::query_scalar!(
-            r#"SELECT COUNT(*) AS "n!: i64" FROM albums al
-               JOIN library_permissions p ON p.library_id = al.library_id AND p.user_id = ?1
-               WHERE al.missing_at IS NULL AND (?2 IS NULL OR al.library_id = ?2)
-                 AND (?3 IS NULL OR EXISTS (SELECT 1 FROM favorites f
-                                             WHERE f.user_id = ?1 AND f.kind = 'album'
-                                               AND f.target_id = al.id) = ?3)"#,
-            user_id,
-            library_id,
-            favorite,
-        )
-        .with_operation("SELECT", "albums")
-        .fetch_one(self.db.pool())
-        .await?;
-        let ids = sqlx::query_scalar!(
-            r#"SELECT al.id AS "id!" FROM albums al
-               WHERE al.missing_at IS NULL AND (?2 IS NULL OR al.library_id = ?2)
-                 AND EXISTS (SELECT 1 FROM library_permissions p
-                             WHERE p.library_id = al.library_id AND p.user_id = ?1)
-                 AND (?5 IS NULL OR EXISTS (SELECT 1 FROM favorites f
-                                             WHERE f.user_id = ?1 AND f.kind = 'album'
-                                               AND f.target_id = al.id) = ?5)
-               ORDER BY COALESCE(al.sort_title, al.title) COLLATE NOCASE, al.id
-               LIMIT ?3 OFFSET ?4"#,
-            user_id,
-            library_id,
-            page.limit,
-            page.offset,
-            favorite,
-        )
-        .with_operation("SELECT", "albums")
-        .fetch_all(self.db.pool())
-        .await?;
+        let mut total = QueryBuilder::new("SELECT COUNT(*) FROM albums al");
+        push_album_filters(&mut total, &filter, user_id);
+        let total: i64 = total
+            .build_query_scalar()
+            .with_operation("SELECT", "albums")
+            .fetch_one(self.db.pool())
+            .await?;
+        let mut ids = QueryBuilder::new("SELECT al.id FROM albums al");
+        push_album_filters(&mut ids, &filter, user_id);
+        push_album_order(&mut ids, filter.sort);
+        ids.push(" LIMIT ")
+            .push_bind(page.limit)
+            .push(" OFFSET ")
+            .push_bind(page.offset);
+        let ids: Vec<i64> = ids
+            .build_query_scalar()
+            .with_operation("SELECT", "albums")
+            .fetch_all(self.db.pool())
+            .await?;
         Ok(page.page(self.albums_by_id(user_id, &ids).await?, total))
+    }
+
+    #[tracing::instrument(skip(self), err(level = "info"))]
+    pub async fn tracks_list(
+        &self,
+        user_id: i64,
+        filter: TrackFilter,
+        page: PageRequest,
+    ) -> Result<Page<Track>, sqlx::Error> {
+        let mut total = QueryBuilder::new("SELECT COUNT(*) FROM tracks t");
+        push_track_filters(&mut total, &filter, user_id);
+        let total: i64 = total
+            .build_query_scalar()
+            .with_operation("SELECT", "tracks")
+            .fetch_one(self.db.pool())
+            .await?;
+        let mut ids = QueryBuilder::new("SELECT t.id FROM tracks t");
+        push_track_filters(&mut ids, &filter, user_id);
+        ids.push(" ORDER BY t.title COLLATE NOCASE, t.id LIMIT ")
+            .push_bind(page.limit)
+            .push(" OFFSET ")
+            .push_bind(page.offset);
+        let ids: Vec<i64> = ids
+            .build_query_scalar()
+            .with_operation("SELECT", "tracks")
+            .fetch_all(self.db.pool())
+            .await?;
+        Ok(page.page(self.tracks_by_id(Some(user_id), &[], &ids).await?, total))
+    }
+
+    /// Genres of the available tracks the user can access, by name.
+    #[tracing::instrument(skip(self), err(level = "info"))]
+    pub async fn genres(&self, user_id: i64) -> Result<Vec<String>, sqlx::Error> {
+        sqlx::query_scalar!(
+            r#"SELECT DISTINCT g.name AS "name!" FROM genres g
+               JOIN track_genres tg ON tg.genre_id = g.id
+               JOIN tracks t ON t.id = tg.track_id
+               WHERE t.missing_at IS NULL
+                 AND EXISTS (SELECT 1 FROM library_permissions p
+                             WHERE p.library_id = t.library_id AND p.user_id = ?1)
+               ORDER BY g.name COLLATE NOCASE"#,
+            user_id,
+        )
+        .with_operation("SELECT", "genres")
+        .fetch_all(self.db.pool())
+        .await
     }
 
     #[tracing::instrument(skip(self), err(level = "info"))]
@@ -485,6 +538,97 @@ struct AlbumLoudness {
     peak: Option<f64>,
 }
 
+fn year_pattern(year: u16) -> String {
+    format!("{year:04}*")
+}
+
+fn push_album_filters(q: &mut QueryBuilder<Sqlite>, filter: &AlbumFilter, user_id: i64) {
+    q.push(
+        " WHERE al.missing_at IS NULL
+            AND EXISTS (SELECT 1 FROM library_permissions p
+                        WHERE p.library_id = al.library_id AND p.user_id = ",
+    )
+    .push_bind(user_id)
+    .push(")");
+    if let Some(library_id) = filter.library_id {
+        q.push(" AND al.library_id = ").push_bind(library_id);
+    }
+    if let Some(favorite) = filter.favorite {
+        q.push(" AND EXISTS (SELECT 1 FROM favorites f WHERE f.user_id = ")
+            .push_bind(user_id)
+            .push(" AND f.kind = 'album' AND f.target_id = al.id) = ")
+            .push_bind(favorite);
+    }
+    if let Some(compilation) = filter.compilation {
+        q.push(" AND al.is_compilation = ").push_bind(compilation);
+    }
+    if let Some(genre) = &filter.genre {
+        q.push(
+            " AND EXISTS (SELECT 1 FROM track_genres tg
+                          JOIN tracks t ON t.id = tg.track_id
+                          JOIN genres g ON g.id = tg.genre_id
+                          WHERE t.album_id = al.id AND t.missing_at IS NULL AND g.name = ",
+        )
+        .push_bind(genre.clone())
+        .push(")");
+    }
+    if let Some(year) = filter.year {
+        q.push(" AND al.release_date GLOB ")
+            .push_bind(year_pattern(year));
+    }
+}
+
+fn push_album_order(q: &mut QueryBuilder<Sqlite>, sort: AlbumSort) {
+    q.push(match sort {
+        AlbumSort::Title => " ORDER BY COALESCE(al.sort_title, al.title) COLLATE NOCASE, al.id",
+        AlbumSort::Artist => {
+            " ORDER BY (SELECT COALESCE(ar.sort_name, ar.name) COLLATE NOCASE
+                       FROM album_artists aa JOIN artists ar ON ar.id = aa.artist_id
+                       WHERE aa.album_id = al.id
+                       ORDER BY aa.position LIMIT 1),
+                      COALESCE(al.sort_title, al.title) COLLATE NOCASE, al.id"
+        }
+        AlbumSort::ReleaseDate => " ORDER BY al.release_date DESC, al.id DESC",
+        AlbumSort::Added => " ORDER BY al.created_at DESC, al.id DESC",
+        AlbumSort::Random => " ORDER BY random()",
+    });
+}
+
+fn push_track_filters(q: &mut QueryBuilder<Sqlite>, filter: &TrackFilter, user_id: i64) {
+    q.push(
+        " WHERE t.missing_at IS NULL
+            AND EXISTS (SELECT 1 FROM library_permissions p
+                        WHERE p.library_id = t.library_id AND p.user_id = ",
+    )
+    .push_bind(user_id)
+    .push(")");
+    if let Some(library_id) = filter.library_id {
+        q.push(" AND t.library_id = ").push_bind(library_id);
+    }
+    if let Some(favorite) = filter.favorite {
+        q.push(" AND EXISTS (SELECT 1 FROM favorites f WHERE f.user_id = ")
+            .push_bind(user_id)
+            .push(" AND f.kind = 'track' AND f.target_id = t.id) = ")
+            .push_bind(favorite);
+    }
+    if let Some(compilation) = filter.compilation {
+        q.push(" AND t.is_compilation = ").push_bind(compilation);
+    }
+    if let Some(genre) = &filter.genre {
+        q.push(
+            " AND EXISTS (SELECT 1 FROM track_genres tg
+                          JOIN genres g ON g.id = tg.genre_id
+                          WHERE tg.track_id = t.id AND g.name = ",
+        )
+        .push_bind(genre.clone())
+        .push(")");
+    }
+    if let Some(year) = filter.year {
+        q.push(" AND t.release_date GLOB ")
+            .push_bind(year_pattern(year));
+    }
+}
+
 fn replay_gain(track: Option<(f64, f64)>, album: Option<AlbumLoudness>) -> Option<ReplayGain> {
     let (lufs, track_peak) = track?;
     let album = album.and_then(|album| Some((gain_from_energy(album.energy?)?, album.peak?)));
@@ -648,12 +792,23 @@ mod tests {
             offset: 1,
             limit: 1,
         };
-        let albums = f.catalog.albums(f.alice, None, None, second).await.unwrap();
+        let albums = f
+            .catalog
+            .albums(f.alice, AlbumFilter::default(), second)
+            .await
+            .unwrap();
         assert_eq!((albums.total, albums.items.len()), (2, 1));
         assert_eq!(albums.items[0].title, "Pablo Honey");
         let filtered = f
             .catalog
-            .albums(f.alice, Some(f.books), None, ALL)
+            .albums(
+                f.alice,
+                AlbumFilter {
+                    library_id: Some(f.books),
+                    ..AlbumFilter::default()
+                },
+                ALL,
+            )
             .await
             .unwrap();
         assert_eq!(filtered.total, 0);
@@ -709,6 +864,251 @@ mod tests {
         );
     }
 
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "test fixture describing one album"
+    )]
+    fn album(
+        root: &std::path::Path,
+        folder: &str,
+        title: &str,
+        artist: &str,
+        year: Option<&str>,
+        genre: Option<&str>,
+        compilation: bool,
+        track: &str,
+    ) {
+        let mut tags = vec![
+            (ItemKey::TrackTitle, track),
+            (ItemKey::TrackArtist, artist),
+            (ItemKey::AlbumTitle, title),
+            (ItemKey::AlbumArtist, artist),
+        ];
+        if let Some(year) = year {
+            tags.push((ItemKey::Year, year));
+        }
+        if let Some(genre) = genre {
+            tags.push((ItemKey::Genre, genre));
+        }
+        if compilation {
+            tags.push((ItemKey::FlagCompilation, "1"));
+        }
+        put(root, &format!("{folder}/1.flac"), "silence.flac", &tags);
+    }
+
+    async fn listing_fixture() -> (CatalogService, i64) {
+        let dir = TempDir::new();
+        let root = std::path::PathBuf::from(dir.child("music"));
+        album(
+            &root,
+            "a",
+            "Alpha",
+            "Yann",
+            Some("1999"),
+            Some("Jazz"),
+            false,
+            "a1",
+        );
+        album(
+            &root,
+            "b",
+            "Beta",
+            "Zoe",
+            Some("2001"),
+            Some("Rock"),
+            false,
+            "b1",
+        );
+        album(&root, "c", "Delta", "Xavier", None, None, false, "d1");
+        album(
+            &root,
+            "d",
+            "Gamma",
+            "Xavier",
+            Some("2009"),
+            Some("Rock"),
+            true,
+            "g1",
+        );
+        let db = Database::open_in_memory().await.unwrap();
+        let alice = user(&db, "alice").await;
+        let libraries = LibraryService::new(db.clone());
+        let id = libraries
+            .create("Music", root.to_str().unwrap(), None)
+            .await
+            .unwrap();
+        libraries.set_access(id, &[alice]).await.unwrap();
+        let library = libraries.get(id).await.unwrap();
+        scan(&db, &library).await;
+        (CatalogService::new(db), alice)
+    }
+
+    fn album_titles(page: &Page<Album>) -> Vec<&str> {
+        page.items
+            .iter()
+            .map(|album| album.title.as_str())
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn album_lists_sort_by_every_key() {
+        let (catalog, alice) = listing_fixture().await;
+        let list = |sort: AlbumSort| {
+            let catalog = catalog.clone();
+            async move {
+                catalog
+                    .albums(
+                        alice,
+                        AlbumFilter {
+                            sort,
+                            ..AlbumFilter::default()
+                        },
+                        ALL,
+                    )
+                    .await
+                    .unwrap()
+            }
+        };
+
+        assert_eq!(
+            album_titles(&list(AlbumSort::Title).await),
+            ["Alpha", "Beta", "Delta", "Gamma"]
+        );
+        assert_eq!(
+            album_titles(&list(AlbumSort::Artist).await),
+            ["Delta", "Gamma", "Alpha", "Beta"]
+        );
+        assert_eq!(
+            album_titles(&list(AlbumSort::ReleaseDate).await),
+            ["Gamma", "Beta", "Alpha", "Delta"]
+        );
+        let random = list(AlbumSort::Random).await;
+        assert_eq!((random.total, random.items.len()), (4, 4));
+    }
+
+    #[tokio::test]
+    async fn album_lists_filter_and_page_by_every_key() {
+        let (catalog, alice) = listing_fixture().await;
+        let list = |filter: AlbumFilter, page: PageRequest| {
+            let catalog = catalog.clone();
+            async move { catalog.albums(alice, filter, page).await.unwrap() }
+        };
+        let one_page = |filter: AlbumFilter| {
+            let catalog = catalog.clone();
+            async move { catalog.albums(alice, filter, ALL).await.unwrap() }
+        };
+
+        assert_eq!(
+            album_titles(
+                &one_page(AlbumFilter {
+                    genre: Some("jazz".to_owned()),
+                    ..Default::default()
+                })
+                .await
+            ),
+            ["Alpha"],
+            "genre match ignores case"
+        );
+        assert_eq!(
+            album_titles(
+                &one_page(AlbumFilter {
+                    year: Some(2009),
+                    ..Default::default()
+                })
+                .await
+            ),
+            ["Gamma"]
+        );
+        assert_eq!(
+            album_titles(
+                &one_page(AlbumFilter {
+                    compilation: Some(true),
+                    ..Default::default()
+                })
+                .await
+            ),
+            ["Gamma"]
+        );
+        assert_eq!(
+            album_titles(
+                &one_page(AlbumFilter {
+                    compilation: Some(false),
+                    ..Default::default()
+                })
+                .await
+            ),
+            ["Alpha", "Beta", "Delta"]
+        );
+
+        let second = PageRequest {
+            offset: 1,
+            limit: 2,
+        };
+        let page = list(
+            AlbumFilter {
+                sort: AlbumSort::ReleaseDate,
+                ..Default::default()
+            },
+            second,
+        )
+        .await;
+        assert_eq!(
+            (page.total, album_titles(&page)),
+            (4, vec!["Beta", "Alpha"])
+        );
+    }
+
+    #[tokio::test]
+    async fn track_lists_filter_and_page_and_genres_are_listed() {
+        let (catalog, alice) = listing_fixture().await;
+        let list = |filter: TrackFilter, page: PageRequest| {
+            let catalog = catalog.clone();
+            async move { catalog.tracks_list(alice, filter, page).await.unwrap() }
+        };
+
+        let all = list(TrackFilter::default(), ALL).await;
+        assert_eq!(
+            (all.total, titles(&all.items)),
+            (4, vec!["a1", "b1", "d1", "g1"])
+        );
+        let rock = list(
+            TrackFilter {
+                genre: Some("Rock".to_owned()),
+                ..Default::default()
+            },
+            ALL,
+        )
+        .await;
+        assert_eq!((rock.total, titles(&rock.items)), (2, vec!["b1", "g1"]));
+        let year = list(
+            TrackFilter {
+                year: Some(1999),
+                ..Default::default()
+            },
+            ALL,
+        )
+        .await;
+        assert_eq!(titles(&year.items), ["a1"]);
+        let plain = list(
+            TrackFilter {
+                compilation: Some(false),
+                ..Default::default()
+            },
+            ALL,
+        )
+        .await;
+        assert_eq!(titles(&plain.items), ["a1", "b1", "d1"]);
+
+        let second = PageRequest {
+            offset: 1,
+            limit: 2,
+        };
+        let page = list(TrackFilter::default(), second).await;
+        assert_eq!((page.total, titles(&page.items)), (4, vec!["b1", "d1"]));
+
+        assert_eq!(catalog.genres(alice).await.unwrap(), ["Jazz", "Rock"]);
+    }
+
     #[tokio::test]
     async fn missing_tracks_disappear_from_lists_search_and_details() {
         let f = fixture().await;
@@ -739,7 +1139,7 @@ mod tests {
         assert_eq!(artists.total, 1, "Beyoncé has nothing left");
         assert_eq!(
             f.catalog
-                .albums(f.alice, None, None, ALL)
+                .albums(f.alice, AlbumFilter::default(), ALL)
                 .await
                 .unwrap()
                 .total,
