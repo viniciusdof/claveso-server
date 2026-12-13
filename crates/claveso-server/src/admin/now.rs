@@ -9,6 +9,7 @@ use super::{AdminSignIn, Shell, render};
 use crate::catalog::{AlbumCard, TrackCard};
 use crate::http::error::HttpError;
 use crate::state::AppState;
+use crate::web::i18n::I18n;
 
 /// Shown under the wordmark; the base layout reads it too.
 #[must_use]
@@ -20,6 +21,7 @@ pub(crate) fn version() -> &'static str {
 #[template(path = "admin/now/index.html")]
 struct NowPage {
     shell: Shell,
+    i18n: I18n,
     tracks: i64,
     albums: i64,
     libraries: usize,
@@ -33,12 +35,14 @@ struct NowPage {
 #[derive(Template)]
 #[template(path = "admin/now/listening.html")]
 struct ListeningFragment {
+    i18n: I18n,
     listening: Vec<ListeningView>,
 }
 
 #[derive(Template)]
 #[template(path = "admin/layout/sidebar_status.html")]
 struct StatusFragment {
+    i18n: I18n,
     scan: Option<ScanProgress>,
     needs: usize,
     version: &'static str,
@@ -92,7 +96,7 @@ fn clock(ms: u64) -> String {
 pub(super) struct Need {
     pub count: Option<i64>,
     pub text: String,
-    pub action: &'static str,
+    pub action: String,
     pub href: String,
 }
 
@@ -102,14 +106,14 @@ pub(super) struct Activity {
     pub text: String,
 }
 
-pub(super) async fn needs(state: &AppState) -> Result<Vec<Need>, HttpError> {
+pub(super) async fn needs(state: &AppState, i18n: I18n) -> Result<Vec<Need>, HttpError> {
     let libraries = state.libraries().list().await.map_err(HttpError::from)?;
     let mut needs = Vec::new();
     if libraries.is_empty() {
         needs.push(Need {
             count: None,
-            text: "No libraries yet, so there is nothing to play.".to_owned(),
-            action: "Add one",
+            text: i18n.t("admin.now.no_libraries").into(),
+            action: i18n.t("admin.now.add_one").into(),
             href: "/admin/welcome/folder".to_owned(),
         });
     }
@@ -122,45 +126,30 @@ pub(super) async fn needs(state: &AppState) -> Result<Vec<Need>, HttpError> {
         let Some(problems) = counts.get(&library.id) else {
             continue;
         };
-        push_problem(
-            &mut needs,
-            problems.coverless,
-            &format!("albums in {} have no cover", library.name),
-            library.id,
-        );
-        push_problem(
-            &mut needs,
-            problems.unreadable,
-            &format!("files in {} can't be read", library.name),
-            library.id,
-        );
-        push_problem(
-            &mut needs,
-            problems.missing,
-            &format!("files in {} went missing", library.name),
-            library.id,
-        );
+        for (count, text) in [
+            (problems.coverless, i18n.t("admin.now.coverless")),
+            (problems.unreadable, i18n.t("admin.now.unreadable")),
+            (problems.missing, i18n.t("admin.now.missing")),
+        ] {
+            if count > 0 {
+                needs.push(Need {
+                    count: Some(count),
+                    text: text.arg("library", &library.name).into(),
+                    action: i18n.t("admin.now.open").into(),
+                    href: format!("/admin/libraries/{}", library.id),
+                });
+            }
+        }
     }
-    for warning in super::server::warnings(state) {
+    for warning in super::server::warnings(state, i18n) {
         needs.push(Need {
             count: None,
-            text: warning.to_owned(),
-            action: "Review",
+            text: warning,
+            action: i18n.t("admin.now.review").into(),
             href: "/admin/settings/server".to_owned(),
         });
     }
     Ok(needs)
-}
-
-fn push_problem(needs: &mut Vec<Need>, count: i64, text: &str, library_id: i64) {
-    if count > 0 {
-        needs.push(Need {
-            count: Some(count),
-            text: text.to_owned(),
-            action: "Open",
-            href: format!("/admin/libraries/{library_id}"),
-        });
-    }
 }
 
 fn scan_progress(state: &AppState, names: &HashMap<i64, String>) -> Option<ScanProgress> {
@@ -214,8 +203,8 @@ pub(super) async fn page(State(state): State<AppState>, admin: AdminSignIn) -> R
         },
         async { state.auth().list_users().await.map_err(HttpError::from) },
         listening(&state),
-        needs(&state),
-        lately(&state),
+        needs(&state, admin.i18n),
+        lately(&state, admin.i18n),
     );
     let (totals, recent, users, listening, needs, lately) = match found {
         Ok(found) => found,
@@ -225,6 +214,7 @@ pub(super) async fn page(State(state): State<AppState>, admin: AdminSignIn) -> R
         StatusCode::OK,
         &NowPage {
             shell: Shell::admin(&admin, "dashboard"),
+            i18n: admin.i18n,
             tracks: totals.tracks,
             albums: totals.albums,
             libraries: libraries.len(),
@@ -279,7 +269,7 @@ async fn listening(state: &AppState) -> Result<Vec<ListeningView>, HttpError> {
         .collect())
 }
 
-async fn lately(state: &AppState) -> Result<Vec<Activity>, HttpError> {
+async fn lately(state: &AppState, i18n: I18n) -> Result<Vec<Activity>, HttpError> {
     let mut items: Vec<Activity> = Vec::new();
     let (audit, _) = state
         .settings()
@@ -290,10 +280,13 @@ async fn lately(state: &AppState) -> Result<Vec<Activity>, HttpError> {
         items.push(Activity {
             at: entry.at,
             at_text: String::new(),
-            text: format!(
-                "{} was changed",
-                super::settings::label(&entry.key).unwrap_or(&entry.key)
-            ),
+            text: i18n
+                .t("admin.now.setting_changed")
+                .arg(
+                    "setting",
+                    super::settings::label(i18n, &entry.key).unwrap_or_else(|| entry.key.clone()),
+                )
+                .into(),
         });
     }
     for device in state
@@ -305,14 +298,18 @@ async fn lately(state: &AppState) -> Result<Vec<Activity>, HttpError> {
         items.push(Activity {
             at: device.created_at,
             at_text: String::new(),
-            text: format!("{} signed in on {}", device.username, device.name),
+            text: i18n
+                .t("admin.now.device_signed_in")
+                .arg("user", device.username)
+                .arg("device", device.name)
+                .into(),
         });
     }
     for user in state.auth().list_users().await.map_err(HttpError::from)? {
         items.push(Activity {
             at: user.created_at,
             at_text: String::new(),
-            text: format!("{} joined", user.username),
+            text: i18n.t("admin.now.joined").arg("user", user.username).into(),
         });
     }
     for library in state.libraries().list().await.map_err(HttpError::from)? {
@@ -322,25 +319,34 @@ async fn lately(state: &AppState) -> Result<Vec<Activity>, HttpError> {
             ..
         }) = state.scanner().status(library.id)
         {
-            let mut changes = Vec::new();
-            if report.added > 0 {
-                changes.push(format!("{} added", report.added));
-            }
-            if report.missing > 0 {
-                changes.push(format!("{} missing", report.missing));
-            }
-            if report.failed > 0 {
-                changes.push(format!("{} unreadable", report.failed));
-            }
+            let changes: Vec<String> = [
+                (report.added, i18n.count("admin.scan.added", report.added)),
+                (
+                    report.missing,
+                    i18n.count("admin.scan.missing", report.missing),
+                ),
+                (
+                    report.failed,
+                    i18n.count("admin.scan.unreadable", report.failed),
+                ),
+            ]
+            .into_iter()
+            .filter(|(count, _)| *count > 0)
+            .map(|(_, text)| text.into())
+            .collect();
             let summary = if changes.is_empty() {
-                "nothing changed".to_owned()
+                i18n.t("admin.scan.nothing_changed").into()
             } else {
                 changes.join(", ")
             };
             items.push(Activity {
                 at: finished_at,
                 at_text: String::new(),
-                text: format!("Scan of {}: {summary}", library.name),
+                text: i18n
+                    .t("admin.now.scan_of")
+                    .arg("library", library.name)
+                    .arg("summary", summary)
+                    .into(),
             });
         }
     }
@@ -348,31 +354,41 @@ async fn lately(state: &AppState) -> Result<Vec<Activity>, HttpError> {
     items.truncate(8);
     let now = crate::db::now_ms();
     for item in &mut items {
-        item.at_text = ago(item.at, now);
+        item.at_text = ago(i18n, item.at, now);
     }
     Ok(items)
 }
 
 #[must_use]
-pub(super) fn ago(at: i64, now: i64) -> String {
+pub(super) fn ago(i18n: I18n, at: i64, now: i64) -> String {
     let minutes = (now.saturating_sub(at) / 60_000).max(0);
     match minutes {
-        0 => "just now".to_owned(),
-        1..=59 => format!("{minutes} min ago"),
-        60..=1_439 => format!("{} h ago", minutes / 60),
-        1_440..=2_879 => "yesterday".to_owned(),
-        _ => format!("{} days ago", minutes / 1_440),
+        0 => i18n.t("admin.ago.just_now"),
+        1..=59 => i18n.t("admin.ago.minutes").arg("count", minutes),
+        60..=1_439 => i18n.t("admin.ago.hours").arg("count", minutes / 60),
+        1_440..=2_879 => i18n.t("admin.ago.yesterday"),
+        _ => i18n.t("admin.ago.days").arg("count", minutes / 1_440),
     }
+    .into()
 }
 
-pub(super) async fn listening_fragment(State(state): State<AppState>, _: AdminSignIn) -> Response {
+pub(super) async fn listening_fragment(
+    State(state): State<AppState>,
+    admin: AdminSignIn,
+) -> Response {
     match listening(&state).await {
-        Ok(listening) => render(StatusCode::OK, &ListeningFragment { listening }),
+        Ok(listening) => render(
+            StatusCode::OK,
+            &ListeningFragment {
+                i18n: admin.i18n,
+                listening,
+            },
+        ),
         Err(err) => err.into_response(),
     }
 }
 
-pub(super) async fn status(State(state): State<AppState>, _: AdminSignIn) -> Response {
+pub(super) async fn status(State(state): State<AppState>, admin: AdminSignIn) -> Response {
     let names: HashMap<i64, String> = match state.libraries().list().await {
         Ok(libraries) => libraries
             .into_iter()
@@ -380,13 +396,14 @@ pub(super) async fn status(State(state): State<AppState>, _: AdminSignIn) -> Res
             .collect(),
         Err(err) => return HttpError::from(err).into_response(),
     };
-    let needs = match needs(&state).await {
+    let needs = match needs(&state, admin.i18n).await {
         Ok(needs) => needs.len(),
         Err(err) => return err.into_response(),
     };
     render(
         StatusCode::OK,
         &StatusFragment {
+            i18n: admin.i18n,
             scan: scan_progress(&state, &names),
             needs,
             version: version(),
@@ -401,10 +418,14 @@ mod tests {
     #[test]
     fn ago_reads_naturally() {
         let now = 10 * 86_400_000;
-        assert_eq!(ago(now, now), "just now");
-        assert_eq!(ago(now - 5 * 60_000, now), "5 min ago");
-        assert_eq!(ago(now - 3 * 3_600_000, now), "3 h ago");
-        assert_eq!(ago(now - 30 * 3_600_000, now), "yesterday");
-        assert_eq!(ago(now - 5 * 86_400_000, now), "5 days ago");
+        let english = I18n::new("en");
+        assert_eq!(ago(english, now, now), "just now");
+        assert_eq!(ago(english, now - 5 * 60_000, now), "5 min ago");
+        assert_eq!(ago(english, now - 3 * 3_600_000, now), "3 h ago");
+        assert_eq!(ago(english, now - 30 * 3_600_000, now), "yesterday");
+        assert_eq!(ago(english, now - 5 * 86_400_000, now), "5 days ago");
+        let portuguese = I18n::new("pt-BR");
+        assert_eq!(ago(portuguese, now - 5 * 60_000, now), "há 5 min");
+        assert_eq!(ago(portuguese, now - 30 * 3_600_000, now), "ontem");
     }
 }

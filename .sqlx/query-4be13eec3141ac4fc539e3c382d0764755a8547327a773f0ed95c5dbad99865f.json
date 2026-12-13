@@ -1,6 +1,6 @@
 {
   "db_name": "SQLite",
-  "query": "SELECT theme FROM users WHERE id = ?",
+  "query": "SELECT theme, locale FROM users WHERE id = ?",
   "describe": {
     "columns": [
       {
@@ -13,14 +13,26 @@
             "name": "theme"
           }
         }
+      },
+      {
+        "name": "locale",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "users",
+            "name": "locale"
+          }
+        }
       }
     ],
     "parameters": {
       "Right": 1
     },
     "nullable": [
+      true,
       true
     ]
   },
-  "hash": "c4ef838e62da4f6010d13d78023edac2b52c6e44085ca30e99ab90fd7a7ccc5d"
+  "hash": "4be13eec3141ac4fc539e3c382d0764755a8547327a773f0ed95c5dbad99865f"
 }

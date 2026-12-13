@@ -3,6 +3,7 @@ use crate::catalog::{CoverlessAlbum, LibraryStats, ScanReport, ScanStatus, ScanT
 use crate::http::error::HttpError;
 use crate::library::{self, DirListing, Library, LibraryError, LibrarySummary};
 use crate::state::AppState;
+use crate::web::i18n::I18n;
 use askama::Template;
 use axum::Form;
 use axum::extract::{Path, Query, State};
@@ -16,6 +17,7 @@ const PROBLEMS_SHOWN: i64 = 24;
 #[template(path = "admin/libraries/index.html")]
 struct LibrariesPage {
     shell: Shell,
+    i18n: I18n,
     libraries: Vec<LibraryRow>,
     error: Option<String>,
 }
@@ -35,6 +37,7 @@ struct LibraryRow {
 #[template(path = "admin/libraries/new.html")]
 struct NewLibraryPage {
     shell: Shell,
+    i18n: I18n,
     error: Option<String>,
     name: String,
     path: String,
@@ -44,6 +47,7 @@ struct NewLibraryPage {
 #[template(path = "admin/libraries/show.html")]
 struct LibraryPage {
     shell: Shell,
+    i18n: I18n,
     library: Library,
     scan: ScanView,
     coverless: Vec<CoverlessAlbum>,
@@ -58,6 +62,7 @@ struct LibraryPage {
 #[derive(Template)]
 #[template(path = "admin/libraries/scan_status.html")]
 struct ScanStatusPartial {
+    i18n: I18n,
     library_id: i64,
     scan: ScanView,
 }
@@ -73,10 +78,21 @@ pub(super) struct ScanView {
 }
 
 impl ScanView {
-    fn new(counts: LibraryStats, latest: Option<ScanStatus>, max_missing_percent: u32) -> Self {
+    fn new(
+        i18n: I18n,
+        counts: LibraryStats,
+        latest: Option<ScanStatus>,
+        max_missing_percent: u32,
+    ) -> Self {
         let stopped = matches!(latest, Some(ScanStatus::Stopped { .. }));
         let (running, failed, percent, status, summary) = match latest {
-            None => (false, false, 0, "Not scanned yet".to_owned(), String::new()),
+            None => (
+                false,
+                false,
+                0,
+                i18n.t("admin.scan.not_scanned").into(),
+                String::new(),
+            ),
             Some(ScanStatus::Running { report, .. }) => {
                 let total = report.found + report.pending;
                 let percent = report
@@ -88,8 +104,11 @@ impl ScanView {
                     true,
                     false,
                     percent,
-                    format!("Scanning, {} of {total} files read", report.found),
-                    "You can leave this page; it keeps going.".to_owned(),
+                    i18n.t("admin.scan.scanning")
+                        .arg("found", report.found)
+                        .arg("total", total)
+                        .into(),
+                    i18n.t("admin.scan.keeps_going").into(),
                 )
             }
             Some(ScanStatus::Finished {
@@ -100,14 +119,14 @@ impl ScanView {
                 false,
                 false,
                 100,
-                "Last scan finished".to_owned(),
-                finished_summary(&report, duration_ms),
+                i18n.t("admin.scan.finished").into(),
+                finished_summary(i18n, &report, duration_ms),
             ),
             Some(ScanStatus::Failed { error, .. }) => (
                 false,
                 true,
                 0,
-                "Last scan failed".to_owned(),
+                i18n.t("admin.scan.failed").into(),
                 format!("{error}."),
             ),
             Some(ScanStatus::Stopped {
@@ -116,14 +135,21 @@ impl ScanView {
                 false,
                 false,
                 0,
-                "Last scan stopped".to_owned(),
-                format!(
-                    "{missing} of {present} files would have gone missing, more than the {max_missing_percent}% a scan may mark at once. Files it found are already added; scan anyway to finish."
-                ),
+                i18n.t("admin.scan.stopped").into(),
+                i18n.t("admin.scan.stopped_summary")
+                    .arg("missing", missing)
+                    .arg("present", present)
+                    .arg("percent", max_missing_percent)
+                    .into(),
             ),
         };
         let summary = if counts.missing > 0 {
-            format!("{summary} {} files are missing.", counts.missing)
+            format!(
+                "{summary} {}",
+                i18n.count("admin.scan.files_missing", counts.missing)
+            )
+            .trim_start()
+            .to_owned()
         } else {
             summary
         };
@@ -138,34 +164,58 @@ impl ScanView {
     }
 }
 
-fn finished_summary(report: &ScanReport, duration_ms: i64) -> String {
+fn finished_summary(i18n: I18n, report: &ScanReport, duration_ms: i64) -> String {
     let changes: Vec<String> = [
-        (report.added, "added"),
-        (report.updated, "updated"),
-        (report.moved, "moved"),
-        (report.restored, "restored"),
-        (report.missing, "missing"),
-        (report.failed, "unreadable"),
-        (report.unreadable_dirs, "folders skipped"),
+        (report.added, i18n.count("admin.scan.added", report.added)),
+        (
+            report.updated,
+            i18n.count("admin.scan.updated", report.updated),
+        ),
+        (report.moved, i18n.count("admin.scan.moved", report.moved)),
+        (
+            report.restored,
+            i18n.count("admin.scan.restored", report.restored),
+        ),
+        (
+            report.missing,
+            i18n.count("admin.scan.missing", report.missing),
+        ),
+        (
+            report.failed,
+            i18n.count("admin.scan.unreadable", report.failed),
+        ),
+        (
+            report.unreadable_dirs,
+            i18n.count("admin.scan.folders_skipped", report.unreadable_dirs),
+        ),
     ]
     .into_iter()
     .filter(|(count, _)| *count > 0)
-    .map(|(count, label)| format!("{count} {label}"))
+    .map(|(_, text)| text.into())
     .collect();
     let changes = if changes.is_empty() {
-        "nothing changed".to_owned()
+        i18n.t("admin.scan.nothing_changed").into()
     } else {
         changes.join(", ")
     };
     let took = if duration_ms < 1000 {
-        format!("{duration_ms} ms")
+        i18n.t("admin.scan.milliseconds").arg("ms", duration_ms)
     } else {
-        format!("{}.{} s", duration_ms / 1000, duration_ms % 1000 / 100)
+        i18n.t("admin.scan.seconds")
+            .arg("whole", duration_ms / 1000)
+            .arg("tenths", duration_ms % 1000 / 100)
     };
-    format!("{changes} in {took}.")
+    i18n.t("admin.scan.summary")
+        .arg("changes", changes)
+        .arg("took", took)
+        .into()
 }
 
-pub(super) async fn scan_view(state: &AppState, library_id: i64) -> Result<ScanView, HttpError> {
+pub(super) async fn scan_view(
+    state: &AppState,
+    i18n: I18n,
+    library_id: i64,
+) -> Result<ScanView, HttpError> {
     let counts = state
         .catalog()
         .library_stats(library_id)
@@ -173,6 +223,7 @@ pub(super) async fn scan_view(state: &AppState, library_id: i64) -> Result<ScanV
         .map_err(|err| HttpError::internal(&err))?;
     let max_missing_percent = state.settings().current().scan.max_missing_percent;
     Ok(ScanView::new(
+        i18n,
         counts,
         state.scanner().status(library_id),
         max_missing_percent,
@@ -187,6 +238,7 @@ pub(super) struct BrowseQuery {
 #[derive(Template)]
 #[template(path = "admin/libraries/browse.html")]
 struct BrowseFragment {
+    i18n: I18n,
     browser: Browser,
     max_listed_dirs: usize,
 }
@@ -201,7 +253,7 @@ struct Browser {
 }
 
 impl Browser {
-    async fn open(path: &str) -> Self {
+    async fn open(i18n: I18n, path: &str) -> Self {
         match library::list_subdirs(path).await {
             Ok(DirListing {
                 path,
@@ -234,7 +286,7 @@ impl Browser {
                 parent: None,
                 subdirs: Vec::new(),
                 truncated: false,
-                error: Some(capitalize(&err.to_string())),
+                error: Some(library_error(i18n, &err)),
             },
         }
     }
@@ -256,11 +308,12 @@ pub(super) async fn new(_: State<AppState>, admin: AdminSignIn) -> Response {
     new_page(&admin, StatusCode::OK, None, &LibraryForm::default())
 }
 
-pub(super) async fn browse(_: AdminSignIn, Query(query): Query<BrowseQuery>) -> Response {
+pub(super) async fn browse(admin: AdminSignIn, Query(query): Query<BrowseQuery>) -> Response {
     render(
         StatusCode::OK,
         &BrowseFragment {
-            browser: Browser::open(&query.path).await,
+            i18n: admin.i18n,
+            browser: Browser::open(admin.i18n, &query.path).await,
             max_listed_dirs: library::MAX_LISTED_DIRS,
         },
     )
@@ -289,9 +342,35 @@ pub(super) async fn add(
                 LibraryError::NameTaken(_) | LibraryError::Overlaps { .. } => StatusCode::CONFLICT,
                 _ => StatusCode::UNPROCESSABLE_ENTITY,
             };
-            form_page(status, capitalize(&err.to_string()))
+            form_page(status, library_error(admin.i18n, &err))
         }
     }
+}
+
+fn library_error(i18n: I18n, err: &LibraryError) -> String {
+    let text = match err {
+        LibraryError::EmptyName => i18n.t("errors.library.empty_name"),
+        LibraryError::NameTooLong => i18n
+            .t("errors.library.name_too_long")
+            .arg("max", library::MAX_NAME_CHARS),
+        LibraryError::NameTaken(name) => i18n.t("errors.library.name_taken").arg("name", name),
+        LibraryError::RelativePath => i18n.t("errors.library.relative_path"),
+        LibraryError::Unreadable { path, source } => i18n
+            .t("errors.library.unreadable")
+            .arg("path", path)
+            .arg("reason", source),
+        LibraryError::NotADirectory(path) => {
+            i18n.t("errors.library.not_a_directory").arg("path", path)
+        }
+        LibraryError::NonUtf8Path => i18n.t("errors.library.non_utf8_path"),
+        LibraryError::Overlaps { path, library } => i18n
+            .t("errors.library.overlaps")
+            .arg("path", path)
+            .arg("library", library),
+        LibraryError::NotFound => i18n.t("errors.library.not_found"),
+        other => return capitalize(&other.to_string()),
+    };
+    text.into()
 }
 
 pub(super) async fn create(
@@ -322,7 +401,7 @@ pub(super) async fn show(
                 .await
                 .map_err(HttpError::from)
         },
-        scan_view(&state, id),
+        scan_view(&state, admin.i18n, id),
         async {
             state
                 .catalog()
@@ -355,6 +434,7 @@ pub(super) async fn show(
         StatusCode::OK,
         &LibraryPage {
             shell: Shell::admin(&admin, "libraries"),
+            i18n: admin.i18n,
             library,
             scan,
             coverless: problem_counts.coverless.items.clone(),
@@ -370,13 +450,14 @@ pub(super) async fn show(
 
 pub(super) async fn scan_status(
     State(state): State<AppState>,
-    _: AdminSignIn,
+    admin: AdminSignIn,
     Path(id): Path<i64>,
 ) -> Response {
-    match scan_view(&state, id).await {
+    match scan_view(&state, admin.i18n, id).await {
         Ok(scan) => render(
             StatusCode::OK,
             &ScanStatusPartial {
+                i18n: admin.i18n,
                 library_id: id,
                 scan,
             },
@@ -393,7 +474,7 @@ pub(super) struct ScanForm {
 
 pub(super) async fn start_scan(
     State(state): State<AppState>,
-    _: AdminSignIn,
+    admin: AdminSignIn,
     Path(id): Path<i64>,
     Query(form): Query<ScanForm>,
 ) -> Response {
@@ -401,10 +482,11 @@ pub(super) async fn start_scan(
         return HttpError::from(err).into_response();
     }
     let _started = state.scanner().start(id, form.force);
-    match scan_view(&state, id).await {
+    match scan_view(&state, admin.i18n, id).await {
         Ok(scan) => render(
             StatusCode::OK,
             &ScanStatusPartial {
+                i18n: admin.i18n,
                 library_id: id,
                 scan,
             },
@@ -493,6 +575,7 @@ async fn list_page(
         status,
         &LibrariesPage {
             shell: Shell::admin(admin, "libraries"),
+            i18n: admin.i18n,
             libraries: rows,
             error,
         },
@@ -509,6 +592,7 @@ fn new_page(
         status,
         &NewLibraryPage {
             shell: Shell::admin(admin, "libraries"),
+            i18n: admin.i18n,
             error,
             name: form.name.clone(),
             path: form.path.clone(),
@@ -528,14 +612,26 @@ mod tests {
             unchanged: 200,
             ..ScanReport::default()
         };
+        let english = I18n::new("en");
         assert_eq!(
-            finished_summary(&report, 24),
+            finished_summary(english, &report, 24),
             "10 added, 1 missing in 24 ms."
+        );
+        assert_eq!(
+            finished_summary(I18n::new("pt-BR"), &report, 24),
+            "10 adicionados, 1 ausente em 24 ms."
         );
         let quiet = ScanReport {
             unchanged: 200,
             ..ScanReport::default()
         };
-        assert_eq!(finished_summary(&quiet, 2_350), "nothing changed in 2.3 s.");
+        assert_eq!(
+            finished_summary(english, &quiet, 2_350),
+            "nothing changed in 2.3 s."
+        );
+        assert_eq!(
+            finished_summary(I18n::new("pt-BR"), &quiet, 2_350),
+            "nada mudou em 2,3 s."
+        );
     }
 }

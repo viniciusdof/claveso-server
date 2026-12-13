@@ -1,27 +1,27 @@
 {% extends "web/base.html" %}
-{% block title %}Add a library{% endblock %}
+{% block title %}{{ i18n.t("admin.libraries.add_title") }}{% endblock %}
 {% block content %}
-<nav aria-label="Breadcrumb" class="mono mb-2 text-xs text-faint"><a href="/admin/libraries" class="text-faint">Libraries</a> /</nav>
-<h1>Add a library</h1>
+<nav aria-label="{{ i18n.t("common.breadcrumb") }}" class="mono mb-2 text-xs text-faint"><a href="/admin/libraries" class="text-faint">{{ i18n.t("nav.libraries") }}</a> /</nav>
+<h1>{{ i18n.t("admin.libraries.add_title") }}</h1>
 {% if let Some(error) = error %}<p class="alert-error" role="alert" tabindex="-1">{{ error }}</p>{% endif %}
 <form method="post" action="/admin/libraries" class="mt-8 max-w-2xl space-y-5" x-data="folderPicker" data-path="{{ path }}">
-  <label class="label-f">Name
+  <label class="label-f">{{ i18n.t("admin.libraries.name") }}
     <input class="field" name="name" value="{{ name }}" autocomplete="off" required>
   </label>
   <div>
-    <label class="label-f" for="path">Folder on this server</label>
+    <label class="label-f" for="path">{{ i18n.t("admin.libraries.folder") }}</label>
     <div class="mt-1.5 flex gap-2">
       <input id="path" class="field mono mt-0" name="path" x-model="path" placeholder="/srv/music…" autocomplete="off" spellcheck="false" autocapitalize="none" aria-describedby="path-hint" required>
-      <button type="button" class="btn shrink-0" @click="browse()">Browse…</button>
+      <button type="button" class="btn shrink-0" @click="browse()">{{ i18n.t("admin.libraries.browse") }}</button>
     </div>
-    <small id="path-hint" class="hint">An absolute path the server can read.</small>
+    <small id="path-hint" class="hint">{{ i18n.t("admin.libraries.path_hint") }}</small>
   </div>
-  <button type="submit" class="btn btn-primary">Add library</button>
+  <button type="submit" class="btn btn-primary">{{ i18n.t("admin.libraries.add") }}</button>
 
   <dialog x-ref="picker" aria-labelledby="browse-title" @click.self="close()">
     <div class="p-6">
-      <h2 id="browse-title" class="mb-1">Choose a folder</h2>
-      <div id="browser"><p class="mt-4 text-soft">Loading…</p></div>
+      <h2 id="browse-title" class="mb-1">{{ i18n.t("admin.libraries.choose_folder") }}</h2>
+      <div id="browser"><p class="mt-4 text-soft">{{ i18n.t("admin.libraries.loading") }}</p></div>
     </div>
   </dialog>
 </form>

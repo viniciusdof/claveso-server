@@ -16,10 +16,11 @@ use claveso_protocol::{Connection, UpdateConnectionRequest};
 use serde::Deserialize;
 use serde_json::Value;
 
-use crate::connectors::{ConfigFieldView, ConnectorsError, config_field_views, config_form_values};
+use crate::connectors::{ConfigFieldView, config_field_views, config_form_values};
 use crate::http::error::HttpError;
 use crate::state::AppState;
-use crate::web::{Shell, SignedIn, capitalize, format_utc, render};
+use crate::web::i18n::I18n;
+use crate::web::{Shell, SignedIn, capability_label, connector_error, format_utc, render};
 
 struct ConnectorView {
     id: String,
@@ -44,6 +45,7 @@ struct ConnectorView {
 #[template(path = "account/connections.html")]
 struct ConnectionsPage {
     shell: Shell,
+    i18n: I18n,
     connectors: Vec<ConnectorView>,
     linked: bool,
     failed: bool,
@@ -82,13 +84,7 @@ fn view(
                 capabilities: manifest
                     .capabilities
                     .iter()
-                    .map(|capability| match capability {
-                        Capability::Listens => "listens",
-                        Capability::Lyrics => "lyrics",
-                        Capability::ArtistMetadata => "artist metadata",
-                        Capability::AlbumMetadata => "album metadata",
-                        Capability::Artwork => "artwork",
-                    })
+                    .map(|capability| user.i18n.t(capability_label(*capability)).to_string())
                     .collect::<Vec<_>>()
                     .join(", "),
                 account: match &manifest.account {
@@ -117,6 +113,7 @@ fn view(
         .collect();
     ConnectionsPage {
         shell: Shell::account(user, "connections"),
+        i18n: user.i18n,
         connectors,
         linked,
         failed,
@@ -183,7 +180,7 @@ pub(super) async fn link_token(
         .await
     {
         Ok(_) => Redirect::to("/account/connections?linked=true").into_response(),
-        Err(err) => render_error(&state, &user, describe(err)).await,
+        Err(err) => render_error(&state, &user, connector_error(user.i18n, &err)).await,
     }
 }
 
@@ -208,7 +205,7 @@ pub(super) async fn save_settings(
         .await
     {
         Ok(_) => Redirect::to("/account/connections").into_response(),
-        Err(err) => render_error(&state, &user, describe(err)).await,
+        Err(err) => render_error(&state, &user, connector_error(user.i18n, &err)).await,
     }
 }
 
@@ -234,7 +231,7 @@ pub(super) async fn set_listens(
         .await
     {
         Ok(_) => Redirect::to("/account/connections").into_response(),
-        Err(err) => render_error(&state, &user, describe(err)).await,
+        Err(err) => render_error(&state, &user, connector_error(user.i18n, &err)).await,
     }
 }
 
@@ -245,7 +242,7 @@ pub(super) async fn unlink(
 ) -> Response {
     match state.connectors().unlink(user.user.user_id, &id).await {
         Ok(_) => Redirect::to("/account/connections").into_response(),
-        Err(err) => render_error(&state, &user, describe(err)).await,
+        Err(err) => render_error(&state, &user, connector_error(user.i18n, &err)).await,
     }
 }
 
@@ -256,7 +253,7 @@ pub(super) async fn authorize(
 ) -> Response {
     match state.connectors().authorize(user.user.user_id, &id) {
         Ok(url) => Redirect::to(&url).into_response(),
-        Err(err) => render_error(&state, &user, describe(err)).await,
+        Err(err) => render_error(&state, &user, connector_error(user.i18n, &err)).await,
     }
 }
 
@@ -274,12 +271,14 @@ pub(super) struct CallbackQuery {
 #[template(path = "account/oauth_done.html")]
 struct OAuthDone {
     shell: Shell,
-    heading: &'static str,
+    i18n: I18n,
+    heading: String,
     target: &'static str,
 }
 
 pub(super) async fn callback(
     State(state): State<AppState>,
+    i18n: I18n,
     Path((id, state_token)): Path<(String, String)>,
     Query(query): Query<CallbackQuery>,
 ) -> Response {
@@ -304,25 +303,21 @@ pub(super) async fn callback(
         }
     };
     let (heading, target) = if linked {
-        ("Account linked", "/account/connections?linked=true")
+        (
+            i18n.t("account.connections.linked_heading"),
+            "/account/connections?linked=true",
+        )
     } else {
-        ("Linking failed", "/account/connections?failed=true")
+        (
+            i18n.t("account.connections.failed_heading"),
+            "/account/connections?failed=true",
+        )
     };
     let page = OAuthDone {
         shell: Shell::bare(),
-        heading,
+        i18n,
+        heading: heading.into(),
         target,
     };
     render(StatusCode::OK, &page)
-}
-
-fn describe(err: ConnectorsError) -> String {
-    match err {
-        ConnectorsError::Invalid(errors) => errors
-            .iter()
-            .map(|error| format!("{}: {}", error.key, capitalize(&error.message)))
-            .collect::<Vec<_>>()
-            .join("; "),
-        err => capitalize(&err.to_string()),
-    }
 }

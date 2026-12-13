@@ -1,0 +1,100 @@
+[account]
+breadcrumb = "Account"
+
+[account.overview]
+title = "Your account"
+you = "You"
+username = "username"
+role = "role"
+admin = "Admin"
+listener = "Listener"
+devices = "devices"
+sessions = "sessions"
+manage = "manage"
+can_listen_to = "Can listen to"
+no_libraries = "No libraries yet. An admin can grant access."
+password_card = "Change your password. Other browsers and devices sign out."
+preferences_card = "Theme and language, across both areas."
+history_card = "What you played, and how long it is kept."
+
+[account.overview.signed_in]
+one = "%{count} signed in"
+other = "%{count} signed in"
+
+[account.password]
+changed = "Password changed."
+current = "Current password"
+new = "New password"
+submit = "Change password"
+wrong_current = "The current password does not match."
+
+[account.devices]
+new_name = "New name for %{name}"
+rename = "Rename"
+none = "No devices signed in."
+
+[account.sessions]
+confirm_others = "Sign out every other browser?"
+sign_them_out = "Sign them out"
+sign_out_others = "Sign out other browsers"
+this_browser = "this browser"
+
+[account.preferences]
+language = "Language"
+browser_language = "Browser language"
+submit = "Save preferences"
+
+[account.history]
+empty = "No listening history yet."
+retention = "History older than %{days} days is deleted automatically."
+skipped = "skipped"
+pages = "History pages"
+newer = "Newer"
+older = "Older"
+delete_heading = "Delete history"
+confirm_before = "Delete every history entry before this day?"
+delete = "Delete"
+before = "Before this day (UTC)"
+delete_older = "Delete older entries"
+confirm_all = "Delete your whole listening history? This cannot be undone."
+delete_all = "Delete all history"
+track_gone = "Track no longer in your library"
+
+[account.history.entries]
+one = "%{count} entry."
+other = "%{count} entries."
+
+[account.history.deleted]
+one = "Deleted %{count} entry."
+other = "Deleted %{count} entries."
+
+[account.listening]
+inherit = "Use the server default"
+server_default = "Server default: at least %{min_track_ms} ms, %{percent}% heard, capped at %{max_ms} ms (0 = no cap)."
+whole_numbers = "Enter whole numbers for the rule."
+
+[account.connections]
+linked = "Linked."
+failed = "The service did not finish the link. Nothing was changed."
+none_enabled = "No connectors are enabled"
+ask_admin = "An administrator can enable one under %{path}."
+badge_linked = "linked"
+badge_not_linked = "not linked"
+badge_needs_relink = "needs relink"
+account = "Account %{name}"
+account_linked_at = "Account %{name}, linked %{at}"
+replace_token = "Replace token"
+token = "Token"
+relink = "Relink"
+link = "Link"
+reconnect = "Reconnect"
+connect = "Connect"
+stop_sending = "Stop sending listens"
+send = "Send listens"
+sending = "listens are sent to this account"
+not_sending = "listens are not sent"
+confirm_unlink = "Unlink %{name}? Its queued listens are deleted too."
+unlink = "Unlink"
+back = "Back to your connections"
+linked_heading = "Account linked"
+failed_heading = "Linking failed"

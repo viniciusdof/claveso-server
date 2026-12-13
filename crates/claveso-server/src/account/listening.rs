@@ -8,12 +8,14 @@ use serde::Deserialize;
 
 use crate::http::error::HttpError;
 use crate::state::AppState;
+use crate::web::i18n::I18n;
 use crate::web::{Shell, SignedIn, render};
 
 #[derive(Template)]
 #[template(path = "account/listening.html")]
 struct ListeningPage {
     shell: Shell,
+    i18n: I18n,
     rule: ListenRule,
     server: ListenRule,
     custom: bool,
@@ -36,6 +38,7 @@ async fn view(
     let found = state.listens().rule(user.user.user_id).await?;
     Ok(ListeningPage {
         shell: Shell::account(user, "listening"),
+        i18n: user.i18n,
         rule: found.rule,
         server: found.server,
         custom: found.custom,
@@ -68,16 +71,11 @@ pub(super) struct ListenForm {
 }
 
 impl ListenForm {
-    fn rule(&self) -> Result<Option<ListenRule>, String> {
+    fn rule(&self) -> Result<Option<ListenRule>, std::num::ParseIntError> {
         if self.inherit {
             return Ok(None);
         }
-        let parse = |value: &str| {
-            value
-                .trim()
-                .parse::<u32>()
-                .map_err(|_| "Enter whole numbers for the rule.".to_owned())
-        };
+        let parse = |value: &str| value.trim().parse::<u32>();
         Ok(Some(ListenRule {
             min_track_ms: parse(&self.min_track_ms)?,
             percent: parse(&self.percent)?,
@@ -91,9 +89,9 @@ pub(super) async fn save(
     user: SignedIn,
     Form(form): Form<ListenForm>,
 ) -> Response {
-    let rule = match form.rule() {
-        Ok(rule) => rule,
-        Err(message) => return render_error(&state, &user, message).await,
+    let Ok(rule) = form.rule() else {
+        let message = user.i18n.t("account.listening.whole_numbers").into();
+        return render_error(&state, &user, message).await;
     };
     match state.listens().set_rule(user.user.user_id, rule).await {
         Ok(_) => Redirect::to("/account/listening?saved=true").into_response(),

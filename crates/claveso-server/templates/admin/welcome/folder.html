@@ -1,31 +1,31 @@
 {% extends "web/base.html" %}
-{% block title %}Music folder{% endblock %}
+{% block title %}{{ i18n.t("admin.welcome.step_folder") }}{% endblock %}
 {% block content %}
 <p class="mono mb-8 font-semibold tracking-tight">claveso</p>
-<ol class="steps mb-8 grid grid-cols-4 gap-2" aria-label="Setup steps">
+<ol class="steps mb-8 grid grid-cols-4 gap-2" aria-label="{{ i18n.t("admin.welcome.steps") }}">
   {% for (number, label, current) in steps %}
-  <li class="mono border-t-2 pt-2 text-xs {% if current %}border-accent text-fg{% else %}border-line text-faint{% endif %}">{{ number }} {{ label }}</li>
+  <li class="mono border-t-2 pt-2 text-xs {% if current %}border-accent text-fg{% else %}border-line text-faint{% endif %}">{{ number }} {{ i18n.t(label) }}</li>
   {% endfor %}
 </ol>
-<h1>Where's your music?</h1>
+<h1>{{ i18n.t("admin.welcome.where") }}</h1>
 {% if let Some(error) = error %}<p class="alert-error" role="alert" tabindex="-1">{{ error }}</p>{% endif %}
 <form method="post" action="/admin/welcome/folder" class="mt-7 space-y-5" x-data="folderPicker" data-path="{{ path }}">
-  <label class="label-f">Name
-    <input class="field" name="name" value="{{ name }}" autocomplete="off" placeholder="Jazz" required>
+  <label class="label-f">{{ i18n.t("admin.libraries.name") }}
+    <input class="field" name="name" value="{{ name }}" autocomplete="off" placeholder="{{ i18n.t("admin.welcome.name_example") }}" required>
   </label>
   <div>
-    <label class="label-f" for="path">Folder</label>
+    <label class="label-f" for="path">{{ i18n.t("admin.welcome.folder") }}</label>
     <div class="mt-1.5 flex gap-2">
       <input id="path" class="field mono mt-0" name="path" x-model="path" placeholder="/srv/music…" autocomplete="off" spellcheck="false" autocapitalize="none" aria-describedby="path-hint" required>
-      <button type="button" class="btn shrink-0" @click="browse()">Browse…</button>
+      <button type="button" class="btn shrink-0" @click="browse()">{{ i18n.t("admin.libraries.browse") }}</button>
     </div>
-    <small id="path-hint" class="hint">An absolute path the server can read.</small>
+    <small id="path-hint" class="hint">{{ i18n.t("admin.libraries.path_hint") }}</small>
   </div>
-  <button type="submit" class="btn btn-primary w-full py-2.5">Scan this folder</button>
+  <button type="submit" class="btn btn-primary w-full py-2.5">{{ i18n.t("admin.welcome.scan_folder") }}</button>
   <dialog x-ref="picker" aria-labelledby="browse-title" @click.self="close()">
     <div class="p-6">
-      <h2 id="browse-title" class="mb-1">Choose a folder</h2>
-      <div id="browser"><p class="mt-4 text-soft">Loading…</p></div>
+      <h2 id="browse-title" class="mb-1">{{ i18n.t("admin.libraries.choose_folder") }}</h2>
+      <div id="browser"><p class="mt-4 text-soft">{{ i18n.t("admin.libraries.loading") }}</p></div>
     </div>
   </dialog>
 </form>

@@ -1,14 +1,37 @@
 import { splitTag } from "./split.js";
 
-export function newPassword(min) {
+export function format(template, values) {
+    return (template ?? "").replace(
+        /%\{(\w+)\}/g,
+        (placeholder, name) => Object.hasOwn(values, name) ? String(values[name]) : placeholder,
+    );
+}
+
+export function reveal(messages) {
     return {
         shown: false,
-        password: "",
-        min,
-        get missing() {
-            return Math.max(0, this.min - [...this.password].length);
+        get toggleLabel() {
+            return this.shown ? messages.hide : messages.show;
         },
     };
+}
+
+export function newPassword(min, messages) {
+    return Object.defineProperties(
+        reveal(messages),
+        Object.getOwnPropertyDescriptors({
+            password: "",
+            min,
+            get missing() {
+                return Math.max(0, this.min - [...this.password].length);
+            },
+            get hint() {
+                return this.missing > 0
+                    ? format(messages.password_missing, { min: this.min, missing: this.missing })
+                    : messages.password_enough;
+            },
+        }),
+    );
 }
 
 export function browseUrl(path) {
@@ -20,7 +43,7 @@ export function preferencesBody(theme) {
 }
 
 /** `onDiscard` leaves the page; the shell decides how. */
-export function sectionSettings(data, active, onDiscard) {
+export function sectionSettings(data, active, onDiscard, messages) {
     return {
         lists: Object.fromEntries(
             Object.entries(data.lists).map(([key, list]) => [
@@ -32,6 +55,7 @@ export function sectionSettings(data, active, onDiscard) {
         samples: data.samples,
         drafts: {},
         active,
+        keptWhole: messages.kept_whole,
         initial: null,
         init() {
             this.initial = this.snapshot();
@@ -59,9 +83,11 @@ export function sectionSettings(data, active, onDiscard) {
                 }
             }
             if (changed === 0) return "";
-            return `${changed} unsaved change${
-                changed === 1 ? "" : "s"
-            } · saving rescans every library`;
+            const template = changed === 1 ? messages.unsaved_one : messages.unsaved_other;
+            return format(template, { count: changed });
+        },
+        removeLabel(entry) {
+            return format(messages.remove, { entry });
         },
         add(key) {
             const entry = (this.drafts[key] ?? "").trim();

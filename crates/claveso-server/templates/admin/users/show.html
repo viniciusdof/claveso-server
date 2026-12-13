@@ -3,93 +3,93 @@
 {% import "admin/components/access_switch.html" as access %}
 {% block title %}{{ user.username }}{% endblock %}
 {% block content %}
-<nav aria-label="Breadcrumb" class="mono mb-2 text-xs text-faint"><a href="/admin/users" class="text-faint">Users</a> /</nav>
+<nav aria-label="{{ i18n.t("common.breadcrumb") }}" class="mono mb-2 text-xs text-faint"><a href="/admin/users" class="text-faint">{{ i18n.t("nav.users") }}</a> /</nav>
 <header class="flex flex-wrap items-end justify-between gap-3 border-b border-line pb-4">
   <div class="flex items-center gap-3">
     <span class="avatar size-11 text-base">{{ initial }}</span>
     <div>
-      <h1>{{ user.username }}{% if me %} <span class="text-base font-normal text-soft">(you)</span>{% endif %}</h1>
-      <p class="mt-1 text-sm text-soft">{% if user.is_admin %}Admin. {% endif %}{% if user.active_devices > 0 %}{{ user.active_devices }} device{% if user.active_devices != 1 %}s{% endif %} signed in.{% else %}No devices signed in.{% endif %}</p>
+      <h1>{{ user.username }}{% if me %} <span class="text-base font-normal text-soft">{{ i18n.t("common.you") }}</span>{% endif %}</h1>
+      <p class="mt-1 text-sm text-soft">{% if user.is_admin %}{{ i18n.t("admin.users.is_admin_short") }} {% endif %}{% if user.active_devices > 0 %}{{ i18n.count("admin.users.devices_signed_in", user.active_devices) }}{% else %}{{ i18n.t("account.devices.none") }}{% endif %}</p>
     </div>
   </div>
-  <form method="post" action="/admin/users/{{ user.id }}/password" x-data="newPassword" data-min="{{ min_password_chars }}" class="flex flex-wrap items-center justify-end gap-2"{% if me %} data-confirm="Changing your password signs you out everywhere, including here." data-confirm-action="Change password"{% endif %}>
-    <label class="sr-only" for="password">New password for {{ user.username }}</label>
-    <input id="password" class="field mt-0 w-48 py-1.5" name="password" x-model="password" type="password" autocomplete="new-password" minlength="{{ min_password_chars }}" placeholder="New password…" required>
-    <button type="submit" class="btn btn-sm" :disabled="missing > 0">Set password</button>
+  <form method="post" action="/admin/users/{{ user.id }}/password" x-data="newPassword" data-min="{{ min_password_chars }}" class="flex flex-wrap items-center justify-end gap-2"{% if me %} data-confirm="{{ i18n.t("admin.users.confirm_own_password") }}" data-confirm-action="{{ i18n.t("account.password.submit") }}"{% endif %}>
+    <label class="sr-only" for="password">{{ i18n.t("admin.users.new_password_for").arg("name", user.username) }}</label>
+    <input id="password" class="field mt-0 w-48 py-1.5" name="password" x-model="password" type="password" autocomplete="new-password" minlength="{{ min_password_chars }}" placeholder="{{ i18n.t("admin.users.new_password_placeholder") }}" required>
+    <button type="submit" class="btn btn-sm" :disabled="missing > 0">{{ i18n.t("admin.users.set_password") }}</button>
   </form>
 </header>
 
 <div class="mt-8 grid gap-10 lg:grid-cols-2">
   <section>
-    <h2 class="mb-3">Can listen to</h2>
-    {% if access_failed %}<p class="alert-error" role="alert" tabindex="-1">{{ user.username }} was created, but saving their libraries failed. Turn them on here.</p>{% endif %}
+    <h2 class="mb-3">{{ i18n.t("admin.users.can_listen_to") }}</h2>
+    {% if access_failed %}<p class="alert-error" role="alert" tabindex="-1">{{ i18n.t("admin.users.access_failed").arg("name", user.username) }}</p>{% endif %}
     {% if libraries.is_empty() %}
-    <p class="text-soft">No libraries yet. <a href="/admin/libraries/new">Add one</a>.</p>
+    <p class="text-soft">{{ i18n.t("admin.users.no_libraries") }} <a href="/admin/libraries/new">{{ i18n.t("admin.now.add_one") }}</a></p>
     {% else %}
     <div class="space-y-2">
       {% for choice in libraries %}
       <div class="flex items-center gap-3 rounded-ui border border-line bg-panel p-3">
         {% call ui::mosaic(&choice.covers, "size-10") %}{% endcall %}
-        <div class="min-w-0 flex-1"><b>{{ choice.library.name }}</b><span class="block text-xs text-soft">{{ choice.albums }} album{% if choice.albums != 1 %}s{% endif %} · {{ choice.tracks }} track{% if choice.tracks != 1 %}s{% endif %}</span></div>
-        {% call access::access_switch(choice.library.id, user.id, choice.granted, choice.library.name) %}
+        <div class="min-w-0 flex-1"><b>{{ choice.library.name }}</b><span class="block text-xs text-soft">{{ i18n.count("common.albums", choice.albums) }} · {{ i18n.count("common.tracks", choice.tracks) }}</span></div>
+        {% call access::access_switch(i18n, choice.library.id, user.id, choice.granted, choice.library.name) %}
 {% endcall %}
       </div>
       {% endfor %}
     </div>
     {% endif %}
 
-    <h2 class="mt-8 mb-3">Recently played</h2>
+    <h2 class="mt-8 mb-3">{{ i18n.t("admin.users.recently_played") }}</h2>
     <ul class="rows">
       {% for play in recent %}
       <li class="flex items-baseline gap-4 py-2.5 text-sm"><time class="mono w-20 shrink-0 text-xs text-faint">{{ play.when }}</time><span class="min-w-0"><b class="font-medium">{{ play.title }}</b> <span class="text-soft">{{ play.artists }}</span></span></li>
       {% else %}
-      <li class="py-2.5 text-soft">No listening history yet.</li>
+      <li class="py-2.5 text-soft">{{ i18n.t("account.history.empty") }}</li>
       {% endfor %}
     </ul>
   </section>
 
   <section>
-    <h2 class="mb-3">Devices <span class="text-faint">{{ devices.len() }}</span></h2>
+    <h2 class="mb-3">{{ i18n.t("nav.devices") }} <span class="text-faint">{{ devices.len() }}</span></h2>
     <ul class="rows">
       {% for device in devices %}
       <li class="flex items-center gap-3 py-3">
-        <div class="min-w-0 flex-1"><b class="font-medium">{{ device.name }}</b>{% if device.shared %} <span class="badge badge-accent">shared</span>{% endif %}<span class="block text-xs text-soft">signed in {{ device.created }}, last seen {{ device.last_seen }}{% if device.shared %}; everyone can play on it{% endif %}</span></div>
+        <div class="min-w-0 flex-1"><b class="font-medium">{{ device.name }}</b>{% if device.shared %} <span class="badge badge-accent">{{ i18n.t("devices.shared") }}</span>{% endif %}<span class="block text-xs text-soft">{% if let Some(last_seen) = device.last_seen %}{{ i18n.t("devices.seen").arg("created", device.created).arg("last_seen", last_seen) }}{% else %}{{ i18n.t("devices.seen_never").arg("created", device.created) }}{% endif %}{% if device.shared %}{{ i18n.t("devices.shared_hint") }}{% endif %}</span></div>
         <form method="post" action="/admin/users/{{ user.id }}/devices/{{ device.id }}/shared">
           <input type="hidden" name="shared" value="{% if device.shared %}false{% else %}true{% endif %}">
-          <button type="submit" class="btn btn-sm">{% if device.shared %}Stop sharing{% else %}Share with everyone{% endif %}</button>
+          <button type="submit" class="btn btn-sm">{% if device.shared %}{{ i18n.t("devices.stop_sharing") }}{% else %}{{ i18n.t("devices.share") }}{% endif %}</button>
         </form>
-        <form method="post" action="/admin/users/{{ user.id }}/devices/{{ device.id }}/revoke" data-confirm="Sign {{ device.name }} out?" data-confirm-action="Sign device out">
-          <button type="submit" class="btn btn-sm">Sign out</button>
+        <form method="post" action="/admin/users/{{ user.id }}/devices/{{ device.id }}/revoke" data-confirm="{{ i18n.t("devices.confirm_sign_out").arg("name", device.name) }}" data-confirm-action="{{ i18n.t("devices.sign_out_device") }}">
+          <button type="submit" class="btn btn-sm">{{ i18n.t("common.sign_out") }}</button>
         </form>
       </li>
       {% else %}
-      <li class="py-3 text-soft">Not signed in on any device.</li>
+      <li class="py-3 text-soft">{{ i18n.t("admin.users.no_devices") }}</li>
       {% endfor %}
     </ul>
 
-    <h2 class="mt-8 mb-3">Web sessions <span class="text-faint">{{ sign_ins.len() }}</span></h2>
+    <h2 class="mt-8 mb-3">{{ i18n.t("nav.sessions") }} <span class="text-faint">{{ sign_ins.len() }}</span></h2>
     <ul class="rows">
       {% for (id, started, expires) in sign_ins %}
       <li class="flex items-center gap-3 py-3">
-        <div class="min-w-0 flex-1"><span class="block text-sm">Started {{ started }}</span><span class="block text-xs text-soft">signs out after {{ expires }} unless used</span></div>
-        <form method="post" action="/admin/users/{{ user.id }}/sign-ins/{{ id }}/revoke" data-confirm="Sign this browser out?" data-confirm-action="Sign out">
-          <button type="submit" class="btn btn-sm">Sign out</button>
+        <div class="min-w-0 flex-1"><span class="block text-sm">{{ i18n.t("sessions.started").arg("at", started) }}</span><span class="block text-xs text-soft">{{ i18n.t("sessions.expires").arg("at", expires) }}</span></div>
+        <form method="post" action="/admin/users/{{ user.id }}/sign-ins/{{ id }}/revoke" data-confirm="{{ i18n.t("sessions.confirm_sign_out") }}" data-confirm-action="{{ i18n.t("common.sign_out") }}">
+          <button type="submit" class="btn btn-sm">{{ i18n.t("common.sign_out") }}</button>
         </form>
       </li>
       {% else %}
-      <li class="py-3 text-soft">No web sessions.</li>
+      <li class="py-3 text-soft">{{ i18n.t("sessions.none") }}</li>
       {% endfor %}
     </ul>
   </section>
 </div>
 
 <section class="mt-10 flex flex-wrap items-center justify-between gap-4 rounded-ui border border-warn/30 p-4">
-  <div><b>Delete {{ user.username }}</b></div>
+  <div><b>{{ i18n.t("admin.delete_named").arg("name", user.username) }}</b></div>
   {% if me %}
-  <span class="text-sm text-faint">You cannot delete yourself.</span>
+  <span class="text-sm text-faint">{{ i18n.t("admin.users.cannot_delete_self") }}</span>
   {% else %}
-  <form method="post" action="/admin/users/{{ user.id }}/delete" data-confirm="Delete {{ user.username }} and all their devices and history? This cannot be undone." data-confirm-action="Delete user">
-    <button type="submit" class="btn btn-danger">Delete {{ user.username }}</button>
+  <form method="post" action="/admin/users/{{ user.id }}/delete" data-confirm="{{ i18n.t("admin.users.confirm_delete").arg("name", user.username) }}" data-confirm-action="{{ i18n.t("admin.users.delete") }}">
+    <button type="submit" class="btn btn-danger">{{ i18n.t("admin.delete_named").arg("name", user.username) }}</button>
   </form>
   {% endif %}
 </section>

@@ -1,0 +1,133 @@
+[common]
+breadcrumb = "Breadcrumb"
+cancel = "Cancel"
+confirm = "Confirm"
+username = "Username"
+password = "Password"
+save = "Save"
+saved = "Saved."
+sign_out = "Sign out"
+never = "never"
+you = "(you)"
+
+[common.tracks]
+one = "%{count} track"
+other = "%{count} tracks"
+
+[common.albums]
+one = "%{count} album"
+other = "%{count} albums"
+
+[nav]
+now = "Now"
+users = "Users"
+libraries = "Libraries"
+connectors = "Connectors"
+settings = "Settings"
+overview = "Overview"
+devices = "Devices"
+sessions = "Web sessions"
+connections = "Connections"
+listening = "Listening"
+preferences = "Preferences"
+history = "History"
+password = "Password"
+
+[shell]
+skip_to_content = "Skip to content"
+main_navigation = "Main"
+theme = "Theme"
+sign_out = "Sign out"
+your_account = "Your account"
+server_administration = "Server administration"
+
+[theme]
+terminal = "Terminal (system)"
+terminal_light = "Terminal light"
+terminal_dark = "Terminal dark"
+
+[forbidden]
+title = "Admins only"
+go_to_account = "Go to your account"
+
+[setup]
+title = "Set up"
+heading = "Set up Claveso"
+code_hint = "The setup code is in the server log."
+code = "Setup code"
+submit = "Create admin"
+
+[sign_in]
+title = "Sign in"
+submit = "Sign in"
+wrong_credentials = "Wrong username or password. Try again."
+too_many_attempts = "Too many attempts. Try again in %{seconds} s."
+
+[password]
+at_least = "At least %{min} characters"
+
+[errors.auth]
+wrong_credentials = "Wrong username or password"
+invalid_username = "Username must be 1 to %{max} characters"
+invalid_device_name = "Device name must be 1 to %{max} characters"
+password_too_short = "Password must be at least %{min} characters"
+invalid_setup_code = "Wrong setup code. Copy it from the server log."
+cannot_change_self = "You cannot delete or demote yourself"
+last_admin = "The last admin cannot be deleted or demoted"
+user_not_found = "User not found"
+username_taken = "Username \"%{name}\" is taken. Choose another."
+
+[devices]
+shared = "shared"
+seen = "signed in %{created}, last seen %{last_seen}"
+seen_never = "signed in %{created}, never seen since"
+shared_hint = "; everyone can play on it"
+stop_sharing = "Stop sharing"
+share = "Share with everyone"
+confirm_sign_out = "Sign %{name} out?"
+sign_out_device = "Sign device out"
+
+[sessions]
+started = "Started %{at}"
+expires = "signs out after %{at} unless used"
+confirm_sign_out = "Sign this browser out?"
+none = "No web sessions."
+
+[connectors]
+badge_disabled = "disabled"
+last_error = "Last error: %{error}"
+leave_blank = "leave blank to keep"
+save_settings = "Save settings"
+
+[capability]
+listens = "Listens"
+lyrics = "Lyrics"
+artist_metadata = "Artist metadata"
+album_metadata = "Album metadata"
+artwork = "Artwork"
+
+[listen_rule]
+min_track_ms = "Shortest track (ms)"
+percent = "Share heard (percent)"
+max_ms = "Cap (ms)"
+
+[errors.connector]
+not_found = "No such connector"
+disabled = "Connector is disabled"
+incompatible = "Connector is incompatible with this server"
+unsupported = "Connector does not support %{capability}"
+not_token_account = "Connector does not accept token linking"
+not_oauth_account = "Connector does not accept OAuth linking"
+rejected = "The service rejected the request: %{reason}"
+no_public_url = "The server has no public URL; set `server.public_url` to use OAuth connectors"
+
+[client]
+show = "Show"
+hide = "Hide"
+password_missing = "At least %{min} characters, %{missing} to go"
+password_enough = "Long enough"
+unsaved_one = "%{count} unsaved change · saving rescans every library"
+unsaved_other = "%{count} unsaved changes · saving rescans every library"
+remove = "Remove %{entry}"
+kept_whole = "Kept whole: in Never split"
+confirm = "Confirm"

@@ -4,6 +4,7 @@ CREATE TABLE users (
     password_hash   TEXT    NOT NULL,
     is_admin        INTEGER NOT NULL DEFAULT 0 CHECK (is_admin IN (0, 1)),
     theme     TEXT,
+    locale    TEXT,
     listen_min_track_ms INTEGER CHECK (listen_min_track_ms >= 0),
     listen_percent      INTEGER CHECK (listen_percent BETWEEN 1 AND 100),
     listen_max_ms       INTEGER CHECK (listen_max_ms >= 0),

@@ -15,4 +15,5 @@ extend-exclude = [
     "crates/claveso-server/static/**/*.min.js",
     "crates/claveso-server/static/web.css",
     "crates/claveso-server/static/vendor/*.txt",
+    "crates/claveso-server/locales/*.pt-BR.toml",
 ]

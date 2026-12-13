@@ -1,47 +1,47 @@
 {% extends "web/base.html" %}
-{% block title %}History{% endblock %}
+{% block title %}{{ i18n.t("nav.history") }}{% endblock %}
 {% block content %}
-<nav aria-label="Breadcrumb" class="mono mb-2 text-xs text-faint"><a href="/account" class="text-faint">Account</a> /</nav>
+<nav aria-label="{{ i18n.t("common.breadcrumb") }}" class="mono mb-2 text-xs text-faint"><a href="/account" class="text-faint">{{ i18n.t("account.breadcrumb") }}</a> /</nav>
 <header class="border-b border-line pb-4">
-  <h1>History</h1>
+  <h1>{{ i18n.t("nav.history") }}</h1>
 </header>
 
-{% if let Some(deleted) = deleted %}<p class="mono mt-6 text-sm text-ok" role="status">{{ deleted }}</p>{% endif %}
+{% if let Some(deleted) = deleted %}<p class="mono mt-6 text-sm text-ok" role="status">{{ i18n.count("account.history.deleted", *deleted) }}</p>{% endif %}
 
-<p class="mt-6 text-sm">{% if entries == 0 %}No listening history yet.{% else %}{{ entries }} entr{% if entries == 1 %}y{% else %}ies{% endif %}.{% endif %}</p>
-{% if retention_days > 0 %}<p class="hint">History older than {{ retention_days }} days is deleted automatically.</p>{% endif %}
+<p class="mt-6 text-sm">{% if entries == 0 %}{{ i18n.t("account.history.empty") }}{% else %}{{ i18n.count("account.history.entries", entries) }}{% endif %}</p>
+{% if retention_days > 0 %}<p class="hint">{{ i18n.t("account.history.retention").arg("days", retention_days) }}</p>{% endif %}
 
 {% if !rows.is_empty() %}
 <ul class="rows mt-6">
   {% for row in rows %}
   <li class="flex flex-wrap items-baseline gap-x-4 gap-y-1 py-2.5 text-sm">
     <span class="mono w-36 shrink-0 text-faint">{{ row.when }}</span>
-    <span class="min-w-0 flex-1">{{ row.title }}{% if row.skipped %} <span class="mono text-xs text-faint">skipped</span>{% endif %}</span>
+    <span class="min-w-0 flex-1">{{ row.title }}{% if row.skipped %} <span class="mono text-xs text-faint">{{ i18n.t("account.history.skipped") }}</span>{% endif %}</span>
     <span class="min-w-0 text-soft">{{ row.artist }}</span>
     <span class="mono text-faint">{{ row.heard }}</span>
   </li>
   {% endfor %}
 </ul>
 {% if newer.is_some() || older.is_some() %}
-<nav class="mt-4 flex gap-5 text-sm" aria-label="History pages">
-  {% if let Some(newer) = newer %}<a href="{{ newer }}" class="text-soft">← Newer</a>{% endif %}
-  {% if let Some(older) = older %}<a href="{{ older }}" class="text-soft">Older →</a>{% endif %}
+<nav class="mt-4 flex gap-5 text-sm" aria-label="{{ i18n.t("account.history.pages") }}">
+  {% if let Some(newer) = newer %}<a href="{{ newer }}" class="text-soft">← {{ i18n.t("account.history.newer") }}</a>{% endif %}
+  {% if let Some(older) = older %}<a href="{{ older }}" class="text-soft">{{ i18n.t("account.history.older") }} →</a>{% endif %}
 </nav>
 {% endif %}
 {% endif %}
 
 <section class="mt-8 max-w-md space-y-4 rounded-ui border border-warn/30 p-4">
-  <h2 class="text-base">Delete history</h2>
-  <form method="post" action="/account/history" class="flex flex-wrap items-end gap-2" data-confirm="Delete every history entry before this day?" data-confirm-action="Delete">
+  <h2 class="text-base">{{ i18n.t("account.history.delete_heading") }}</h2>
+  <form method="post" action="/account/history" class="flex flex-wrap items-end gap-2" data-confirm="{{ i18n.t("account.history.confirm_before") }}" data-confirm-action="{{ i18n.t("account.history.delete") }}">
     <div class="min-w-0 flex-1">
-      <label class="label-f" for="before">Before this day (UTC)</label>
+      <label class="label-f" for="before">{{ i18n.t("account.history.before") }}</label>
       <input id="before" class="field mono mt-0" name="before" type="date" required>
     </div>
-    <button type="submit" class="btn btn-danger">Delete older entries</button>
+    <button type="submit" class="btn btn-danger">{{ i18n.t("account.history.delete_older") }}</button>
   </form>
-  <form method="post" action="/account/history" data-confirm="Delete your whole listening history? This cannot be undone." data-confirm-action="Delete all history">
+  <form method="post" action="/account/history" data-confirm="{{ i18n.t("account.history.confirm_all") }}" data-confirm-action="{{ i18n.t("account.history.delete_all") }}">
     <input type="hidden" name="before" value="">
-    <button type="submit" class="btn btn-danger">Delete all history</button>
+    <button type="submit" class="btn btn-danger">{{ i18n.t("account.history.delete_all") }}</button>
   </form>
 </section>
 {% endblock %}

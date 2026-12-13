@@ -317,6 +317,27 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn dashboard_totals_say_one_in_the_singular() {
+        let (app, _, admin_cookie) = signed_in(Config::default()).await;
+        let me = Some(admin_cookie.as_str());
+        let dir = TempDir::new();
+        let body = format!("name=Jazz&path={}", dir.path());
+        send(&app, post_form("/admin/libraries", &body, me)).await;
+
+        let (_, _, page) = send(&app, get_with("/admin", me)).await;
+        assert!(
+            page.contains(">library</span>") && page.contains(">user</span>"),
+            "{page}"
+        );
+        assert!(page.contains(">tracks</span>"), "zero is plural");
+
+        let preferences = "theme=terminal&locale=pt-BR";
+        send(&app, post_form("/account/preferences", preferences, me)).await;
+        let (_, _, page) = send(&app, get_with("/admin", me)).await;
+        assert!(page.contains(">biblioteca</span>") && page.contains(">usuário</span>"));
+    }
+
+    #[tokio::test]
     async fn devices_can_be_shared_with_everyone_and_back() {
         let (app, state, admin_cookie) = signed_in(Config::default()).await;
         let me = Some(admin_cookie.as_str());
@@ -721,7 +742,7 @@ mod tests {
         assert_eq!(status, StatusCode::OK);
         assert!(page.contains("On this server"), "{page}");
         assert!(
-            page.contains(">1</b><span class=\"text-xs text-soft\">tracks</span>"),
+            page.contains(">1</b><span class=\"text-xs text-soft\">track</span>"),
             "totals: {page}"
         );
         assert!(

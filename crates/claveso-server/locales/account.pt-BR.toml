@@ -1,0 +1,100 @@
+[account]
+breadcrumb = "Conta"
+
+[account.overview]
+title = "Sua conta"
+you = "Você"
+username = "usuário"
+role = "papel"
+admin = "Administrador"
+listener = "Ouvinte"
+devices = "dispositivos"
+sessions = "sessões"
+manage = "gerenciar"
+can_listen_to = "Pode ouvir"
+no_libraries = "Ainda não há bibliotecas. Um administrador pode liberar o acesso."
+password_card = "Altere sua senha. Os outros navegadores e dispositivos são desconectados."
+preferences_card = "Tema e idioma, nas duas áreas."
+history_card = "O que você tocou e por quanto tempo isso é guardado."
+
+[account.overview.signed_in]
+one = "%{count} conectado"
+other = "%{count} conectados"
+
+[account.password]
+changed = "Senha alterada."
+current = "Senha atual"
+new = "Nova senha"
+submit = "Alterar senha"
+wrong_current = "A senha atual não confere."
+
+[account.devices]
+new_name = "Novo nome para %{name}"
+rename = "Renomear"
+none = "Nenhum dispositivo conectado."
+
+[account.sessions]
+confirm_others = "Desconectar todos os outros navegadores?"
+sign_them_out = "Desconectar"
+sign_out_others = "Desconectar outros navegadores"
+this_browser = "este navegador"
+
+[account.preferences]
+language = "Idioma"
+browser_language = "Idioma do navegador"
+submit = "Salvar preferências"
+
+[account.history]
+empty = "Ainda não há histórico de escuta."
+retention = "O histórico com mais de %{days} dias é excluído automaticamente."
+skipped = "pulada"
+pages = "Páginas do histórico"
+newer = "Mais recentes"
+older = "Mais antigas"
+delete_heading = "Excluir histórico"
+confirm_before = "Excluir todas as entradas do histórico anteriores a este dia?"
+delete = "Excluir"
+before = "Antes deste dia (UTC)"
+delete_older = "Excluir entradas antigas"
+confirm_all = "Excluir todo o seu histórico de escuta? Isso não pode ser desfeito."
+delete_all = "Excluir todo o histórico"
+track_gone = "A faixa não está mais na sua biblioteca"
+
+[account.history.entries]
+one = "%{count} entrada."
+other = "%{count} entradas."
+
+[account.history.deleted]
+one = "%{count} entrada excluída."
+other = "%{count} entradas excluídas."
+
+[account.listening]
+inherit = "Usar o padrão do servidor"
+server_default = "Padrão do servidor: pelo menos %{min_track_ms} ms, %{percent}% ouvido, limitado a %{max_ms} ms (0 = sem limite)."
+whole_numbers = "Informe números inteiros para a regra."
+
+[account.connections]
+linked = "Vinculada."
+failed = "O serviço não concluiu a vinculação. Nada foi alterado."
+none_enabled = "Nenhum conector está ativado"
+ask_admin = "Um administrador pode ativar um em %{path}."
+badge_linked = "vinculada"
+badge_not_linked = "não vinculada"
+badge_needs_relink = "precisa revincular"
+account = "Conta %{name}"
+account_linked_at = "Conta %{name}, vinculada em %{at}"
+replace_token = "Substituir token"
+token = "Token"
+relink = "Revincular"
+link = "Vincular"
+reconnect = "Reconectar"
+connect = "Conectar"
+stop_sending = "Parar de enviar reproduções"
+send = "Enviar reproduções"
+sending = "as reproduções são enviadas para esta conta"
+not_sending = "as reproduções não são enviadas"
+confirm_unlink = "Desvincular %{name}? As reproduções na fila também são excluídas."
+unlink = "Desvincular"
+back = "Voltar às suas conexões"
+linked_heading = "Conta vinculada"
+failed_heading = "Falha na vinculação"

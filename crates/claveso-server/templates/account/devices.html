@@ -1,33 +1,33 @@
 {% extends "web/base.html" %}
-{% block title %}Devices{% endblock %}
+{% block title %}{{ i18n.t("nav.devices") }}{% endblock %}
 {% block content %}
-<nav aria-label="Breadcrumb" class="mono mb-2 text-xs text-faint"><a href="/account" class="text-faint">Account</a> /</nav>
+<nav aria-label="{{ i18n.t("common.breadcrumb") }}" class="mono mb-2 text-xs text-faint"><a href="/account" class="text-faint">{{ i18n.t("account.breadcrumb") }}</a> /</nav>
 <header class="border-b border-line pb-4">
-  <h1>Devices</h1>
+  <h1>{{ i18n.t("nav.devices") }}</h1>
 </header>
 
 <ul class="rows mt-4">
   {% for device in devices %}
   <li class="flex flex-wrap items-center gap-3 py-3">
     <div class="min-w-0 flex-1">
-      <b class="font-medium">{{ device.name }}</b>{% if device.shared %} <span class="badge badge-accent">shared</span>{% endif %}
-      <span class="block text-xs text-soft">signed in {{ device.created }}, last seen {{ device.last_seen }}{% if device.shared %}; everyone can play on it{% endif %}</span>
+      <b class="font-medium">{{ device.name }}</b>{% if device.shared %} <span class="badge badge-accent">{{ i18n.t("devices.shared") }}</span>{% endif %}
+      <span class="block text-xs text-soft">{% if let Some(last_seen) = device.last_seen %}{{ i18n.t("devices.seen").arg("created", device.created).arg("last_seen", last_seen) }}{% else %}{{ i18n.t("devices.seen_never").arg("created", device.created) }}{% endif %}{% if device.shared %}{{ i18n.t("devices.shared_hint") }}{% endif %}</span>
     </div>
     <form method="post" action="/account/devices/{{ device.id }}/rename" class="flex items-center gap-2">
-      <label class="sr-only" for="name-{{ device.id }}">New name for {{ device.name }}</label>
+      <label class="sr-only" for="name-{{ device.id }}">{{ i18n.t("account.devices.new_name").arg("name", device.name) }}</label>
       <input id="name-{{ device.id }}" class="field mt-0 w-36 py-1.5" name="name" value="{{ device.name }}" maxlength="100" required>
-      <button type="submit" class="btn btn-sm">Rename</button>
+      <button type="submit" class="btn btn-sm">{{ i18n.t("account.devices.rename") }}</button>
     </form>
     <form method="post" action="/account/devices/{{ device.id }}/shared">
       <input type="hidden" name="shared" value="{% if device.shared %}false{% else %}true{% endif %}">
-      <button type="submit" class="btn btn-sm">{% if device.shared %}Stop sharing{% else %}Share with everyone{% endif %}</button>
+      <button type="submit" class="btn btn-sm">{% if device.shared %}{{ i18n.t("devices.stop_sharing") }}{% else %}{{ i18n.t("devices.share") }}{% endif %}</button>
     </form>
-    <form method="post" action="/account/devices/{{ device.id }}/revoke" data-confirm="Sign {{ device.name }} out?" data-confirm-action="Sign device out">
-      <button type="submit" class="btn btn-sm">Sign out</button>
+    <form method="post" action="/account/devices/{{ device.id }}/revoke" data-confirm="{{ i18n.t("devices.confirm_sign_out").arg("name", device.name) }}" data-confirm-action="{{ i18n.t("devices.sign_out_device") }}">
+      <button type="submit" class="btn btn-sm">{{ i18n.t("common.sign_out") }}</button>
     </form>
   </li>
   {% else %}
-  <li class="py-3 text-soft">No devices signed in.</li>
+  <li class="py-3 text-soft">{{ i18n.t("account.devices.none") }}</li>
   {% endfor %}
 </ul>
 {% endblock %}

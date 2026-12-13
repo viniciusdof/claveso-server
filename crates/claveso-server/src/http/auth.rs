@@ -424,7 +424,7 @@ pub async fn rename_device(
     get,
     path = "/api/v1/me/preferences",
     operation_id = "getPreferences",
-    summary = "Get the user's theme preference",
+    summary = "Get the user's theme and language",
     tag = "auth",
     security(("bearer_auth" = [])),
     responses(
@@ -439,6 +439,11 @@ pub async fn get_preferences(
     let stored = state.auth().preferences(user.user_id).await?;
     Ok(Json(ApiResponse::new(Preferences {
         theme: crate::web::theme::resolve(stored.theme.as_deref()).to_owned(),
+        locale: stored
+            .locale
+            .as_deref()
+            .and_then(crate::web::i18n::find)
+            .map(|language| language.id.to_owned()),
     })))
 }
 
@@ -446,14 +451,15 @@ pub async fn get_preferences(
     put,
     path = "/api/v1/me/preferences",
     operation_id = "setPreferences",
-    summary = "Replace the user's theme preference",
+    summary = "Replace the user's theme and language",
+    description = "Replaces both fields; leaving out `locale` resets it to follow the browser.",
     tag = "auth",
     security(("bearer_auth" = [])),
     request_body = Preferences,
     responses(
         (status = 204, description = "Preferences saved"),
         (status = 401, description = "Missing, invalid or revoked token", body = ApiErrorResponse),
-        (status = 422, description = "Unknown theme", body = ApiErrorResponse)
+        (status = 422, description = "Unknown theme or language", body = ApiErrorResponse)
     )
 )]
 pub async fn set_preferences(
@@ -469,8 +475,27 @@ pub async fn set_preferences(
             "No such theme",
         )]));
     };
-    let stored = (theme.id != crate::web::theme::DEFAULT).then_some(theme.id);
-    state.auth().set_preferences(user.user_id, stored).await?;
+    let locale = match request.locale.as_deref() {
+        None => None,
+        Some(id) => match crate::web::i18n::find(id) {
+            Some(language) => Some(language.id.to_owned()),
+            None => {
+                return Err(HttpError::validation(vec![field_error(
+                    "locale",
+                    "unknown",
+                    "No such language",
+                )]));
+            }
+        },
+    };
+    let preferences = crate::auth::Preferences {
+        theme: (theme.id != crate::web::theme::DEFAULT).then(|| theme.id.to_owned()),
+        locale,
+    };
+    state
+        .auth()
+        .set_preferences(user.user_id, &preferences)
+        .await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -1043,7 +1068,7 @@ mod tests {
         )
         .await;
         assert_eq!(status, StatusCode::OK);
-        assert_eq!(body["data"], json!({ "theme": "terminal" }));
+        assert_eq!(body["data"], json!({ "theme": "terminal", "locale": null }));
 
         let put = |body: Value| {
             Request::put("/api/v1/me/preferences")
@@ -1052,6 +1077,21 @@ mod tests {
                 .body(Body::from(body.to_string()))
                 .unwrap()
         };
+        let (status, _) = send(
+            &app,
+            put(json!({ "theme": "terminal-dark", "locale": "pt-br" })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::NO_CONTENT);
+        let (_, body) = send(
+            &app,
+            with_token(Request::get("/api/v1/me/preferences"), &phone),
+        )
+        .await;
+        assert_eq!(
+            body["data"],
+            json!({ "theme": "terminal-dark", "locale": "pt-BR" })
+        );
         let (status, _) = send(&app, put(json!({ "theme": "terminal-dark" }))).await;
         assert_eq!(status, StatusCode::NO_CONTENT);
         let (_, body) = send(
@@ -1059,8 +1099,14 @@ mod tests {
             with_token(Request::get("/api/v1/me/preferences"), &phone),
         )
         .await;
-        assert_eq!(body["data"], json!({ "theme": "terminal-dark" }));
+        assert_eq!(
+            body["data"]["locale"],
+            Value::Null,
+            "none follows the browser"
+        );
         let (status, _) = send(&app, put(json!({ "theme": "gone" }))).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+        let (status, _) = send(&app, put(json!({ "theme": "terminal", "locale": "xx" }))).await;
         assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
 
         let (status, body) = send(

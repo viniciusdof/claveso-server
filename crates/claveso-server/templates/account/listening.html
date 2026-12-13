@@ -1,32 +1,32 @@
 {% extends "web/base.html" %}
-{% block title %}Listening{% endblock %}
+{% block title %}{{ i18n.t("nav.listening") }}{% endblock %}
 {% block content %}
-<nav aria-label="Breadcrumb" class="mono mb-2 text-xs text-faint"><a href="/account" class="text-faint">Account</a> /</nav>
+<nav aria-label="{{ i18n.t("common.breadcrumb") }}" class="mono mb-2 text-xs text-faint"><a href="/account" class="text-faint">{{ i18n.t("account.breadcrumb") }}</a> /</nav>
 <header class="border-b border-line pb-4">
-  <h1>Listening</h1>
+  <h1>{{ i18n.t("nav.listening") }}</h1>
 </header>
 
-{% if saved %}<p class="mono mt-4 text-sm text-ok" role="status">Saved.</p>{% endif %}
+{% if saved %}<p class="mono mt-4 text-sm text-ok" role="status">{{ i18n.t("common.saved") }}</p>{% endif %}
 {% if let Some(error) = error %}<p class="alert-error mt-4" role="alert" tabindex="-1">{{ error }}</p>{% endif %}
 
 <form method="post" action="/account/listening" class="mt-6 max-w-xl space-y-5">
   <label class="flex items-center gap-2 text-sm">
     <input type="checkbox" name="inherit" value="true"{% if !custom %} checked{% endif %}>
-    Use the server default
+    {{ i18n.t("account.listening.inherit") }}
   </label>
   <div>
-    <label class="label-f" for="min_track_ms">Shortest track (ms)</label>
+    <label class="label-f" for="min_track_ms">{{ i18n.t("listen_rule.min_track_ms") }}</label>
     <input class="field mono" id="min_track_ms" name="min_track_ms" type="number" min="0" step="1" value="{{ rule.min_track_ms }}">
   </div>
   <div>
-    <label class="label-f" for="percent">Share heard (percent)</label>
+    <label class="label-f" for="percent">{{ i18n.t("listen_rule.percent") }}</label>
     <input class="field mono" id="percent" name="percent" type="number" min="1" max="100" step="1" value="{{ rule.percent }}">
   </div>
   <div>
-    <label class="label-f" for="max_ms">Cap (ms)</label>
+    <label class="label-f" for="max_ms">{{ i18n.t("listen_rule.max_ms") }}</label>
     <input class="field mono" id="max_ms" name="max_ms" type="number" min="0" step="1" value="{{ rule.max_ms }}">
   </div>
-  <p class="hint">Server default: at least {{ server.min_track_ms }} ms, {{ server.percent }}% heard, capped at {{ server.max_ms }} ms (0 = no cap).</p>
-  <button type="submit" class="btn btn-primary">Save</button>
+  <p class="hint">{{ i18n.t("account.listening.server_default").arg("min_track_ms", server.min_track_ms).arg("percent", server.percent).arg("max_ms", server.max_ms) }}</p>
+  <button type="submit" class="btn btn-primary">{{ i18n.t("common.save") }}</button>
 </form>
 {% endblock %}

@@ -1,14 +1,14 @@
 {% extends "web/base.html" %}
-{% block title %}Web sessions{% endblock %}
+{% block title %}{{ i18n.t("nav.sessions") }}{% endblock %}
 {% block content %}
-<nav aria-label="Breadcrumb" class="mono mb-2 text-xs text-faint"><a href="/account" class="text-faint">Account</a> /</nav>
+<nav aria-label="{{ i18n.t("common.breadcrumb") }}" class="mono mb-2 text-xs text-faint"><a href="/account" class="text-faint">{{ i18n.t("account.breadcrumb") }}</a> /</nav>
 <header class="flex flex-wrap items-end justify-between gap-3 border-b border-line pb-4">
   <div>
-    <h1>Web sessions</h1>
+    <h1>{{ i18n.t("nav.sessions") }}</h1>
   </div>
   {% if sessions.len() > 1 %}
-  <form method="post" action="/account/sessions/others" data-confirm="Sign out every other browser?" data-confirm-action="Sign them out">
-    <button type="submit" class="btn">Sign out other browsers</button>
+  <form method="post" action="/account/sessions/others" data-confirm="{{ i18n.t("account.sessions.confirm_others") }}" data-confirm-action="{{ i18n.t("account.sessions.sign_them_out") }}">
+    <button type="submit" class="btn">{{ i18n.t("account.sessions.sign_out_others") }}</button>
   </form>
   {% endif %}
 </header>
@@ -17,15 +17,15 @@
   {% for session in sessions %}
   <li class="flex items-center gap-3 py-3">
     <div class="min-w-0 flex-1">
-      <b class="font-medium">Started {{ session.created }}</b>{% if session.current %} <span class="badge badge-accent">this browser</span>{% endif %}
-      <span class="block text-xs text-soft">signs out after {{ session.expires }} unless used</span>
+      <b class="font-medium">{{ i18n.t("sessions.started").arg("at", session.created) }}</b>{% if session.current %} <span class="badge badge-accent">{{ i18n.t("account.sessions.this_browser") }}</span>{% endif %}
+      <span class="block text-xs text-soft">{{ i18n.t("sessions.expires").arg("at", session.expires) }}</span>
     </div>
-    <form method="post" action="/account/sessions/{{ session.id }}/revoke" data-confirm="Sign this browser out?" data-confirm-action="Sign out">
-      <button type="submit" class="btn btn-sm">Sign out</button>
+    <form method="post" action="/account/sessions/{{ session.id }}/revoke" data-confirm="{{ i18n.t("sessions.confirm_sign_out") }}" data-confirm-action="{{ i18n.t("common.sign_out") }}">
+      <button type="submit" class="btn btn-sm">{{ i18n.t("common.sign_out") }}</button>
     </form>
   </li>
   {% else %}
-  <li class="py-3 text-soft">No web sessions.</li>
+  <li class="py-3 text-soft">{{ i18n.t("sessions.none") }}</li>
   {% endfor %}
 </ul>
 {% endblock %}

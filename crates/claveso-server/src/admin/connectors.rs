@@ -9,10 +9,12 @@ use claveso_connector::Capability;
 use serde::Deserialize;
 
 use super::{AdminSignIn, Shell, format_utc, render};
-use crate::connectors::{ConfigFieldView, ConnectorsError, config_field_views, config_form_values};
+use crate::connectors::{ConfigFieldView, config_field_views, config_form_values};
 use crate::db::now_ms;
 use crate::http::error::HttpError;
 use crate::state::AppState;
+use crate::web::i18n::I18n;
+use crate::web::{capability_label, connector_error};
 
 #[derive(Deserialize)]
 pub(super) struct PageQuery {
@@ -29,7 +31,7 @@ struct ConnectorView {
     compatible: bool,
     secret_error: bool,
     capabilities: String,
-    account: &'static str,
+    account: String,
     last_success: Option<String>,
     last_error: Option<String>,
     last_error_at: Option<String>,
@@ -55,6 +57,7 @@ struct OrderView {
 #[template(path = "admin/connectors.html")]
 struct ConnectorsPage {
     shell: Shell,
+    i18n: I18n,
     outbound: bool,
     oauth_without_public_url: bool,
     secret_error: Option<String>,
@@ -62,16 +65,6 @@ struct ConnectorsPage {
     orders: Vec<OrderView>,
     saved: bool,
     error: Option<String>,
-}
-
-const fn capability_label(capability: Capability) -> &'static str {
-    match capability {
-        Capability::Listens => "Listens",
-        Capability::Lyrics => "Lyrics",
-        Capability::ArtistMetadata => "Artist metadata",
-        Capability::AlbumMetadata => "Album metadata",
-        Capability::Artwork => "Artwork",
-    }
 }
 
 async fn view(
@@ -107,14 +100,21 @@ async fn view(
                 capabilities: manifest
                     .capabilities
                     .iter()
-                    .map(|capability| capability_label(*capability))
+                    .map(|capability| admin.i18n.t(capability_label(*capability)).to_string())
                     .collect::<Vec<_>>()
                     .join(", "),
                 account: match manifest.account {
-                    claveso_connector::AccountKind::None => "none",
-                    claveso_connector::AccountKind::Token { .. } => "token",
-                    claveso_connector::AccountKind::OAuth => "oauth",
-                },
+                    claveso_connector::AccountKind::None => {
+                        admin.i18n.t("admin.connectors.account_none")
+                    }
+                    claveso_connector::AccountKind::Token { .. } => {
+                        admin.i18n.t("admin.connectors.account_token")
+                    }
+                    claveso_connector::AccountKind::OAuth => {
+                        admin.i18n.t("admin.connectors.account_oauth")
+                    }
+                }
+                .into(),
                 last_success: health
                     .last_success_ms
                     .filter(|success| health.last_error_ms.is_none_or(|error| success > &error))
@@ -156,6 +156,7 @@ async fn view(
         .collect();
     ConnectorsPage {
         shell: Shell::admin(admin, "connectors"),
+        i18n: admin.i18n,
         outbound: state.connectors().outbound(),
         oauth_without_public_url,
         secret_error: state.connectors().secret_error(),
@@ -193,7 +194,13 @@ pub(super) async fn toggle(
         Ok(()) => Redirect::to("/admin/connectors").into_response(),
         Err(err) => render(
             StatusCode::UNPROCESSABLE_ENTITY,
-            &view(&state, &admin, false, Some(err.to_string())).await,
+            &view(
+                &state,
+                &admin,
+                false,
+                Some(connector_error(admin.i18n, &err)),
+            )
+            .await,
         ),
     }
 }
@@ -212,19 +219,14 @@ pub(super) async fn save_config(
         Ok(()) => Redirect::to("/admin/connectors?saved=true").into_response(),
         Err(err) => render(
             StatusCode::UNPROCESSABLE_ENTITY,
-            &view(&state, &admin, false, Some(describe(&err))).await,
+            &view(
+                &state,
+                &admin,
+                false,
+                Some(connector_error(admin.i18n, &err)),
+            )
+            .await,
         ),
-    }
-}
-
-fn describe(err: &ConnectorsError) -> String {
-    match err {
-        ConnectorsError::Invalid(errors) => errors
-            .iter()
-            .map(|error| format!("{}: {}", error.key, error.message))
-            .collect::<Vec<_>>()
-            .join("; "),
-        err => err.to_string(),
     }
 }
 
@@ -254,7 +256,13 @@ pub(super) async fn move_connector(
         Ok(()) => Redirect::to("/admin/connectors").into_response(),
         Err(err) => render(
             StatusCode::UNPROCESSABLE_ENTITY,
-            &view(&state, &admin, false, Some(err.to_string())).await,
+            &view(
+                &state,
+                &admin,
+                false,
+                Some(connector_error(admin.i18n, &err)),
+            )
+            .await,
         ),
     }
 }

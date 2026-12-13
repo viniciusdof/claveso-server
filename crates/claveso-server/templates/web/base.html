@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="en" data-theme="{{ shell.theme }}">
+<html lang="{{ i18n.locale() }}" data-theme="{{ shell.theme }}">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -15,15 +15,15 @@
   <script src="{{ crate::web::ALPINE_PATH }}" defer></script>
   {% block head %}{% endblock %}
 </head>
-<body>
-  <a href="#main" class="sr-only rounded-ui bg-fg px-3 py-2 text-bg no-underline focus:not-sr-only focus:fixed focus:top-3 focus:left-3 focus:z-50">Skip to content</a>
+<body data-i18n="{{ i18n.client() }}">
+  <a href="#main" class="sr-only rounded-ui bg-fg px-3 py-2 text-bg no-underline focus:not-sr-only focus:fixed focus:top-3 focus:left-3 focus:z-50">{{ i18n.t("shell.skip_to_content") }}</a>
   <div class="{% if shell.sidebar %}lg:grid lg:grid-cols-[236px_1fr]{% endif %}">
     {% if shell.sidebar %}
     <aside class="sticky top-0 z-20 flex flex-wrap items-center gap-x-3 gap-y-2 border-b border-line bg-bg px-5 pt-3 sm:px-8 lg:h-dvh lg:flex-col lg:flex-nowrap lg:items-stretch lg:gap-8 lg:border-r lg:border-b-0 lg:px-6 lg:py-6">
       <a href="{{ shell.home() }}" class="mono mr-auto font-semibold tracking-tight no-underline lg:mr-0">claveso</a>
-      <nav aria-label="Main" class="order-last -mx-2 flex w-[calc(100%+1rem)] gap-1 overflow-x-auto pb-2 lg:order-none lg:mx-0 lg:w-auto lg:flex-col lg:gap-0.5 lg:overflow-visible lg:pb-0">
+      <nav aria-label="{{ i18n.t("shell.main_navigation") }}" class="order-last -mx-2 flex w-[calc(100%+1rem)] gap-1 overflow-x-auto pb-2 lg:order-none lg:mx-0 lg:w-auto lg:flex-col lg:gap-0.5 lg:overflow-visible lg:pb-0">
         {% for entry in shell.entries() %}
-        <a href="{{ entry.href }}"{% if shell.nav_is(entry.id) %} aria-current="page"{% endif %} class="mono shrink-0 rounded-ui px-2 py-1.5 text-[0.8125rem] text-soft no-underline hover:text-fg aria-[current=page]:bg-well aria-[current=page]:text-fg">{{ entry.label }}</a>
+        <a href="{{ entry.href }}"{% if shell.nav_is(entry.id) %} aria-current="page"{% endif %} class="mono shrink-0 rounded-ui px-2 py-1.5 text-[0.8125rem] text-soft no-underline hover:text-fg aria-[current=page]:bg-well aria-[current=page]:text-fg">{{ i18n.t(entry.label) }}</a>
         {% endfor %}
       </nav>
       <div class="lg:mt-auto lg:flex lg:flex-col lg:gap-3">
@@ -35,17 +35,17 @@
         <details class="relative" data-menu>
           <summary class="mono flex cursor-pointer list-none items-center gap-2 rounded-ui border border-line px-2.5 py-1.5 text-[0.8125rem] text-soft hover:text-fg">{{ shell.username }}<span class="ml-auto text-faint" aria-hidden="true">▾</span></summary>
           <div class="absolute top-full right-0 z-30 mt-2 w-60 rounded-ui border border-fg bg-panel p-3 text-sm shadow-[0_20px_40px_-20px_rgb(0_0_0/0.4)] lg:top-auto lg:right-auto lg:bottom-full lg:left-0 lg:mt-0 lg:mb-2" x-data="prefs" data-current="{{ shell.theme }}">
-            <p class="mono mb-2 text-[0.6875rem] text-faint">Theme</p>
+            <p class="mono mb-2 text-[0.6875rem] text-faint">{{ i18n.t("shell.theme") }}</p>
             <div class="grid gap-1">
               {% for theme in crate::web::theme::THEMES %}
-              <button type="button" class="btn btn-bare justify-start px-2 py-1 text-left text-[0.8125rem]" :aria-pressed="theme === $el.dataset.themeOption" @click="setTheme($el.dataset.themeOption)" data-theme-option="{{ theme.id }}">{{ theme.label }}</button>
+              <button type="button" class="btn btn-bare justify-start px-2 py-1 text-left text-[0.8125rem]" :aria-pressed="theme === $el.dataset.themeOption" @click="setTheme($el.dataset.themeOption)" data-theme-option="{{ theme.id }}">{{ i18n.t(theme.label) }}</button>
               {% endfor %}
             </div>
             {% if let Some(area) = shell.other_area() %}
-            <a href="{{ area.href }}" class="mt-3 block border-t border-line pt-3 text-[0.8125rem] text-soft no-underline hover:text-fg">{{ area.label }} →</a>
+            <a href="{{ area.href }}" class="mt-3 block border-t border-line pt-3 text-[0.8125rem] text-soft no-underline hover:text-fg">{{ i18n.t(area.label) }} →</a>
             {% endif %}
             <form method="post" action="/sign-out" class="mt-3 border-t border-line pt-3">
-              <button type="submit" class="btn btn-bare mono text-[0.8125rem] text-soft hover:text-fg">Sign out</button>
+              <button type="submit" class="btn btn-bare mono text-[0.8125rem] text-soft hover:text-fg">{{ i18n.t("shell.sign_out") }}</button>
             </form>
           </div>
         </details>
@@ -63,13 +63,11 @@
     <div class="p-6">
       <p id="confirm-message" class="text-lg" x-text="$store.confirm.message"></p>
       <div class="mt-6 flex justify-end gap-2">
-        <button type="button" class="btn" @click="$el.closest('dialog').close()">Cancel</button>
-        <button type="button" class="btn btn-danger" @click="$store.confirm.accept()" x-text="$store.confirm.action">Confirm</button>
+        <button type="button" class="btn" @click="$el.closest('dialog').close()">{{ i18n.t("common.cancel") }}</button>
+        <button type="button" class="btn btn-danger" @click="$store.confirm.accept()" x-text="$store.confirm.action">{{ i18n.t("common.confirm") }}</button>
       </div>
     </div>
   </dialog>
 
-  {% if shell.sidebar %}
-  {% endif %}
 </body>
 </html>

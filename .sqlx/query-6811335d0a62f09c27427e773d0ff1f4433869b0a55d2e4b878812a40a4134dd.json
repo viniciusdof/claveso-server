@@ -1,6 +1,6 @@
 {
   "db_name": "SQLite",
-  "query": "SELECT s.id AS \"session_id!\", u.id AS \"user_id!\", u.username AS \"username!\",\n                      u.is_admin AS \"is_admin!: bool\", u.theme\n               FROM web_sign_ins s\n               JOIN users u ON u.id = s.user_id\n               WHERE s.token_hash = ?1 AND s.expires_at > ?2 AND s.created_at + ?3 > ?2",
+  "query": "SELECT s.id AS \"session_id!\", u.id AS \"user_id!\", u.username AS \"username!\",\n                      u.is_admin AS \"is_admin!: bool\", u.theme, u.locale\n               FROM web_sign_ins s\n               JOIN users u ON u.id = s.user_id\n               WHERE s.token_hash = ?1 AND s.expires_at > ?2 AND s.created_at + ?3 > ?2",
   "describe": {
     "columns": [
       {
@@ -57,6 +57,17 @@
             "name": "theme"
           }
         }
+      },
+      {
+        "name": "locale",
+        "ordinal": 5,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "users",
+            "name": "locale"
+          }
+        }
       }
     ],
     "parameters": {
@@ -67,8 +78,9 @@
       false,
       false,
       false,
+      true,
       true
     ]
   },
-  "hash": "4c8c44ef6c9e5a21fa839405d96de647686ae70b9e933b42c46226f8f094c20f"
+  "hash": "6811335d0a62f09c27427e773d0ff1f4433869b0a55d2e4b878812a40a4134dd"
 }

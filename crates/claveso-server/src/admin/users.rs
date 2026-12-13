@@ -7,17 +7,20 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Redirect, Response};
 use serde::Deserialize;
 
-use super::{AdminSignIn, Fields, Shell, capitalize, format_utc, render};
+use super::{AdminSignIn, Fields, Shell, format_utc, render};
 use crate::auth::{AuthError, Keep, UserSummary};
 use crate::catalog::{LibraryTotals, PageRequest};
 use crate::http::error::HttpError;
 use crate::library::LibrarySummary;
 use crate::state::AppState;
+use crate::web::auth_error;
+use crate::web::i18n::I18n;
 
 #[derive(Template)]
 #[template(path = "admin/users/index.html")]
 struct UsersPage {
     shell: Shell,
+    i18n: I18n,
     me: i64,
     users: Vec<UserRow>,
     libraries: Vec<LibraryChoice>,
@@ -47,6 +50,7 @@ struct LibraryChoice {
 #[template(path = "admin/users/show.html")]
 struct UserPage {
     shell: Shell,
+    i18n: I18n,
     user: UserSummary,
     initial: String,
     me: bool,
@@ -64,7 +68,7 @@ struct DeviceRow {
     name: String,
     shared: bool,
     created: String,
-    last_seen: String,
+    last_seen: Option<String>,
 }
 
 struct Played {
@@ -76,6 +80,7 @@ struct Played {
 #[derive(Template)]
 #[template(path = "admin/users/access_row.html")]
 struct AccessSwitch {
+    i18n: I18n,
     library_id: i64,
     user_id: i64,
     granted: bool,
@@ -146,7 +151,7 @@ pub(super) async fn grant_then(
 
 pub(super) async fn set_access(
     State(state): State<AppState>,
-    _: AdminSignIn,
+    admin: AdminSignIn,
     Form(form): Form<AccessForm>,
 ) -> Response {
     if let Err(err) = state
@@ -163,6 +168,7 @@ pub(super) async fn set_access(
     render(
         StatusCode::OK,
         &AccessSwitch {
+            i18n: admin.i18n,
             library_id: form.library,
             user_id: form.user,
             granted: form.granted,
@@ -247,7 +253,7 @@ async fn failed(
         AuthError::UserNotFound => StatusCode::NOT_FOUND,
         err => return HttpError::from(err).into_response(),
     };
-    let message = capitalize(&err.to_string());
+    let message = auth_error(admin.i18n, &err);
     page(state, admin, status, Some(message), new_username, selected).await
 }
 
@@ -331,7 +337,7 @@ async fn page(
                 .collect(),
             last_played: last_played.get(&user.id).copied().map(|at| {
                 let now = crate::db::now_ms();
-                super::now::ago(at, now)
+                super::now::ago(admin.i18n, at, now)
             }),
             user,
         })
@@ -340,6 +346,7 @@ async fn page(
         status,
         &UsersPage {
             shell: Shell::admin(admin, "users"),
+            i18n: admin.i18n,
             me: admin.user.user_id,
             users: rows,
             libraries,
@@ -370,7 +377,7 @@ pub(super) async fn show(
         async { auth.web_sign_ins(user_id).await.map_err(HttpError::from) },
         async { state.libraries().list().await.map_err(HttpError::from) },
         async { choices(&state, user_id).await },
-        async { recent_plays(&state, user_id).await },
+        async { recent_plays(&state, admin.i18n, user_id).await },
     );
     let (users, devices, sign_ins, libraries, choices, recent) = match found {
         Ok(found) => found,
@@ -397,6 +404,7 @@ pub(super) async fn show(
         StatusCode::OK,
         &UserPage {
             shell: Shell::admin(&admin, "users"),
+            i18n: admin.i18n,
             initial: initial(&user.username),
             me: user.id == admin.user.user_id,
             devices: devices
@@ -406,18 +414,16 @@ pub(super) async fn show(
                     name: device.name,
                     shared: device.shared,
                     created: format_utc(device.created_at),
-                    last_seen: device
-                        .last_seen_at
-                        .map_or_else(|| "never".to_owned(), format_utc),
+                    last_seen: device.last_seen_at.map(format_utc),
                 })
                 .collect(),
             sign_ins: sign_ins
                 .into_iter()
-                .map(|admin| {
+                .map(|sign_in| {
                     (
-                        admin.id,
-                        format_utc(admin.created_at),
-                        format_utc(admin.expires_at),
+                        sign_in.id,
+                        format_utc(sign_in.created_at),
+                        format_utc(sign_in.expires_at),
                     )
                 })
                 .collect(),
@@ -462,7 +468,11 @@ async fn choices(state: &AppState, user_id: i64) -> Result<Choices, HttpError> {
     })
 }
 
-async fn recent_plays(state: &AppState, user_id: i64) -> Result<Vec<Played>, HttpError> {
+async fn recent_plays(
+    state: &AppState,
+    i18n: I18n,
+    user_id: i64,
+) -> Result<Vec<Played>, HttpError> {
     let recent = state
         .history()
         .list(
@@ -493,7 +503,7 @@ async fn recent_plays(state: &AppState, user_id: i64) -> Result<Vec<Played>, Htt
             Some(Played {
                 title: card.title.clone(),
                 artists: card.artists.clone(),
-                when: super::now::ago(entry.started_at, now),
+                when: super::now::ago(i18n, entry.started_at, now),
             })
         })
         .collect())

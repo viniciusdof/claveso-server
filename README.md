@@ -114,6 +114,8 @@ cargo build --release --locked -p claveso-server
 3. Follow the welcome steps: add a music folder, run the first scan, and create other users.
 
 After that, everyone signs in at `/sign-in`. Admins land on `/admin`, everyone else on `/account`.
+The web pages are in English or Brazilian Portuguese: each user picks one in
+`/account/preferences`, otherwise the browser's language decides.
 
 ## Configuration
 

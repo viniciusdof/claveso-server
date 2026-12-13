@@ -33,6 +33,8 @@ pub mod telemetry;
 mod testing;
 pub mod web;
 
+rust_i18n::i18n!("locales", fallback = "en");
+
 use std::time::Duration;
 
 use tokio::net::TcpListener;

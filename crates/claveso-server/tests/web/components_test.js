@@ -1,18 +1,48 @@
 import { assert, assertEquals } from "@std/assert";
 import {
     browseUrl,
+    format,
     newPassword,
     preferencesBody,
+    reveal,
     sectionSettings,
 } from "../../static/components.js";
 
+const messages = {
+    show: "Mostrar",
+    hide: "Ocultar",
+    password_missing: "mín. %{min}, faltam %{missing}",
+    password_enough: "Longa o suficiente",
+    unsaved_one: "%{count} alteração não salva",
+    unsaved_other: "%{count} alterações não salvas",
+    remove: "Remover %{entry}",
+    kept_whole: "Mantido inteiro",
+};
+
+Deno.test("format fills known placeholders only once", () => {
+    assertEquals(format("%{a} and %{b}", { a: "%{b}", b: 2 }), "%{b} and 2");
+    assertEquals(format("%{missing}", {}), "%{missing}");
+    assertEquals(format(undefined, {}), "");
+});
+
+Deno.test("reveal labels its toggle in the page's language", () => {
+    const field = reveal(messages);
+    assertEquals(field.toggleLabel, "Mostrar");
+    field.shown = true;
+    assertEquals(field.toggleLabel, "Ocultar");
+});
+
 Deno.test("newPassword counts characters, not bytes", () => {
-    const form = newPassword(8);
+    const form = newPassword(8, messages);
     assertEquals(form.missing, 8);
+    assertEquals(form.hint, "mín. 8, faltam 8");
     form.password = "çã🎵🎵";
     assertEquals(form.missing, 4);
     form.password = "long enough!";
     assertEquals(form.missing, 0);
+    assertEquals(form.hint, "Longa o suficiente");
+    form.shown = true;
+    assertEquals(form.toggleLabel, "Ocultar");
 });
 
 Deno.test("browseUrl starts at the root and escapes the path", () => {
@@ -40,6 +70,7 @@ function tagsSection(onDiscard = () => {}) {
         },
         "tags",
         onDiscard,
+        messages,
     );
     section.init();
     return section;
@@ -54,7 +85,7 @@ Deno.test("sectionSettings tracks unsaved changes and undoing them", () => {
     section.add("tags.artist_separators");
     section.numbers["scan.interval_minutes"] = 15;
     assert(section.dirty);
-    assertEquals(section.summary, "2 unsaved changes · saving rescans every library");
+    assertEquals(section.summary, "2 alterações não salvas");
     assertEquals(section.drafts["tags.artist_separators"], "", "the draft clears");
 
     section.remove("tags.artist_separators", 1);
@@ -73,7 +104,9 @@ Deno.test("sectionSettings ignores blank or repeated entries and restores defaul
     section.restore("tags.artist_separators");
     assertEquals(section.lists["tags.artist_separators"].entries, ["feat.", ";"]);
     assert(!section.changed("tags.artist_separators"));
-    assertEquals(section.summary, "1 unsaved change · saving rescans every library");
+    assertEquals(section.summary, "1 alteração não salva");
+    assertEquals(section.removeLabel("feat."), "Remover feat.");
+    assertEquals(section.keptWhole, "Mantido inteiro");
 });
 
 Deno.test("sectionSettings previews splitting with the current entries", () => {

@@ -10,21 +10,22 @@ use super::{AdminSignIn, Fields, Shell, format_utc, render};
 use crate::http::error::HttpError;
 use crate::settings::{AuditEntry, SettingChange, SettingKey, Settings, SettingsError};
 use crate::state::AppState;
+use crate::web::i18n::I18n;
 
 const HISTORY_PAGE: i64 = 50;
 
 pub(super) const SECTIONS: [(&str, &str); 11] = [
-    ("security", "Sign-in & security"),
-    ("scanning", "Scanning"),
-    ("tags", "Splitting tags"),
-    ("connect", "Connect"),
-    ("streaming", "Streaming"),
-    ("listening", "Listens & scrobbling"),
-    ("lyrics", "Lyrics"),
-    ("analysis", "Audio analysis"),
-    ("storage", "Storage"),
-    ("backups", "Backups"),
-    ("server", "Server"),
+    ("security", "admin.settings.sections.security"),
+    ("scanning", "admin.settings.sections.scanning"),
+    ("tags", "admin.settings.sections.tags"),
+    ("connect", "admin.settings.sections.connect"),
+    ("streaming", "admin.settings.sections.streaming"),
+    ("listening", "admin.settings.sections.listening"),
+    ("lyrics", "admin.settings.sections.lyrics"),
+    ("analysis", "admin.settings.sections.analysis"),
+    ("storage", "admin.settings.sections.storage"),
+    ("backups", "admin.settings.sections.backups"),
+    ("server", "admin.settings.sections.server"),
 ];
 
 fn keys(section: &str) -> &'static [SettingKey] {
@@ -73,113 +74,49 @@ fn known(section: &str) -> bool {
     !keys(section).is_empty()
 }
 
-pub(super) fn label(key: &str) -> Option<&'static str> {
+pub(super) fn label(i18n: I18n, key: &str) -> Option<String> {
     SettingKey::ALL
         .into_iter()
         .find(|known| known.as_str() == key)
-        .map(|known| describe(known).0)
+        .map(|known| i18n.t(&label_key(known)).into())
 }
 
-const fn describe(key: SettingKey) -> (&'static str, &'static str) {
+const fn describe(key: SettingKey) -> &'static str {
     match key {
-        SettingKey::MinPasswordChars => (
-            "Minimum password length",
-            "Applies to passwords set from now on.",
-        ),
-        SettingKey::SignInAttemptsPerMinute => (
-            "Sign-in attempts per minute",
-            "Per client address, counted separately for app sign-ins, web sign-ins, setup and password changes.",
-        ),
-        SettingKey::WebSignInIdleMinutes => (
-            "Web idle timeout (minutes)",
-            "Signs a browser out after this long without activity.",
-        ),
-        SettingKey::WebSignInMaxHours => (
-            "Web sign-in lifetime (hours)",
-            "Signs a browser out this long after signing in, even when active.",
-        ),
-        SettingKey::DeviceTokenIdleDays => (
-            "Device sign-in expiry (days)",
-            "Signs a device out after this long unused; 0 keeps it signed in.",
-        ),
-        SettingKey::ScanIntervalMinutes => (
-            "Scan interval (minutes)",
-            "Scans every library this often; 0 turns scheduled scans off.",
-        ),
-        SettingKey::MissingTrackDays => (
-            "Purge missing tracks after (days)",
-            "Deletes a file missing from the disk for longer than this, with its playlist and history links; 0 keeps it forever.",
-        ),
-        SettingKey::MaxMissingPercent => (
-            "Stop a scan above missing (percent)",
-            "A scan that would mark more of a library missing at once stops instead, which is how an unmounted folder looks; 100 turns the check off.",
-        ),
-        SettingKey::ArtistSeparators => (
-            "Artist separators",
-            "Splits an artist tag that holds several names, e.g. Daft Punk feat. Pharrell Williams.",
-        ),
-        SettingKey::RoleSeparators => (
-            "Credit separators",
-            "Splits composer, lyricist and other credit tags, e.g. Lennon/McCartney.",
-        ),
-        SettingKey::GenreSeparators => ("Genre separators", "Splits genre tags, e.g. Rock; Indie."),
-        SettingKey::SplitExceptions => (
-            "Never split",
-            "Names kept whole even when they contain a separator, e.g. AC/DC. Applies to artists and credits.",
-        ),
-        SettingKey::CoverCacheMaxMb => (
-            "Cover cache limit (MiB)",
-            "The oldest cover thumbnails are removed above this size; 0 means no limit.",
-        ),
-        SettingKey::TranscodeCacheMaxMb => (
-            "Transcode cache limit (MiB)",
-            "The oldest transcodes are removed above this size; 0 means no limit.",
-        ),
-        SettingKey::HistoryRetentionDays => (
-            "Listening history retention (days)",
-            "Listening history older than this is deleted; 0 keeps it forever.",
-        ),
-        SettingKey::PresenceGraceSecs => (
-            "Reconnect grace period (seconds)",
-            "How long a device that loses its connection keeps its place in the session.",
-        ),
-        SettingKey::MaxConcurrentTranscodes => (
-            "Simultaneous transcodes",
-            "Encodes running at once, each at full speed into the cache; listeners hold no slot. Extra encodes wait for a free one.",
-        ),
-        SettingKey::MaxTranscodesPerUser => (
-            "Transcodes per user",
-            "Encodes one user can run at once, so a single client cannot take every slot.",
-        ),
-        SettingKey::AnalysisWorkers => (
-            "Simultaneous analyses",
-            "Tracks measured at once in the background; 0 turns analysis off.",
-        ),
-        SettingKey::ListenMinTrackMs => (
-            "Shortest track (ms)",
-            "Plays of shorter tracks never count as a listen; also the per-user default.",
-        ),
-        SettingKey::ListenPercent => (
-            "Share heard (percent)",
-            "How much of a track must be heard to count, unless its cap is lower.",
-        ),
-        SettingKey::ListenMaxMs => (
-            "Cap (ms)",
-            "The share above never asks for more than this; 0 means no cap.",
-        ),
-        SettingKey::LyricsMissTtlDays => (
-            "Retry a miss after (days)",
-            "How long a track with no remote lyrics waits before it is looked up again; 0 never retries.",
-        ),
-        SettingKey::BackupIntervalHours => (
-            "Automatic backups (hours)",
-            "Writes a database backup this often; 0 turns scheduled backups off.",
-        ),
-        SettingKey::BackupKeep => (
-            "Backups to keep",
-            "Older backups are removed above this count.",
-        ),
+        SettingKey::MinPasswordChars => "admin.settings.fields.min_password_chars",
+        SettingKey::SignInAttemptsPerMinute => "admin.settings.fields.sign_in_attempts_per_minute",
+        SettingKey::WebSignInIdleMinutes => "admin.settings.fields.web_sign_in_idle_minutes",
+        SettingKey::WebSignInMaxHours => "admin.settings.fields.web_sign_in_max_hours",
+        SettingKey::DeviceTokenIdleDays => "admin.settings.fields.device_token_idle_days",
+        SettingKey::ScanIntervalMinutes => "admin.settings.fields.scan_interval_minutes",
+        SettingKey::MissingTrackDays => "admin.settings.fields.missing_track_days",
+        SettingKey::MaxMissingPercent => "admin.settings.fields.max_missing_percent",
+        SettingKey::ArtistSeparators => "admin.settings.fields.artist_separators",
+        SettingKey::RoleSeparators => "admin.settings.fields.role_separators",
+        SettingKey::GenreSeparators => "admin.settings.fields.genre_separators",
+        SettingKey::SplitExceptions => "admin.settings.fields.split_exceptions",
+        SettingKey::CoverCacheMaxMb => "admin.settings.fields.cover_cache_max_mb",
+        SettingKey::TranscodeCacheMaxMb => "admin.settings.fields.transcode_cache_max_mb",
+        SettingKey::HistoryRetentionDays => "admin.settings.fields.history_retention_days",
+        SettingKey::PresenceGraceSecs => "admin.settings.fields.presence_grace_secs",
+        SettingKey::MaxConcurrentTranscodes => "admin.settings.fields.max_concurrent_transcodes",
+        SettingKey::MaxTranscodesPerUser => "admin.settings.fields.max_transcodes_per_user",
+        SettingKey::AnalysisWorkers => "admin.settings.fields.analysis_workers",
+        SettingKey::ListenMinTrackMs => "admin.settings.fields.listen_min_track_ms",
+        SettingKey::ListenPercent => "admin.settings.fields.listen_percent",
+        SettingKey::ListenMaxMs => "admin.settings.fields.listen_max_ms",
+        SettingKey::LyricsMissTtlDays => "admin.settings.fields.lyrics_miss_ttl_days",
+        SettingKey::BackupIntervalHours => "admin.settings.fields.backup_interval_hours",
+        SettingKey::BackupKeep => "admin.settings.fields.backup_keep",
     }
+}
+
+fn label_key(key: SettingKey) -> String {
+    format!("{}.label", describe(key))
+}
+
+fn help_key(key: SettingKey) -> String {
+    format!("{}.help", describe(key))
 }
 
 const fn minimum(key: SettingKey) -> u32 {
@@ -228,9 +165,10 @@ fn links(active: &str) -> Vec<SectionLink> {
 #[template(path = "admin/settings/section.html")]
 struct SettingsPage {
     shell: Shell,
+    i18n: I18n,
     sections: Vec<SectionLink>,
     active: &'static str,
-    title: &'static str,
+    title: String,
     numbers: Vec<NumberField>,
     lists: Vec<ListField>,
     saved: bool,
@@ -255,8 +193,8 @@ struct BackupsCard {
 
 struct NumberField {
     key: &'static str,
-    label: &'static str,
-    help: &'static str,
+    label: String,
+    help: String,
     min: u32,
     value: String,
     default: String,
@@ -264,27 +202,29 @@ struct NumberField {
 
 struct ListField {
     key: &'static str,
-    label: &'static str,
-    help: &'static str,
+    label: String,
+    help: String,
 }
 
 #[derive(Template)]
 #[template(path = "admin/settings/server.html")]
 struct ServerPage {
     shell: Shell,
+    i18n: I18n,
     sections: Vec<SectionLink>,
-    start_notes: Vec<(&'static str, String)>,
-    warnings: Vec<&'static str>,
-    rows: Vec<(&'static str, String)>,
+    start_notes: Vec<(String, String)>,
+    warnings: Vec<String>,
+    rows: Vec<(String, String)>,
 }
 
 #[derive(Template)]
 #[template(path = "admin/settings/history.html")]
 struct HistoryPage {
     shell: Shell,
+    i18n: I18n,
     /// `(id, label)` when filtered to one section.
     section: Option<(&'static str, &'static str)>,
-    entries: Vec<(String, Option<&'static str>, AuditEntry)>,
+    entries: Vec<(String, Option<String>, AuditEntry)>,
     newer: Option<String>,
     older: Option<String>,
 }
@@ -321,6 +261,7 @@ fn strings(value: &Value) -> Vec<String> {
 /// `submitted` keeps what the admin typed when the save was rejected.
 fn settings_page(
     shell: Shell,
+    i18n: I18n,
     active: &'static str,
     current: &Settings,
     submitted: Option<&Fields>,
@@ -333,7 +274,8 @@ fn settings_page(
     let mut numbers = Vec::new();
     let mut lists = Vec::new();
     for &key in keys(active) {
-        let (label, help) = describe(key);
+        let label = i18n.t(&label_key(key)).into();
+        let help = i18n.t(&help_key(key)).into();
         let value = key.read(current);
         let default = key.read(&defaults);
         if is_list(key) {
@@ -365,12 +307,14 @@ fn settings_page(
     }
     SettingsPage {
         shell,
+        i18n,
         sections: links(active),
         active,
         title: SECTIONS
             .iter()
             .find(|(id, _)| *id == active)
-            .map_or("Settings", |(_, label)| *label),
+            .map_or_else(|| i18n.t("nav.settings"), |(_, label)| i18n.t(label))
+            .into(),
         numbers,
         lists,
         saved: false,
@@ -425,16 +369,17 @@ pub(super) async fn page(
     let last_change = match state.settings().history(Some(keys(active)), 0, 1).await {
         Ok((entries, _)) => entries.into_iter().next().map(|entry| {
             (
-                super::now::ago(entry.at, crate::db::now_ms()),
+                super::now::ago(admin.i18n, entry.at, crate::db::now_ms()),
                 entry
                     .username
-                    .unwrap_or_else(|| "a deleted user".to_owned()),
+                    .unwrap_or_else(|| admin.i18n.t("admin.settings.a_deleted_user").into()),
             )
         }),
         Err(err) => return HttpError::internal(&err).into_response(),
     };
     let mut page = settings_page(
         Shell::admin(&admin, "settings"),
+        admin.i18n,
         active,
         &state.settings().current(),
         None,
@@ -446,12 +391,12 @@ pub(super) async fn page(
     page.busy = query.busy;
     page.last_change = last_change;
     if active == "backups" {
-        page.backups = Some(backup_card(&state).await);
+        page.backups = Some(backup_card(&state, admin.i18n).await);
     }
     render(StatusCode::OK, &page)
 }
 
-async fn backup_card(state: &AppState) -> BackupsCard {
+async fn backup_card(state: &AppState, i18n: I18n) -> BackupsCard {
     let dir = state.backup().dir().display().to_string();
     match state.backup().list().await {
         Ok(backups) => BackupsCard {
@@ -461,7 +406,7 @@ async fn backup_card(state: &AppState) -> BackupsCard {
                 .map(|backup| {
                     (
                         backup.name(),
-                        super::server::megabytes(backup.bytes),
+                        super::server::megabytes(i18n, backup.bytes),
                         format_utc(backup.modified),
                     )
                 })
@@ -486,7 +431,11 @@ pub(super) async fn backup_now(State(state): State<AppState>, _: AdminSignIn) ->
 }
 
 /// Every value of this section as submitted; `update` stores only what differs.
-fn changes(active: &str, form: &Fields) -> Result<Vec<SettingChange>, (SettingKey, String)> {
+fn changes(
+    i18n: I18n,
+    active: &str,
+    form: &Fields,
+) -> Result<Vec<SettingChange>, (SettingKey, String)> {
     keys(active)
         .iter()
         .copied()
@@ -499,7 +448,7 @@ fn changes(active: &str, form: &Fields) -> Result<Vec<SettingChange>, (SettingKe
                     .trim()
                     .parse::<u64>()
                     .map(Value::from)
-                    .map_err(|_| (key, "must be a whole number".to_owned()))?
+                    .map_err(|_| (key, i18n.t("admin.settings.whole_number").into()))?
             };
             Ok((key, Some(value)))
         })
@@ -521,7 +470,7 @@ pub(super) async fn save(
         .map_or("security", |(id, _)| *id);
     let form = Fields(fields);
     let current = state.settings().current();
-    let rejected = match changes(active, &form) {
+    let rejected = match changes(admin.i18n, active, &form) {
         Ok(changes) => match state.settings().update(admin.user.user_id, &changes).await {
             Ok(_) => {
                 return Redirect::to(&format!("/admin/settings/{active}?saved=true"))
@@ -540,13 +489,14 @@ pub(super) async fn save(
             };
             let mut page = settings_page(
                 Shell::admin(&admin, "settings"),
+                admin.i18n,
                 active,
                 &current,
                 Some(&form),
                 samples,
                 tags_total,
             );
-            page.error = Some(format!("{}: {reason}", describe(key).0));
+            page.error = Some(format!("{}: {reason}", admin.i18n.t(&label_key(key))));
             render(StatusCode::UNPROCESSABLE_ENTITY, &page)
         }
         Err(err) => err.into_response(),
@@ -574,10 +524,11 @@ async fn history_page(state: &AppState, admin: &AdminSignIn, query: &PageQuery) 
             StatusCode::OK,
             &HistoryPage {
                 shell: Shell::admin(admin, "settings"),
+                i18n: admin.i18n,
                 section,
                 entries: entries
                     .into_iter()
-                    .map(|entry| (format_utc(entry.at), label(&entry.key), entry))
+                    .map(|entry| (format_utc(entry.at), label(admin.i18n, &entry.key), entry))
                     .collect(),
                 newer: (offset > 0).then(|| page_link((offset - HISTORY_PAGE).max(0))),
                 older: (next < total).then(|| page_link(next)),
@@ -588,11 +539,12 @@ async fn history_page(state: &AppState, admin: &AdminSignIn, query: &PageQuery) 
 }
 
 async fn server_page(State(state): State<AppState>, admin: AdminSignIn) -> Response {
-    match super::server::view(&state).await {
+    match super::server::view(&state, admin.i18n).await {
         Ok(view) => render(
             StatusCode::OK,
             &ServerPage {
                 shell: Shell::admin(&admin, "settings"),
+                i18n: admin.i18n,
                 sections: links("server"),
                 start_notes: view.start_notes,
                 warnings: view.warnings,
@@ -600,5 +552,22 @@ async fn server_page(State(state): State<AppState>, admin: AdminSignIn) -> Respo
             },
         ),
         Err(err) => err.into_response(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::web::i18n::tests::assert_translated;
+
+    #[test]
+    fn every_setting_and_section_is_translated() {
+        for key in SettingKey::ALL {
+            assert_translated(&label_key(key));
+            assert_translated(&help_key(key));
+        }
+        for (_, label) in SECTIONS {
+            assert_translated(label);
+        }
     }
 }

@@ -1,4 +1,6 @@
-import { browseUrl, newPassword, preferencesBody, sectionSettings } from "./components.js";
+import { browseUrl, newPassword, preferencesBody, reveal, sectionSettings } from "./components.js";
+
+const messages = JSON.parse(document.body.dataset.i18n ?? "{}");
 
 let leaving = false;
 document.addEventListener("submit", (event) => {
@@ -29,9 +31,9 @@ document.querySelector(".alert-error")?.focus();
 document.addEventListener("alpine:init", () => {
     Alpine.store("confirm", {
         message: "",
-        action: "Confirm",
+        action: messages.confirm,
         form: null,
-        ask(form, message, action = "Confirm") {
+        ask(form, message, action = messages.confirm) {
             this.message = message;
             this.action = action;
             this.form = form;
@@ -44,8 +46,10 @@ document.addEventListener("alpine:init", () => {
         },
     });
 
+    Alpine.data("reveal", () => reveal(messages));
+
     Alpine.data("newPassword", function () {
-        return newPassword(Number(this.$el.dataset.min));
+        return newPassword(Number(this.$el.dataset.min), messages);
     });
 
     Alpine.data("folderPicker", function () {
@@ -61,7 +65,7 @@ document.addEventListener("alpine:init", () => {
         return sectionSettings(JSON.parse(settings), active, () => {
             leaving = true;
             location.reload();
-        });
+        }, messages);
     });
 });
 

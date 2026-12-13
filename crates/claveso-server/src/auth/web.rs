@@ -29,12 +29,14 @@ pub struct WebUser {
     pub username: String,
     pub is_admin: bool,
     pub theme: Option<String>,
+    pub locale: Option<String>,
     pub sign_in_id: i64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Preferences {
     pub theme: Option<String>,
+    pub locale: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -170,7 +172,7 @@ impl AuthService {
 
         let row = sqlx::query!(
             r#"SELECT s.id AS "session_id!", u.id AS "user_id!", u.username AS "username!",
-                      u.is_admin AS "is_admin!: bool", u.theme
+                      u.is_admin AS "is_admin!: bool", u.theme, u.locale
                FROM web_sign_ins s
                JOIN users u ON u.id = s.user_id
                WHERE s.token_hash = ?1 AND s.expires_at > ?2 AND s.created_at + ?3 > ?2"#,
@@ -200,6 +202,7 @@ impl AuthService {
             username: row.username,
             is_admin: row.is_admin,
             theme: row.theme,
+            locale: row.locale,
             sign_in_id: row.session_id,
         })
     }
@@ -208,7 +211,7 @@ impl AuthService {
     pub async fn preferences(&self, user_id: i64) -> Result<Preferences, AuthError> {
         sqlx::query_as!(
             Preferences,
-            r#"SELECT theme FROM users WHERE id = ?"#,
+            r#"SELECT theme, locale FROM users WHERE id = ?"#,
             user_id,
         )
         .with_operation("SELECT", "users")
@@ -221,13 +224,18 @@ impl AuthService {
     pub async fn set_preferences(
         &self,
         user_id: i64,
-        theme: Option<&str>,
+        preferences: &Preferences,
     ) -> Result<(), AuthError> {
-        let updated = sqlx::query!("UPDATE users SET theme = ? WHERE id = ?", theme, user_id,)
-            .with_operation("UPDATE", "users")
-            .execute(self.db.pool())
-            .await?
-            .rows_affected();
+        let updated = sqlx::query!(
+            "UPDATE users SET theme = ?, locale = ? WHERE id = ?",
+            preferences.theme,
+            preferences.locale,
+            user_id,
+        )
+        .with_operation("UPDATE", "users")
+        .execute(self.db.pool())
+        .await?
+        .rows_affected();
         if updated == 0 {
             return Err(AuthError::UserNotFound);
         }
@@ -507,13 +515,13 @@ mod tests {
         let alice = auth.create_user("alice", "password", false).await.unwrap();
         let defaults = auth.preferences(alice).await.unwrap();
         assert_eq!(defaults.theme, None);
-        auth.set_preferences(alice, Some("terminal-dark"))
-            .await
-            .unwrap();
-        assert_eq!(
-            auth.preferences(alice).await.unwrap().theme.as_deref(),
-            Some("terminal-dark")
-        );
+        assert_eq!(defaults.locale, None);
+        let chosen = Preferences {
+            theme: Some("terminal-dark".to_owned()),
+            locale: Some("pt-BR".to_owned()),
+        };
+        auth.set_preferences(alice, &chosen).await.unwrap();
+        assert_eq!(auth.preferences(alice).await.unwrap(), chosen);
         assert!(matches!(
             auth.preferences(0).await,
             Err(AuthError::UserNotFound)

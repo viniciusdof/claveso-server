@@ -1,3 +1,4 @@
+pub mod i18n;
 pub mod theme;
 
 use std::net::SocketAddr;
@@ -13,11 +14,15 @@ use axum::routing::{get, post};
 use axum::{Form, Router};
 use serde::Deserialize;
 
+use claveso_connector::Capability;
+
 use crate::auth::{AuthError, WebUser};
+use crate::connectors::ConnectorsError;
 use crate::http::client_ip::{client_ip, forwarded_https};
 use crate::http::error::HttpError;
 use crate::metrics::{SignInChannel, SignInOutcome};
 use crate::state::AppState;
+use crate::web::i18n::I18n;
 
 const SIGN_IN_COOKIE: &str = "claveso_web";
 /// Versioned paths, so browsers may cache them forever.
@@ -61,27 +66,27 @@ pub(crate) struct NavEntry {
 const ADMIN_NAV: [NavEntry; 5] = [
     NavEntry {
         id: "dashboard",
-        label: "Now",
+        label: "nav.now",
         href: "/admin",
     },
     NavEntry {
         id: "users",
-        label: "Users",
+        label: "nav.users",
         href: "/admin/users",
     },
     NavEntry {
         id: "libraries",
-        label: "Libraries",
+        label: "nav.libraries",
         href: "/admin/libraries",
     },
     NavEntry {
         id: "connectors",
-        label: "Connectors",
+        label: "nav.connectors",
         href: "/admin/connectors",
     },
     NavEntry {
         id: "settings",
-        label: "Settings",
+        label: "nav.settings",
         href: "/admin/settings",
     },
 ];
@@ -89,42 +94,42 @@ const ADMIN_NAV: [NavEntry; 5] = [
 const ACCOUNT_NAV: [NavEntry; 8] = [
     NavEntry {
         id: "overview",
-        label: "Overview",
+        label: "nav.overview",
         href: "/account",
     },
     NavEntry {
         id: "devices",
-        label: "Devices",
+        label: "nav.devices",
         href: "/account/devices",
     },
     NavEntry {
         id: "sessions",
-        label: "Web sessions",
+        label: "nav.sessions",
         href: "/account/sessions",
     },
     NavEntry {
         id: "connections",
-        label: "Connections",
+        label: "nav.connections",
         href: "/account/connections",
     },
     NavEntry {
         id: "listening",
-        label: "Listening",
+        label: "nav.listening",
         href: "/account/listening",
     },
     NavEntry {
         id: "preferences",
-        label: "Preferences",
+        label: "nav.preferences",
         href: "/account/preferences",
     },
     NavEntry {
         id: "history",
-        label: "History",
+        label: "nav.history",
         href: "/account/history",
     },
     NavEntry {
         id: "password",
-        label: "Password",
+        label: "nav.password",
         href: "/account/password",
     },
 ];
@@ -175,11 +180,11 @@ impl Shell {
         match self.area {
             Area::Admin => Some(OtherArea {
                 href: "/account",
-                label: "Your account",
+                label: "shell.your_account",
             }),
             Area::Account if self.is_admin => Some(OtherArea {
                 href: "/admin",
-                label: "Server administration",
+                label: "shell.server_administration",
             }),
             Area::Account => None,
         }
@@ -224,6 +229,7 @@ impl Fields {
 #[derive(Clone)]
 pub(crate) struct SignedIn {
     pub user: WebUser,
+    pub i18n: I18n,
 }
 
 impl FromRequestParts<AppState> for SignedIn {
@@ -243,19 +249,38 @@ impl FromRequestParts<AppState> for SignedIn {
     }
 }
 
+impl<S: Send + Sync> FromRequestParts<S> for I18n {
+    type Rejection = std::convert::Infallible;
+
+    fn from_request_parts(
+        parts: &mut Parts,
+        _: &S,
+    ) -> impl Future<Output = Result<Self, Self::Rejection>> + Send {
+        std::future::ready(Ok(match parts.extensions.get::<SignedIn>() {
+            Some(signed_in) => signed_in.i18n,
+            None => i18n::resolve(None, i18n::accept_language(&parts.headers)),
+        }))
+    }
+}
+
 /// Rejects `/admin` for non-admins, including admins demoted mid-session.
 pub(crate) async fn require_admin(request: Request, next: Next) -> Response {
     match request.extensions().get::<SignedIn>() {
         Some(signed_in) if signed_in.user.is_admin => next.run(request).await,
-        _ => forbidden(),
+        Some(signed_in) => forbidden(signed_in.i18n),
+        None => forbidden(i18n::resolve(
+            None,
+            i18n::accept_language(request.headers()),
+        )),
     }
 }
 
-fn forbidden() -> Response {
+fn forbidden(i18n: I18n) -> Response {
     render(
         StatusCode::FORBIDDEN,
         &Forbidden {
             shell: Shell::bare(),
+            i18n,
         },
     )
 }
@@ -264,6 +289,7 @@ fn forbidden() -> Response {
 #[template(path = "web/forbidden.html")]
 struct Forbidden {
     shell: Shell,
+    i18n: I18n,
 }
 
 /// Sign-in is optional here; each area decides what a missing one means.
@@ -276,7 +302,11 @@ pub(crate) async fn load_sign_in(
     if let Some(token) = &token {
         match state.auth().authenticate_web_sign_in(token).await {
             Ok(user) => {
-                request.extensions_mut().insert(SignedIn { user });
+                let i18n = i18n::resolve(
+                    user.locale.as_deref(),
+                    i18n::accept_language(request.headers()),
+                );
+                request.extensions_mut().insert(SignedIn { user, i18n });
             }
             Err(AuthError::InvalidToken) => {}
             Err(err) => return HttpError::from(err).into_response(),
@@ -348,6 +378,7 @@ pub(crate) fn safe_next(next: &str) -> Option<&str> {
 #[template(path = "web/setup.html")]
 struct SetupPage {
     shell: Shell,
+    i18n: I18n,
     username: String,
     error: Option<String>,
     min_password_chars: usize,
@@ -357,6 +388,7 @@ struct SetupPage {
 #[template(path = "web/sign_in.html")]
 struct SignInPage {
     shell: Shell,
+    i18n: I18n,
     username: String,
     error: Option<String>,
     next: String,
@@ -466,10 +498,13 @@ async fn home(request: Request) -> Response {
     }
 }
 
-async fn setup_page(State(state): State<AppState>) -> Response {
+async fn setup_page(State(state): State<AppState>, i18n: I18n) -> Response {
     match state.auth().has_users().await {
         Ok(true) => Redirect::to("/sign-in").into_response(),
-        Ok(false) => render(StatusCode::OK, &setup_form(&state, String::new(), None)),
+        Ok(false) => render(
+            StatusCode::OK,
+            &setup_form(&state, i18n, String::new(), None),
+        ),
         Err(err) => HttpError::from(err).into_response(),
     }
 }
@@ -478,10 +513,11 @@ async fn setup_submit(
     State(state): State<AppState>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
+    i18n: I18n,
     Form(form): Form<SetupForm>,
 ) -> Response {
-    if let Err(message) = rate_limit(&state, SignInChannel::Setup, peer, &headers) {
-        let page = setup_form(&state, form.username, Some(message));
+    if let Err(message) = rate_limit(&state, i18n, SignInChannel::Setup, peer, &headers) {
+        let page = setup_form(&state, i18n, form.username, Some(message));
         return render(StatusCode::TOO_MANY_REQUESTS, &page);
     }
     let admin = match state
@@ -496,7 +532,8 @@ async fn setup_submit(
             | AuthError::InvalidUsername
             | AuthError::PasswordTooShort(_)),
         ) => {
-            let page = setup_form(&state, form.username, Some(capitalize(&err.to_string())));
+            let message = auth_error(i18n, &err);
+            let page = setup_form(&state, i18n, form.username, Some(message));
             return render(StatusCode::UNPROCESSABLE_ENTITY, &page);
         }
         Err(err) => return HttpError::from(err).into_response(),
@@ -507,13 +544,18 @@ async fn setup_submit(
     }
 }
 
-async fn sign_in_page(State(state): State<AppState>, Query(query): Query<NextQuery>) -> Response {
+async fn sign_in_page(
+    State(state): State<AppState>,
+    i18n: I18n,
+    Query(query): Query<NextQuery>,
+) -> Response {
     match state.auth().has_users().await {
         Ok(false) => Redirect::to("/setup").into_response(),
         Ok(true) => render(
             StatusCode::OK,
             &SignInPage {
                 shell: Shell::bare(),
+                i18n,
                 username: String::new(),
                 error: None,
                 next: safe_next(&query.next).unwrap_or("").to_owned(),
@@ -527,6 +569,7 @@ async fn sign_in_submit(
     State(state): State<AppState>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
+    i18n: I18n,
     Form(form): Form<SignInForm>,
 ) -> Response {
     let next = safe_next(&form.next).unwrap_or("").to_owned();
@@ -535,6 +578,7 @@ async fn sign_in_submit(
             status,
             &SignInPage {
                 shell: Shell::bare(),
+                i18n,
                 username: form.username.clone(),
                 error: Some(error),
                 next: next.clone(),
@@ -542,10 +586,10 @@ async fn sign_in_submit(
         )
     };
 
-    if let Err(message) = rate_limit(&state, SignInChannel::Web, peer, &headers) {
+    if let Err(message) = rate_limit(&state, i18n, SignInChannel::Web, peer, &headers) {
         return failed(StatusCode::TOO_MANY_REQUESTS, message);
     }
-    if let Err(message) = account_limit(&state, SignInChannel::Web, form.username.trim()) {
+    if let Err(message) = account_limit(&state, i18n, SignInChannel::Web, form.username.trim()) {
         return failed(StatusCode::TOO_MANY_REQUESTS, message);
     }
 
@@ -560,7 +604,7 @@ async fn sign_in_submit(
         Ok(new) => signed_in(&state, peer, &headers, &new.token, new.is_admin, &next),
         Err(AuthError::WrongCredentials) => failed(
             StatusCode::UNAUTHORIZED,
-            "Wrong username or password. Try again.".to_owned(),
+            i18n.t("sign_in.wrong_credentials").into(),
         ),
         Err(err) => HttpError::from(err).into_response(),
     }
@@ -583,6 +627,7 @@ async fn sign_out(State(state): State<AppState>, headers: HeaderMap) -> Response
 /// `Err` is the message to show.
 fn rate_limit(
     state: &AppState,
+    i18n: I18n,
     channel: SignInChannel,
     peer: SocketAddr,
     headers: &HeaderMap,
@@ -590,15 +635,22 @@ fn rate_limit(
     let client = client_ip(peer.ip(), headers, &state.config().server.trusted_proxies);
     refuse(
         state,
+        i18n,
         channel,
         state.sign_in_limiter().check(channel, client),
     )
 }
 
 /// `Err` is the message to show.
-fn account_limit(state: &AppState, channel: SignInChannel, username: &str) -> Result<(), String> {
+fn account_limit(
+    state: &AppState,
+    i18n: I18n,
+    channel: SignInChannel,
+    username: &str,
+) -> Result<(), String> {
     refuse(
         state,
+        i18n,
         channel,
         state.sign_in_limiter().check_account(channel, username),
     )
@@ -606,14 +658,75 @@ fn account_limit(state: &AppState, channel: SignInChannel, username: &str) -> Re
 
 fn refuse(
     state: &AppState,
+    i18n: I18n,
     channel: SignInChannel,
     checked: Result<(), Duration>,
 ) -> Result<(), String> {
     checked.map_err(|wait| {
         state.metrics().sign_in(channel, SignInOutcome::RateLimited);
         let secs = wait.as_secs() + u64::from(wait.subsec_nanos() > 0);
-        format!("Too many attempts. Try again in {secs} s.")
+        i18n.t("sign_in.too_many_attempts")
+            .arg("seconds", secs)
+            .into()
     })
+}
+
+pub(crate) fn auth_error(i18n: I18n, err: &AuthError) -> String {
+    let text = match err {
+        AuthError::WrongCredentials => i18n.t("errors.auth.wrong_credentials"),
+        AuthError::InvalidUsername => i18n
+            .t("errors.auth.invalid_username")
+            .arg("max", claveso_protocol::limits::MAX_USERNAME_CHARS),
+        AuthError::InvalidDeviceName => i18n
+            .t("errors.auth.invalid_device_name")
+            .arg("max", claveso_protocol::limits::MAX_DEVICE_NAME_CHARS),
+        AuthError::PasswordTooShort(min) => {
+            i18n.t("errors.auth.password_too_short").arg("min", min)
+        }
+        AuthError::InvalidSetupCode => i18n.t("errors.auth.invalid_setup_code"),
+        AuthError::CannotChangeSelf => i18n.t("errors.auth.cannot_change_self"),
+        AuthError::LastAdmin => i18n.t("errors.auth.last_admin"),
+        AuthError::UserNotFound => i18n.t("errors.auth.user_not_found"),
+        AuthError::UsernameTaken(name) => i18n.t("errors.auth.username_taken").arg("name", name),
+        other => return capitalize(&other.to_string()),
+    };
+    text.into()
+}
+
+pub(crate) fn connector_error(i18n: I18n, err: &ConnectorsError) -> String {
+    let text = match err {
+        ConnectorsError::Invalid(errors) => {
+            return errors
+                .iter()
+                .map(|error| format!("{}: {}", error.key, capitalize(&error.message)))
+                .collect::<Vec<_>>()
+                .join("; ");
+        }
+        ConnectorsError::NotFound => i18n.t("errors.connector.not_found"),
+        ConnectorsError::Disabled => i18n.t("errors.connector.disabled"),
+        ConnectorsError::Incompatible => i18n.t("errors.connector.incompatible"),
+        ConnectorsError::Unsupported(capability) => i18n
+            .t("errors.connector.unsupported")
+            .arg("capability", capability),
+        ConnectorsError::NotTokenAccount => i18n.t("errors.connector.not_token_account"),
+        ConnectorsError::NotOAuthAccount => i18n.t("errors.connector.not_oauth_account"),
+        ConnectorsError::Rejected(reason) => {
+            i18n.t("errors.connector.rejected").arg("reason", reason)
+        }
+        ConnectorsError::NoPublicUrl => i18n.t("errors.connector.no_public_url"),
+        other => return capitalize(&other.to_string()),
+    };
+    text.into()
+}
+
+pub(crate) fn capability_label(capability: Capability) -> &'static str {
+    match capability {
+        Capability::Listens => "capability.listens",
+        Capability::Lyrics => "capability.lyrics",
+        Capability::ArtistMetadata => "capability.artist_metadata",
+        Capability::AlbumMetadata => "capability.album_metadata",
+        Capability::Artwork => "capability.artwork",
+    }
 }
 
 fn signed_in(
@@ -664,9 +777,10 @@ fn sign_in_token(headers: &HeaderMap) -> Option<String> {
         .map(|(_, value)| value.to_owned())
 }
 
-fn setup_form(state: &AppState, username: String, error: Option<String>) -> SetupPage {
+fn setup_form(state: &AppState, i18n: I18n, username: String, error: Option<String>) -> SetupPage {
     SetupPage {
         shell: Shell::bare(),
+        i18n,
         username,
         error,
         min_password_chars: state.auth().min_password_chars(),
@@ -900,6 +1014,27 @@ pub(crate) mod tests {
         }
         assert!(!html.contains(QUOTE_PAYLOAD), "the payload is escaped");
         assert!(html.contains("x&#39;),alert(document.domain),(&#39;&#34;&#60;b&#62;"));
+    }
+
+    #[test]
+    fn every_capability_label_is_translated() {
+        for capability in Capability::ALL {
+            i18n::tests::assert_translated(capability_label(capability));
+        }
+    }
+
+    #[test]
+    fn every_navigation_label_is_translated() {
+        for entry in ADMIN_NAV.iter().chain(&ACCOUNT_NAV) {
+            i18n::tests::assert_translated(entry.label);
+        }
+        let mut admin = Shell::bare();
+        admin.is_admin = true;
+        for area in [Area::Admin, Area::Account] {
+            admin.area = area;
+            let other = admin.other_area().map_or("", |other| other.label);
+            i18n::tests::assert_translated(other);
+        }
     }
 
     #[test]
@@ -1169,6 +1304,94 @@ pub(crate) mod tests {
         assert!(page.contains(r#"data-theme="terminal""#));
 
         let (status, _, _) = send(&app, post_form("/account/preferences", "theme=nope", me)).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    }
+
+    fn in_portuguese(mut request: axum::http::Request<Body>) -> axum::http::Request<Body> {
+        request.headers_mut().insert(
+            header::ACCEPT_LANGUAGE,
+            HeaderValue::from_static("pt-BR,pt;q=0.9,en;q=0.8"),
+        );
+        request
+    }
+
+    #[tokio::test]
+    async fn signed_out_pages_follow_the_browser_language() {
+        let (app, code) = app().await;
+        send(
+            &app,
+            post_form(
+                "/setup",
+                &format!("{code}username=root&password=password1"),
+                None,
+            ),
+        )
+        .await;
+        let (_, _, page) = send(&app, in_portuguese(get_with("/sign-in", None))).await;
+        assert!(page.contains(r#"<html lang="pt-BR""#), "{page}");
+        assert!(page.contains("<h1>Entrar</h1>"));
+
+        let (status, _, page) = send(
+            &app,
+            in_portuguese(post_form("/sign-in", "username=root&password=wrong", None)),
+        )
+        .await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+        assert!(
+            page.contains("Nome de usuário ou senha incorretos"),
+            "{page}"
+        );
+
+        let (_, _, page) = send(&app, get_with("/sign-in", None)).await;
+        assert!(page.contains(r#"<html lang="en""#));
+    }
+
+    #[tokio::test]
+    async fn a_chosen_language_wins_and_survives_theme_changes() {
+        let (app, _, admin_cookie) = signed_in(Config::default()).await;
+        let me = Some(admin_cookie.as_str());
+
+        let (_, _, page) = send(&app, in_portuguese(get_with("/account", me))).await;
+        assert!(page.contains("<h1>Sua conta</h1>"), "follows the browser");
+
+        let (status, _, _) = send(
+            &app,
+            post_form("/account/preferences", "theme=terminal&locale=pt-BR", me),
+        )
+        .await;
+        assert_eq!(status, StatusCode::SEE_OTHER);
+        let (_, _, page) = send(&app, get_with("/admin/users", me)).await;
+        assert!(page.contains(r#"<html lang="pt-BR""#));
+        assert!(page.contains(">Adicionar usuário</button>"), "{page}");
+        let (_, _, page) = send(&app, get_with("/account/preferences", me)).await;
+        assert!(page.contains(r#"value="pt-BR" checked"#), "{page}");
+        let (_, _, page) = send(&app, get_with("/account", me)).await;
+        assert!(
+            page.contains("<dd>1 conectado ·"),
+            "one session is singular"
+        );
+
+        send(
+            &app,
+            post_form("/account/preferences", "theme=terminal-dark", me),
+        )
+        .await;
+        let (_, _, page) = send(&app, get_with("/account", me)).await;
+        assert!(page.contains(r#"<html lang="pt-BR" data-theme="terminal-dark""#));
+
+        send(
+            &app,
+            post_form("/account/preferences", "theme=terminal&locale=", me),
+        )
+        .await;
+        let (_, _, page) = send(&app, get_with("/account", me)).await;
+        assert!(page.contains(r#"<html lang="en""#), "back to the browser's");
+
+        let (status, _, _) = send(
+            &app,
+            post_form("/account/preferences", "theme=terminal&locale=xx", me),
+        )
+        .await;
         assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
     }
 

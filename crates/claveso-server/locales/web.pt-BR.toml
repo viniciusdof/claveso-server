@@ -1,0 +1,133 @@
+[common]
+breadcrumb = "Trilha de navegação"
+cancel = "Cancelar"
+confirm = "Confirmar"
+username = "Nome de usuário"
+password = "Senha"
+save = "Salvar"
+saved = "Salvo."
+sign_out = "Sair"
+never = "nunca"
+you = "(você)"
+
+[common.tracks]
+one = "%{count} faixa"
+other = "%{count} faixas"
+
+[common.albums]
+one = "%{count} álbum"
+other = "%{count} álbuns"
+
+[nav]
+now = "Agora"
+users = "Usuários"
+libraries = "Bibliotecas"
+connectors = "Conectores"
+settings = "Configurações"
+overview = "Visão geral"
+devices = "Dispositivos"
+sessions = "Sessões web"
+connections = "Conexões"
+listening = "Escuta"
+preferences = "Preferências"
+history = "Histórico"
+password = "Senha"
+
+[shell]
+skip_to_content = "Pular para o conteúdo"
+main_navigation = "Principal"
+theme = "Tema"
+sign_out = "Sair"
+your_account = "Sua conta"
+server_administration = "Administração do servidor"
+
+[theme]
+terminal = "Terminal (sistema)"
+terminal_light = "Terminal claro"
+terminal_dark = "Terminal escuro"
+
+[forbidden]
+title = "Somente administradores"
+go_to_account = "Ir para sua conta"
+
+[setup]
+title = "Configuração"
+heading = "Configurar o Claveso"
+code_hint = "O código de configuração está no log do servidor."
+code = "Código de configuração"
+submit = "Criar administrador"
+
+[sign_in]
+title = "Entrar"
+submit = "Entrar"
+wrong_credentials = "Nome de usuário ou senha incorretos. Tente novamente."
+too_many_attempts = "Tentativas demais. Tente novamente em %{seconds} s."
+
+[password]
+at_least = "Pelo menos %{min} caracteres"
+
+[errors.auth]
+wrong_credentials = "Nome de usuário ou senha incorretos"
+invalid_username = "O nome de usuário deve ter de 1 a %{max} caracteres"
+invalid_device_name = "O nome do dispositivo deve ter de 1 a %{max} caracteres"
+password_too_short = "A senha deve ter pelo menos %{min} caracteres"
+invalid_setup_code = "Código de configuração incorreto. Copie-o do log do servidor."
+cannot_change_self = "Você não pode excluir nem rebaixar a si mesmo"
+last_admin = "O último administrador não pode ser excluído nem rebaixado"
+user_not_found = "Usuário não encontrado"
+username_taken = "O nome de usuário \"%{name}\" já está em uso. Escolha outro."
+
+[devices]
+shared = "compartilhado"
+seen = "conectado em %{created}, visto por último em %{last_seen}"
+seen_never = "conectado em %{created}, nunca visto desde então"
+shared_hint = "; todos podem tocar nele"
+stop_sharing = "Parar de compartilhar"
+share = "Compartilhar com todos"
+confirm_sign_out = "Desconectar %{name}?"
+sign_out_device = "Desconectar dispositivo"
+
+[sessions]
+started = "Iniciada em %{at}"
+expires = "encerra em %{at} se não for usada"
+confirm_sign_out = "Desconectar este navegador?"
+none = "Nenhuma sessão web."
+
+[connectors]
+badge_disabled = "desativado"
+last_error = "Último erro: %{error}"
+leave_blank = "deixe em branco para manter"
+save_settings = "Salvar configurações"
+
+[capability]
+listens = "Reproduções"
+lyrics = "Letras"
+artist_metadata = "Metadados de artista"
+album_metadata = "Metadados de álbum"
+artwork = "Capas"
+
+[listen_rule]
+min_track_ms = "Faixa mais curta (ms)"
+percent = "Parte ouvida (percentual)"
+max_ms = "Limite (ms)"
+
+[errors.connector]
+not_found = "Conector inexistente"
+disabled = "O conector está desativado"
+incompatible = "O conector é incompatível com este servidor"
+unsupported = "O conector não oferece suporte a %{capability}"
+not_token_account = "O conector não aceita vinculação por token"
+not_oauth_account = "O conector não aceita vinculação por OAuth"
+rejected = "O serviço recusou a solicitação: %{reason}"
+no_public_url = "O servidor não tem URL pública; defina `server.public_url` para usar conectores OAuth"
+
+[client]
+show = "Mostrar"
+hide = "Ocultar"
+password_missing = "Pelo menos %{min} caracteres, faltam %{missing}"
+password_enough = "Tamanho suficiente"
+unsaved_one = "%{count} alteração não salva · salvar reescaneia todas as bibliotecas"
+unsaved_other = "%{count} alterações não salvas · salvar reescaneia todas as bibliotecas"
+remove = "Remover %{entry}"
+kept_whole = "Mantido inteiro: em Nunca dividir"
+confirm = "Confirmar"

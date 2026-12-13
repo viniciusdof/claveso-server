@@ -42,6 +42,12 @@ skip = [
     { crate = "block-buffer@0.10", reason = "pulled by digest 0.10 (sha1 via axum ws) alongside block-buffer 0.12" },
     { crate = "crypto-common@0.1", reason = "pulled by digest 0.10 (sha1 via axum ws) alongside crypto-common 0.2" },
     { crate = "cpufeatures@0.2", reason = "sha1 0.10 (via axum ws) uses cpufeatures 0.2 while sha2 0.11 uses 0.3" },
+    { crate = "toml@0.8", reason = "rust-i18n codegen reads locale files with toml 0.8 at build time while config uses toml 1" },
+    { crate = "toml_datetime@0.6", reason = "pulled by toml 0.8 (rust-i18n codegen) alongside the toml 1 stack" },
+    { crate = "serde_spanned@0.6", reason = "pulled by toml 0.8 (rust-i18n codegen) alongside the toml 1 stack" },
+    { crate = "winnow@0.7", reason = "pulled by toml_edit 0.22 (rust-i18n codegen) alongside the toml 1 stack" },
+    { crate = "itertools@0.11", reason = "rust-i18n-support codegen pins itertools 0.11 at build time" },
+    { crate = "bitflags@1", reason = "globwalk 0.8 (rust-i18n locale discovery at build time) uses bitflags 1" },
 ]
 skip-tree = []
 

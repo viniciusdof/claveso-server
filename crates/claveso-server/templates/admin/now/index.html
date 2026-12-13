@@ -1,30 +1,30 @@
 {% extends "web/base.html" %}
 {% import "admin/components/ui.html" as ui %}
-{% block title %}Now{% endblock %}
+{% block title %}{{ i18n.t("nav.now") }}{% endblock %}
 {% block content %}
 <header class="flex flex-wrap items-end justify-between gap-3 border-b border-line pb-4">
   <div>
-    <h1>Now</h1>
+    <h1>{{ i18n.t("nav.now") }}</h1>
   </div>
 </header>
 
-<h2 class="mt-9 mb-3">Listening <span class="text-faint">{% if !listening.is_empty() %}{{ listening.len() }} {% if listening.len() == 1 %}session{% else %}sessions{% endif %}{% endif %}</span></h2>
+<h2 class="mt-9 mb-3">{{ i18n.t("admin.now.listening") }} <span class="text-faint">{% if !listening.is_empty() %}{{ i18n.count("admin.now.sessions", listening.len()) }}{% endif %}</span></h2>
 {% include "admin/now/listening.html" %}
 
-<h2 class="mt-9 mb-3">On this server <span class="text-faint">recently added</span></h2>
+<h2 class="mt-9 mb-3">{{ i18n.t("admin.now.on_this_server") }} <span class="text-faint">{{ i18n.t("admin.now.recently_added") }}</span></h2>
 <div class="flex flex-wrap gap-10 border-b border-line pb-5">
-  <div><b class="mono block text-[1.75rem] leading-tight font-medium">{{ tracks }}</b><span class="text-xs text-soft">tracks</span></div>
-  <div><b class="mono block text-[1.75rem] leading-tight font-medium">{{ albums }}</b><span class="text-xs text-soft">albums</span></div>
-  <div><b class="mono block text-[1.75rem] leading-tight font-medium">{{ libraries }}</b><span class="text-xs text-soft">libraries</span></div>
-  <div><b class="mono block text-[1.75rem] leading-tight font-medium">{{ users }}</b><span class="text-xs text-soft">users</span></div>
+  <div><b class="mono block text-[1.75rem] leading-tight font-medium">{{ tracks }}</b><span class="text-xs text-soft">{{ i18n.count("admin.now.tracks", tracks) }}</span></div>
+  <div><b class="mono block text-[1.75rem] leading-tight font-medium">{{ albums }}</b><span class="text-xs text-soft">{{ i18n.count("admin.now.albums", albums) }}</span></div>
+  <div><b class="mono block text-[1.75rem] leading-tight font-medium">{{ libraries }}</b><span class="text-xs text-soft">{{ i18n.count("admin.now.libraries", libraries) }}</span></div>
+  <div><b class="mono block text-[1.75rem] leading-tight font-medium">{{ users }}</b><span class="text-xs text-soft">{{ i18n.count("admin.now.users", users) }}</span></div>
 </div>
 {% if recent.is_empty() %}
-<p class="mt-4 text-soft">Nothing here yet. The next scan will pick albums up.</p>
+<p class="mt-4 text-soft">{{ i18n.t("admin.now.nothing_yet") }}</p>
 {% else %}
 <div class="mt-5 grid grid-cols-2 gap-4 sm:grid-cols-3 md:grid-cols-4 xl:grid-cols-6">
   {% for album in recent %}
   <figure>
-    {% call ui::cover(album, 256) %}
+    {% call ui::cover(i18n, album, 256) %}
 {% endcall %}
     <figcaption class="mt-2 text-[0.8125rem] font-semibold leading-snug">{{ album.title }}<span class="block font-normal text-soft">{{ album.artists }}</span></figcaption>
   </figure>
@@ -34,9 +34,9 @@
 
 <div class="mt-9 grid gap-10 lg:grid-cols-[1.2fr_1fr]">
   <section>
-    <h2 class="mb-3">Needs you <span class="text-faint">{{ needs.len() }}</span></h2>
+    <h2 class="mb-3">{{ i18n.t("admin.now.needs_you") }} <span class="text-faint">{{ needs.len() }}</span></h2>
     {% if needs.is_empty() %}
-    <p class="text-soft">Nothing right now.</p>
+    <p class="text-soft">{{ i18n.t("admin.now.nothing_now") }}</p>
     {% else %}
     <ul class="rows">
       {% for need in needs %}
@@ -50,12 +50,12 @@
     {% endif %}
   </section>
   <section>
-    <h2 class="mb-3">Lately</h2>
+    <h2 class="mb-3">{{ i18n.t("admin.now.lately") }}</h2>
     <ul class="rows">
       {% for item in lately %}
       <li class="flex items-baseline gap-4 py-2.5 text-sm"><time class="mono w-20 shrink-0 text-xs text-faint">{{ item.at_text }}</time><span class="min-w-0">{{ item.text }}</span></li>
       {% else %}
-      <li class="py-2.5 text-soft">Nothing has happened yet.</li>
+      <li class="py-2.5 text-soft">{{ i18n.t("admin.now.nothing_happened") }}</li>
       {% endfor %}
     </ul>
   </section>

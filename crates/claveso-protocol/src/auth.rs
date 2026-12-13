@@ -145,6 +145,9 @@ pub struct RenameDeviceRequest {
 pub struct Preferences {
     /// Theme id; `terminal` follows the system's light or dark mode.
     pub theme: String,
+    /// Web UI language id (`en`, `pt-BR`); none follows the browser.
+    #[serde(default)]
+    pub locale: Option<String>,
 }
 
 /// A browser signed in to the web areas.

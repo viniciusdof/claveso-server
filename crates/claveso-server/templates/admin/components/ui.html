@@ -1,8 +1,8 @@
-{% macro cover(album, size) %}
+{% macro cover(i18n, album, size) %}
 {% if album.has_cover %}
 <img class="cover" src="/admin/covers/{{ album.id }}?size={{ size }}" width="{{ size }}" height="{{ size }}" loading="lazy" alt="">
 {% else %}
-<span class="cover-missing" aria-hidden="true">no cover</span>
+<span class="cover-missing" aria-hidden="true">{{ i18n.t("admin.no_cover") }}</span>
 {% endif %}
 {% endmacro %}
 
@@ -12,8 +12,4 @@
 
 {% macro avatar(letter) %}
 <span class="avatar" aria-hidden="true">{{ letter }}</span>
-{% endmacro %}
-
-{% macro meters(value, total, label) %}
-<span class="mono text-xs text-faint">{{ value }} of {{ total }} {{ label }}</span>
 {% endmacro %}

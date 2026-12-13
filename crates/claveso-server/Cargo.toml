@@ -50,6 +50,7 @@ utoipa-axum.workspace = true
 utoipa-scalar.workspace = true
 usage-rs.workspace = true
 rpassword.workspace = true
+rust-i18n.workspace = true
 
 [dev-dependencies]
 http-body-util.workspace = true

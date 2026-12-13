@@ -6,9 +6,9 @@
     </div>
     <div class="flex items-center gap-2">
       {% if scan.stopped %}
-      <button type="button" class="btn btn-sm" hx-post="/admin/libraries/{{ library_id }}/scan?force=true" hx-target="#scan-status" hx-swap="outerHTML" hx-disabled-elt="this">Scan anyway</button>
+      <button type="button" class="btn btn-sm" hx-post="/admin/libraries/{{ library_id }}/scan?force=true" hx-target="#scan-status" hx-swap="outerHTML" hx-disabled-elt="this">{{ i18n.t("admin.scan.anyway") }}</button>
       {% endif %}
-      <button type="button" class="btn btn-sm" hx-post="/admin/libraries/{{ library_id }}/scan" hx-target="#scan-status" hx-swap="outerHTML" hx-disabled-elt="this"{% if scan.running %} disabled{% endif %}>Scan now</button>
+      <button type="button" class="btn btn-sm" hx-post="/admin/libraries/{{ library_id }}/scan" hx-target="#scan-status" hx-swap="outerHTML" hx-disabled-elt="this"{% if scan.running %} disabled{% endif %}>{{ i18n.t("admin.scan.now") }}</button>
     </div>
   </div>
   {% if scan.running %}

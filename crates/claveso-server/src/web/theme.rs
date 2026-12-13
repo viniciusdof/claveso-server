@@ -7,15 +7,15 @@ pub(crate) struct Theme {
 pub(crate) const THEMES: [Theme; 3] = [
     Theme {
         id: "terminal",
-        label: "Terminal (system)",
+        label: "theme.terminal",
     },
     Theme {
         id: "terminal-light",
-        label: "Terminal light",
+        label: "theme.terminal_light",
     },
     Theme {
         id: "terminal-dark",
-        label: "Terminal dark",
+        label: "theme.terminal_dark",
     },
 ];
 
@@ -96,6 +96,13 @@ mod tests {
             for token in TOKENS {
                 assert!(declared.contains(token), "{} lacks {token}", theme.id);
             }
+        }
+    }
+
+    #[test]
+    fn every_theme_label_is_translated() {
+        for theme in THEMES {
+            crate::web::i18n::tests::assert_translated(theme.label);
         }
     }
 

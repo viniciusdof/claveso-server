@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE users SET theme = ?, locale = ? WHERE id = ?",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": []
+  },
+  "hash": "14e9abcdc89d80b11e66db51db63e11ff930f889424f4e81486c1e6d898905ab"
+}

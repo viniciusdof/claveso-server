@@ -1,7 +1,7 @@
 <div id="sidebar-status" class="mono hidden text-[0.75rem] text-soft lg:flex lg:flex-col lg:gap-1.5" hx-get="/admin/status" hx-trigger="every 10s" hx-swap="outerHTML">
   {% if let Some(scan) = scan %}
-  <span>scanning {{ scan.library }} <span class="text-fg">{{ scan.percent }}%</span></span>
+  <span>{{ i18n.t("admin.status.scanning").arg("library", scan.library) }} <span class="text-fg">{{ scan.percent }}%</span></span>
   {% endif %}
-  {% if needs > 0 %}<a class="text-warn no-underline hover:underline" href="/admin">{{ needs }} {% if needs == 1 %}thing needs{% else %}things need{% endif %} you</a>{% endif %}
+  {% if needs > 0 %}<a class="text-warn no-underline hover:underline" href="/admin">{{ i18n.count("admin.status.needs", needs) }}</a>{% endif %}
   <span class="text-faint">v{{ version }}</span>
 </div>

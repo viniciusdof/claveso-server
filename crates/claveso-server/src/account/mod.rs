@@ -16,7 +16,8 @@ use crate::auth::{AuthError, Keep};
 use crate::catalog::PageRequest;
 use crate::http::error::HttpError;
 use crate::state::AppState;
-use crate::web::{self, Shell, SignedIn, capitalize, format_utc, parse_day, render};
+use crate::web::i18n::I18n;
+use crate::web::{self, Shell, SignedIn, auth_error, format_utc, i18n, parse_day, render};
 
 pub fn router(state: AppState) -> Router {
     Router::new()
@@ -76,6 +77,7 @@ pub fn router(state: AppState) -> Router {
 #[template(path = "account/overview.html")]
 struct OverviewPage {
     shell: Shell,
+    i18n: I18n,
     libraries: Vec<String>,
     devices: usize,
     sessions: usize,
@@ -113,6 +115,7 @@ async fn overview(State(state): State<AppState>, user: SignedIn) -> Response {
         StatusCode::OK,
         &OverviewPage {
             shell: Shell::account(&user, "overview"),
+            i18n: user.i18n,
             libraries: libraries.into_iter().map(|library| library.name).collect(),
             devices: devices.len(),
             sessions: sessions.len(),
@@ -124,6 +127,7 @@ async fn overview(State(state): State<AppState>, user: SignedIn) -> Response {
 #[template(path = "account/password.html")]
 struct PasswordPage {
     shell: Shell,
+    i18n: I18n,
     min_password_chars: usize,
     error: Option<String>,
     changed: bool,
@@ -146,6 +150,7 @@ async fn password_page(
         StatusCode::OK,
         &PasswordPage {
             shell: Shell::account(&user, "password"),
+            i18n: user.i18n,
             min_password_chars: state.auth().min_password_chars(),
             error: None,
             changed: query.changed,
@@ -175,13 +180,14 @@ async fn password_submit(
         }
         Err(err @ (AuthError::WrongCredentials | AuthError::PasswordTooShort(_))) => {
             let message = match err {
-                AuthError::WrongCredentials => "The current password does not match.".to_owned(),
-                err => capitalize(&err.to_string()),
+                AuthError::WrongCredentials => user.i18n.t("account.password.wrong_current").into(),
+                err => auth_error(user.i18n, &err),
             };
             render(
                 StatusCode::UNPROCESSABLE_ENTITY,
                 &PasswordPage {
                     shell: Shell::account(&user, "password"),
+                    i18n: user.i18n,
                     min_password_chars: state.auth().min_password_chars(),
                     error: Some(message),
                     changed: false,
@@ -197,13 +203,14 @@ struct DeviceRow {
     name: String,
     shared: bool,
     created: String,
-    last_seen: String,
+    last_seen: Option<String>,
 }
 
 #[derive(Template)]
 #[template(path = "account/devices.html")]
 struct DevicesPage {
     shell: Shell,
+    i18n: I18n,
     devices: Vec<DeviceRow>,
 }
 
@@ -213,6 +220,7 @@ async fn devices_page(State(state): State<AppState>, user: SignedIn) -> Response
             StatusCode::OK,
             &DevicesPage {
                 shell: Shell::account(&user, "devices"),
+                i18n: user.i18n,
                 devices: devices
                     .into_iter()
                     .map(|device| DeviceRow {
@@ -220,9 +228,7 @@ async fn devices_page(State(state): State<AppState>, user: SignedIn) -> Response
                         name: device.name,
                         shared: device.shared,
                         created: format_utc(device.created_at),
-                        last_seen: device
-                            .last_seen_at
-                            .map_or_else(|| "never".to_owned(), format_utc),
+                        last_seen: device.last_seen_at.map(format_utc),
                     })
                     .collect(),
             },
@@ -253,7 +259,7 @@ async fn rename_device(
         Err(err @ AuthError::InvalidDeviceName) => HttpError::new(
             StatusCode::UNPROCESSABLE_ENTITY,
             "invalid_device_name",
-            capitalize(&err.to_string()),
+            auth_error(user.i18n, &err),
         )
         .into_response(),
         Err(err) => HttpError::from(err).into_response(),
@@ -315,6 +321,7 @@ struct SessionRow {
 #[template(path = "account/sessions.html")]
 struct SessionsPage {
     shell: Shell,
+    i18n: I18n,
     sessions: Vec<SessionRow>,
 }
 
@@ -324,6 +331,7 @@ async fn sessions_page(State(state): State<AppState>, user: SignedIn) -> Respons
             StatusCode::OK,
             &SessionsPage {
                 shell: Shell::account(&user, "sessions"),
+                i18n: user.i18n,
                 sessions: sessions
                     .into_iter()
                     .map(|session| SessionRow {
@@ -383,7 +391,9 @@ struct ChangedQuery {
 #[template(path = "account/preferences.html")]
 struct PreferencesPage {
     shell: Shell,
+    i18n: I18n,
     theme: &'static str,
+    locale: &'static str,
     saved: bool,
 }
 
@@ -392,7 +402,14 @@ async fn preferences_page(user: SignedIn, Query(query): Query<SavedQuery>) -> Re
         StatusCode::OK,
         &PreferencesPage {
             shell: Shell::account(&user, "preferences"),
+            i18n: user.i18n,
             theme: crate::web::theme::resolve(user.user.theme.as_deref()),
+            locale: user
+                .user
+                .locale
+                .as_deref()
+                .and_then(i18n::find)
+                .map_or("", |language| language.id),
             saved: query.saved,
         },
     )
@@ -400,7 +417,8 @@ async fn preferences_page(user: SignedIn, Query(query): Query<SavedQuery>) -> Re
 
 #[derive(Deserialize)]
 struct PreferencesForm {
-    theme: String,
+    theme: Option<String>,
+    locale: Option<String>,
 }
 
 /// The shell menu posts here too, so it answers a plain form with a redirect.
@@ -409,18 +427,28 @@ async fn preferences_submit(
     user: SignedIn,
     Form(form): Form<PreferencesForm>,
 ) -> Response {
-    let Some(theme) = crate::web::theme::find(&form.theme) else {
-        return HttpError::new(
-            StatusCode::UNPROCESSABLE_ENTITY,
-            "unknown_theme",
-            "Unknown theme",
-        )
-        .into_response();
+    let unknown = |code, message| {
+        HttpError::new(StatusCode::UNPROCESSABLE_ENTITY, code, message).into_response()
     };
-    let stored = (theme.id != crate::web::theme::DEFAULT).then_some(theme.id);
+    let theme = match form.theme.as_deref() {
+        None => user.user.theme.clone(),
+        Some(id) => match crate::web::theme::find(id) {
+            Some(theme) => (theme.id != crate::web::theme::DEFAULT).then(|| theme.id.to_owned()),
+            None => return unknown("unknown_theme", "Unknown theme"),
+        },
+    };
+    let locale = match form.locale.as_deref() {
+        None => user.user.locale.clone(),
+        Some("") => None,
+        Some(id) => match i18n::find(id) {
+            Some(language) => Some(language.id.to_owned()),
+            None => return unknown("unknown_locale", "Unknown language"),
+        },
+    };
+    let preferences = crate::auth::Preferences { theme, locale };
     match state
         .auth()
-        .set_preferences(user.user.user_id, stored)
+        .set_preferences(user.user.user_id, &preferences)
         .await
     {
         Ok(()) => Redirect::to("/account/preferences?saved=true").into_response(),
@@ -461,9 +489,10 @@ fn heard(listened_ms: u64) -> String {
 #[template(path = "account/history.html")]
 struct HistoryPage {
     shell: Shell,
+    i18n: I18n,
     entries: i64,
     retention_days: u32,
-    deleted: Option<String>,
+    deleted: Option<i64>,
     rows: Vec<HistoryRow>,
     newer: Option<String>,
     older: Option<String>,
@@ -498,7 +527,7 @@ async fn history_page(
             HistoryRow {
                 when: format_utc(entry.started_at),
                 title: track.map_or_else(
-                    || "Track no longer in your library".to_owned(),
+                    || user.i18n.t("account.history.track_gone").into(),
                     |track| track.title.clone(),
                 ),
                 artist: track.map_or_else(String::new, |track| {
@@ -519,17 +548,13 @@ async fn history_page(
         StatusCode::OK,
         &HistoryPage {
             shell: Shell::account(&user, "history"),
+            i18n: user.i18n,
             entries: page.total,
             retention_days: state.settings().current().history.retention_days,
             rows,
             newer: (offset > 0).then(|| link((offset - HISTORY_PAGE).max(0))),
             older: more.then(|| link(offset + HISTORY_PAGE)),
-            deleted: query.deleted.map(|deleted| {
-                format!(
-                    "Deleted {deleted} entr{}.",
-                    if deleted == 1 { "y" } else { "ies" }
-                )
-            }),
+            deleted: query.deleted,
         },
     )
 }

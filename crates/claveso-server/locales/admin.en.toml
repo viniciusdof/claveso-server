@@ -1,0 +1,434 @@
+[admin]
+breadcrumb = "Admin"
+no_cover = "no cover"
+delete_named = "Delete %{name}"
+
+[admin.access]
+allow = "Allow listening to %{name}"
+stop = "Stop listening to %{name}"
+
+[admin.ago]
+just_now = "just now"
+minutes = "%{count} min ago"
+hours = "%{count} h ago"
+yesterday = "yesterday"
+days = "%{count} days ago"
+
+[admin.status]
+scanning = "scanning %{library}"
+
+[admin.status.needs]
+one = "%{count} thing needs you"
+other = "%{count} things need you"
+
+[admin.now]
+listening = "Listening"
+on_this_server = "On this server"
+recently_added = "recently added"
+nothing_yet = "Nothing here yet. The next scan will pick albums up."
+needs_you = "Needs you"
+nothing_now = "Nothing right now."
+lately = "Lately"
+nothing_happened = "Nothing has happened yet."
+jam_with = "with %{guests}"
+nobody = "Nobody is listening right now."
+no_libraries = "No libraries yet, so there is nothing to play."
+add_one = "Add one"
+coverless = "albums in %{library} have no cover"
+unreadable = "files in %{library} can't be read"
+missing = "files in %{library} went missing"
+open = "Open"
+review = "Review"
+setting_changed = "%{setting} was changed"
+device_signed_in = "%{user} signed in on %{device}"
+joined = "%{user} joined"
+scan_of = "Scan of %{library}: %{summary}"
+
+[admin.now.tracks]
+one = "track"
+other = "tracks"
+
+[admin.now.albums]
+one = "album"
+other = "albums"
+
+[admin.now.libraries]
+one = "library"
+other = "libraries"
+
+[admin.now.users]
+one = "user"
+other = "users"
+
+[admin.now.sessions]
+one = "%{count} session"
+other = "%{count} sessions"
+
+[admin.scan]
+not_scanned = "Not scanned yet"
+scanning = "Scanning, %{found} of %{total} files read"
+keeps_going = "You can leave this page; it keeps going."
+finished = "Last scan finished"
+failed = "Last scan failed"
+stopped = "Last scan stopped"
+stopped_summary = "%{missing} of %{present} files would have gone missing, more than the %{percent}% a scan may mark at once. Files it found are already added; scan anyway to finish."
+nothing_changed = "nothing changed"
+milliseconds = "%{ms} ms"
+seconds = "%{whole}.%{tenths} s"
+summary = "%{changes} in %{took}."
+anyway = "Scan anyway"
+now = "Scan now"
+
+[admin.scan.added]
+one = "%{count} added"
+other = "%{count} added"
+
+[admin.scan.updated]
+one = "%{count} updated"
+other = "%{count} updated"
+
+[admin.scan.moved]
+one = "%{count} moved"
+other = "%{count} moved"
+
+[admin.scan.restored]
+one = "%{count} restored"
+other = "%{count} restored"
+
+[admin.scan.missing]
+one = "%{count} missing"
+other = "%{count} missing"
+
+[admin.scan.unreadable]
+one = "%{count} unreadable"
+other = "%{count} unreadable"
+
+[admin.scan.folders_skipped]
+one = "%{count} folder skipped"
+other = "%{count} folders skipped"
+
+[admin.scan.files_missing]
+one = "%{count} file is missing."
+other = "%{count} files are missing."
+
+[admin.libraries]
+add = "Add library"
+add_title = "Add a library"
+add_first = "Add the first library"
+scan_all = "Scan all"
+empty = "No libraries yet"
+empty_hint = "Add a folder of music and Claveso indexes it."
+without_cover = "%{count} without cover"
+scanning = "scanning"
+idle = "idle"
+name = "Name"
+folder = "Folder on this server"
+browse = "Browse…"
+path_hint = "An absolute path the server can read."
+choose_folder = "Choose a folder"
+loading = "Loading…"
+folders_in = "Folders in %{path}"
+parent_folder = "parent folder"
+audio = "audio"
+no_audio = "no audio"
+truncated = "Showing the first %{count} folders."
+select_folder = "Select this folder"
+scan = "Scan"
+coverless = "Without a cover"
+all_covered = "Every album has a cover."
+add_cover = "Add a %{cover} or %{folder} next to the files, then scan again."
+unreadable = "Can't be read"
+all_readable = "Every file opened fine on the last scan."
+missing = "Missing"
+none_missing = "No file has gone missing."
+who_can_listen = "Who can listen"
+no_users = "No users yet."
+switches_hint = "The same switches live on each user's page."
+confirm_delete = "Delete %{name} and everything indexed from it? Your files stay on disk."
+delete = "Delete library"
+
+[admin.libraries.unreadable_badge]
+one = "%{count} unreadable"
+other = "%{count} unreadable"
+
+[admin.libraries.missing_badge]
+one = "%{count} missing"
+other = "%{count} missing"
+
+[admin.libraries.more_coverless]
+one = "%{count} more album has no cover."
+other = "%{count} more albums have no cover."
+
+[admin.users]
+add = "Add user"
+new = "New user"
+sign_in_name = "Name they sign in with"
+is_admin = "Admin, can manage users, libraries and settings"
+is_admin_short = "Admin."
+what_they_hear = "What they can listen to"
+no_libraries = "No libraries yet."
+add_first_library = "Add the first one"
+listen_only = "They can listen, but cannot change anything here."
+create = "Create user"
+just_you = "Just you so far."
+user = "User"
+can_listen_to = "Can listen to"
+last_played = "Last played"
+admin_badge = "admin"
+nothing_yet = "nothing yet"
+listening_now = "listening now"
+confirm_own_password = "Changing your password signs you out everywhere, including here."
+new_password_for = "New password for %{name}"
+new_password_placeholder = "New password…"
+set_password = "Set password"
+access_failed = "%{name} was created, but saving their libraries failed. Turn them on here."
+recently_played = "Recently played"
+no_devices = "Not signed in on any device."
+cannot_delete_self = "You cannot delete yourself."
+confirm_delete = "Delete %{name} and all their devices and history? This cannot be undone."
+delete = "Delete user"
+
+[admin.users.devices_signed_in]
+one = "%{count} device signed in."
+other = "%{count} devices signed in."
+
+[admin.welcome]
+steps = "Setup steps"
+step_admin = "Admin"
+step_folder = "Music folder"
+step_scan = "First scan"
+step_users = "Users"
+where = "Where's your music?"
+name_example = "Jazz"
+folder = "Folder"
+scan_folder = "Scan this folder"
+scanning = "Scanning %{name}"
+another_folder = "Add another folder"
+continue_scanning = "Continue while it scans"
+continue = "Continue"
+who_else = "Who else listens?"
+user_added = "%{name} is in. Add another, or finish."
+user_name = "Name"
+no_libraries = "You have no libraries yet."
+skip = "Skip for now"
+add_and_finish = "Add and finish"
+
+[admin.connectors]
+outbound_off = "Outbound traffic is off. Set %{setting} in %{file} or %{env} to let enabled connectors reach their services. This switch cannot be changed here."
+oauth_needs_public_url = "OAuth connectors need %{setting} set in %{file} or %{env} before users can link them."
+secret_error = "Credentials cannot be encrypted: %{error}"
+none = "No connectors are compiled into this server yet."
+badge_enabled = "enabled"
+badge_incompatible = "incompatible"
+badge_secrets = "secrets unreadable"
+account = "account: %{kind}"
+account_none = "none"
+account_token = "token"
+account_oauth = "oauth"
+last_success = "Last success %{at}"
+last_error_at = "Last error at %{at}: %{error}"
+cooling_down = "Cooling down until %{until}"
+enable = "Enable"
+disable = "Disable"
+server_settings = "Server settings"
+secret_stored = "stored; leave blank to keep"
+secret_not_set = "not set"
+source_order = "Source order"
+source_order_hint = "Lyrics, metadata and artwork are tried in this order. Listens go to every enabled account."
+move_up = "Move %{name} up"
+move_down = "Move %{name} down"
+
+[admin.connectors.queued]
+one = "%{count} queued listen"
+other = "%{count} queued listens"
+
+[admin.server]
+none = "none"
+on = "on"
+off = "off"
+config_file = "Config file"
+listening_on = "Listening on"
+public_url = "Public URL"
+trusted_proxies = "Trusted proxies"
+cors_origins = "CORS allowed origins"
+data_folder = "Data folder"
+database_size = "Database size"
+cover_cache_size = "Cover cache size"
+audio_analysis = "Audio analysis"
+api_docs = "API docs"
+api_docs_on = "on, at %{path}"
+log_filter = "Log filter"
+log_format = "Log format"
+otel_export = "OpenTelemetry export"
+version = "Version"
+uptime = "Uptime"
+uptime_minutes = "%{minutes} min"
+uptime_hours = "%{hours} h %{minutes} min"
+uptime_days = "%{days} d %{hours} h"
+mebibytes = "%{whole}.%{tenths} MiB"
+analysis_no_ffmpeg = "off, FFmpeg is missing: %{analyzed} of %{tracks} tracks"
+analysis_off = "off: %{analyzed} of %{tracks} tracks"
+analysis_running = "running: %{analyzed} of %{tracks} tracks"
+analysis_done = "done: %{analyzed} of %{tracks} tracks"
+analysis_failed = ", %{failed} failed"
+warning_secure_cookies = "Trusted proxies are set but the public URL is not, so admin cookies are only marked Secure when the proxy reports HTTPS."
+
+[admin.settings]
+sections_label = "Settings sections"
+last_changed = "Last changed %{at} by %{who}"
+history_link = "history"
+a_deleted_user = "a deleted user"
+backup_started = "Backup started."
+backup_busy = "A backup is already running."
+default = "Default %{value}"
+restore_default = "Restore default"
+add_placeholder = "add…"
+add_to = "Add to %{list}"
+from_library = "From your library"
+no_samples = "No artist tag in your library splits into several names yet. The next scan will show new ones here."
+discard = "Discard"
+save_changes = "Save changes"
+saved_backups = "Saved backups"
+back_up_now = "Back up now"
+no_backups = "No backups yet."
+whole_number = "must be a whole number"
+change_history = "Change history"
+nothing_changed = "Nothing has been changed yet."
+when_utc = "When (UTC)"
+setting = "Setting"
+from = "From"
+to = "To"
+by = "By"
+default_value = "default"
+deleted_user = "deleted user"
+pages = "Pages"
+newer = "Newer changes"
+older = "Older changes"
+
+[admin.settings.samples]
+one = "%{count} of %{total} artist tags looks like several names. It previews as you type."
+other = "%{count} of %{total} artist tags look like several names. They preview as you type."
+
+[admin.settings.sections]
+security = "Sign-in & security"
+scanning = "Scanning"
+tags = "Splitting tags"
+connect = "Connect"
+streaming = "Streaming"
+listening = "Listens & scrobbling"
+lyrics = "Lyrics"
+analysis = "Audio analysis"
+storage = "Storage"
+backups = "Backups"
+server = "Server"
+
+[admin.settings.fields.min_password_chars]
+label = "Minimum password length"
+help = "Applies to passwords set from now on."
+
+[admin.settings.fields.sign_in_attempts_per_minute]
+label = "Sign-in attempts per minute"
+help = "Per client address, counted separately for app sign-ins, web sign-ins, setup and password changes."
+
+[admin.settings.fields.web_sign_in_idle_minutes]
+label = "Web idle timeout (minutes)"
+help = "Signs a browser out after this long without activity."
+
+[admin.settings.fields.web_sign_in_max_hours]
+label = "Web sign-in lifetime (hours)"
+help = "Signs a browser out this long after signing in, even when active."
+
+[admin.settings.fields.device_token_idle_days]
+label = "Device sign-in expiry (days)"
+help = "Signs a device out after this long unused; 0 keeps it signed in."
+
+[admin.settings.fields.scan_interval_minutes]
+label = "Scan interval (minutes)"
+help = "Scans every library this often; 0 turns scheduled scans off."
+
+[admin.settings.fields.missing_track_days]
+label = "Purge missing tracks after (days)"
+help = "Deletes a file missing from the disk for longer than this, with its playlist and history links; 0 keeps it forever."
+
+[admin.settings.fields.max_missing_percent]
+label = "Stop a scan above missing (percent)"
+help = "A scan that would mark more of a library missing at once stops instead, which is how an unmounted folder looks; 100 turns the check off."
+
+[admin.settings.fields.artist_separators]
+label = "Artist separators"
+help = "Splits an artist tag that holds several names, e.g. Daft Punk feat. Pharrell Williams."
+
+[admin.settings.fields.role_separators]
+label = "Credit separators"
+help = "Splits composer, lyricist and other credit tags, e.g. Lennon/McCartney."
+
+[admin.settings.fields.genre_separators]
+label = "Genre separators"
+help = "Splits genre tags, e.g. Rock; Indie."
+
+[admin.settings.fields.split_exceptions]
+label = "Never split"
+help = "Names kept whole even when they contain a separator, e.g. AC/DC. Applies to artists and credits."
+
+[admin.settings.fields.cover_cache_max_mb]
+label = "Cover cache limit (MiB)"
+help = "The oldest cover thumbnails are removed above this size; 0 means no limit."
+
+[admin.settings.fields.transcode_cache_max_mb]
+label = "Transcode cache limit (MiB)"
+help = "The oldest transcodes are removed above this size; 0 means no limit."
+
+[admin.settings.fields.history_retention_days]
+label = "Listening history retention (days)"
+help = "Listening history older than this is deleted; 0 keeps it forever."
+
+[admin.settings.fields.presence_grace_secs]
+label = "Reconnect grace period (seconds)"
+help = "How long a device that loses its connection keeps its place in the session."
+
+[admin.settings.fields.max_concurrent_transcodes]
+label = "Simultaneous transcodes"
+help = "Encodes running at once, each at full speed into the cache; listeners hold no slot. Extra encodes wait for a free one."
+
+[admin.settings.fields.max_transcodes_per_user]
+label = "Transcodes per user"
+help = "Encodes one user can run at once, so a single client cannot take every slot."
+
+[admin.settings.fields.analysis_workers]
+label = "Simultaneous analyses"
+help = "Tracks measured at once in the background; 0 turns analysis off."
+
+[admin.settings.fields.listen_min_track_ms]
+label = "Shortest track (ms)"
+help = "Plays of shorter tracks never count as a listen; also the per-user default."
+
+[admin.settings.fields.listen_percent]
+label = "Share heard (percent)"
+help = "How much of a track must be heard to count, unless its cap is lower."
+
+[admin.settings.fields.listen_max_ms]
+label = "Cap (ms)"
+help = "The share above never asks for more than this; 0 means no cap."
+
+[admin.settings.fields.lyrics_miss_ttl_days]
+label = "Retry a miss after (days)"
+help = "How long a track with no remote lyrics waits before it is looked up again; 0 never retries."
+
+[admin.settings.fields.backup_interval_hours]
+label = "Automatic backups (hours)"
+help = "Writes a database backup this often; 0 turns scheduled backups off."
+
+[admin.settings.fields.backup_keep]
+label = "Backups to keep"
+help = "Older backups are removed above this count."
+
+[errors.library]
+empty_name = "Name must not be empty"
+name_too_long = "Name must be at most %{max} characters"
+name_taken = "A library named \"%{name}\" already exists"
+relative_path = "Path must be absolute"
+unreadable = "Cannot read %{path}: %{reason}"
+not_a_directory = "%{path} is not a directory"
+non_utf8_path = "Path is not valid UTF-8"
+overlaps = "%{path} overlaps library \"%{library}\""
+not_found = "Library not found"

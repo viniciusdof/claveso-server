@@ -1,0 +1,434 @@
+[admin]
+breadcrumb = "Administração"
+no_cover = "sem capa"
+delete_named = "Excluir %{name}"
+
+[admin.access]
+allow = "Permitir ouvir %{name}"
+stop = "Deixar de ouvir %{name}"
+
+[admin.ago]
+just_now = "agora mesmo"
+minutes = "há %{count} min"
+hours = "há %{count} h"
+yesterday = "ontem"
+days = "há %{count} dias"
+
+[admin.status]
+scanning = "escaneando %{library}"
+
+[admin.status.needs]
+one = "%{count} item precisa de você"
+other = "%{count} itens precisam de você"
+
+[admin.now]
+listening = "Ouvindo"
+on_this_server = "Neste servidor"
+recently_added = "adicionados recentemente"
+nothing_yet = "Nada aqui ainda. O próximo escaneamento vai encontrar os álbuns."
+needs_you = "Precisa de você"
+nothing_now = "Nada no momento."
+lately = "Recentemente"
+nothing_happened = "Nada aconteceu ainda."
+jam_with = "com %{guests}"
+nobody = "Ninguém está ouvindo agora."
+no_libraries = "Ainda não há bibliotecas, então não há nada para tocar."
+add_one = "Adicionar uma"
+coverless = "álbuns em %{library} estão sem capa"
+unreadable = "arquivos em %{library} não podem ser lidos"
+missing = "arquivos em %{library} sumiram"
+open = "Abrir"
+review = "Revisar"
+setting_changed = "%{setting} foi alterado"
+device_signed_in = "%{user} entrou em %{device}"
+joined = "%{user} entrou no servidor"
+scan_of = "Escaneamento de %{library}: %{summary}"
+
+[admin.now.tracks]
+one = "faixa"
+other = "faixas"
+
+[admin.now.albums]
+one = "álbum"
+other = "álbuns"
+
+[admin.now.libraries]
+one = "biblioteca"
+other = "bibliotecas"
+
+[admin.now.users]
+one = "usuário"
+other = "usuários"
+
+[admin.now.sessions]
+one = "%{count} sessão"
+other = "%{count} sessões"
+
+[admin.scan]
+not_scanned = "Ainda não escaneada"
+scanning = "Escaneando, %{found} de %{total} arquivos lidos"
+keeps_going = "Você pode sair desta página; o escaneamento continua."
+finished = "Último escaneamento concluído"
+failed = "O último escaneamento falhou"
+stopped = "O último escaneamento parou"
+stopped_summary = "%{missing} de %{present} arquivos ficariam ausentes, mais do que os %{percent}% que um escaneamento pode marcar de uma vez. Os arquivos encontrados já foram adicionados; escaneie mesmo assim para concluir."
+nothing_changed = "nada mudou"
+milliseconds = "%{ms} ms"
+seconds = "%{whole},%{tenths} s"
+summary = "%{changes} em %{took}."
+anyway = "Escanear mesmo assim"
+now = "Escanear agora"
+
+[admin.scan.added]
+one = "%{count} adicionado"
+other = "%{count} adicionados"
+
+[admin.scan.updated]
+one = "%{count} atualizado"
+other = "%{count} atualizados"
+
+[admin.scan.moved]
+one = "%{count} movido"
+other = "%{count} movidos"
+
+[admin.scan.restored]
+one = "%{count} restaurado"
+other = "%{count} restaurados"
+
+[admin.scan.missing]
+one = "%{count} ausente"
+other = "%{count} ausentes"
+
+[admin.scan.unreadable]
+one = "%{count} ilegível"
+other = "%{count} ilegíveis"
+
+[admin.scan.folders_skipped]
+one = "%{count} pasta ignorada"
+other = "%{count} pastas ignoradas"
+
+[admin.scan.files_missing]
+one = "%{count} arquivo está ausente."
+other = "%{count} arquivos estão ausentes."
+
+[admin.libraries]
+add = "Adicionar biblioteca"
+add_title = "Adicionar uma biblioteca"
+add_first = "Adicionar a primeira biblioteca"
+scan_all = "Escanear todas"
+empty = "Ainda não há bibliotecas"
+empty_hint = "Adicione uma pasta de músicas e o Claveso a indexa."
+without_cover = "%{count} sem capa"
+scanning = "escaneando"
+idle = "parada"
+name = "Nome"
+folder = "Pasta neste servidor"
+browse = "Procurar…"
+path_hint = "Um caminho absoluto que o servidor consiga ler."
+choose_folder = "Escolha uma pasta"
+loading = "Carregando…"
+folders_in = "Pastas em %{path}"
+parent_folder = "pasta acima"
+audio = "áudio"
+no_audio = "sem áudio"
+truncated = "Mostrando as primeiras %{count} pastas."
+select_folder = "Selecionar esta pasta"
+scan = "Escaneamento"
+coverless = "Sem capa"
+all_covered = "Todos os álbuns têm capa."
+add_cover = "Adicione um %{cover} ou %{folder} junto aos arquivos e escaneie de novo."
+unreadable = "Não podem ser lidos"
+all_readable = "Todos os arquivos abriram sem problemas no último escaneamento."
+missing = "Ausentes"
+none_missing = "Nenhum arquivo sumiu."
+who_can_listen = "Quem pode ouvir"
+no_users = "Ainda não há usuários."
+switches_hint = "Os mesmos controles ficam na página de cada usuário."
+confirm_delete = "Excluir %{name} e tudo o que foi indexado dela? Seus arquivos continuam no disco."
+delete = "Excluir biblioteca"
+
+[admin.libraries.unreadable_badge]
+one = "%{count} ilegível"
+other = "%{count} ilegíveis"
+
+[admin.libraries.missing_badge]
+one = "%{count} ausente"
+other = "%{count} ausentes"
+
+[admin.libraries.more_coverless]
+one = "Mais %{count} álbum está sem capa."
+other = "Mais %{count} álbuns estão sem capa."
+
+[admin.users]
+add = "Adicionar usuário"
+new = "Novo usuário"
+sign_in_name = "Nome usado para entrar"
+is_admin = "Administrador, pode gerenciar usuários, bibliotecas e configurações"
+is_admin_short = "Administrador."
+what_they_hear = "O que pode ouvir"
+no_libraries = "Ainda não há bibliotecas."
+add_first_library = "Adicionar a primeira"
+listen_only = "Pode ouvir, mas não pode alterar nada aqui."
+create = "Criar usuário"
+just_you = "Só você por enquanto."
+user = "Usuário"
+can_listen_to = "Pode ouvir"
+last_played = "Última reprodução"
+admin_badge = "admin"
+nothing_yet = "nada ainda"
+listening_now = "ouvindo agora"
+confirm_own_password = "Alterar sua senha desconecta você de todos os lugares, inclusive daqui."
+new_password_for = "Nova senha para %{name}"
+new_password_placeholder = "Nova senha…"
+set_password = "Definir senha"
+access_failed = "%{name} foi criado, mas salvar as bibliotecas falhou. Ative-as aqui."
+recently_played = "Tocadas recentemente"
+no_devices = "Não está conectado em nenhum dispositivo."
+cannot_delete_self = "Você não pode excluir a si mesmo."
+confirm_delete = "Excluir %{name} com todos os dispositivos e o histórico? Isso não pode ser desfeito."
+delete = "Excluir usuário"
+
+[admin.users.devices_signed_in]
+one = "%{count} dispositivo conectado."
+other = "%{count} dispositivos conectados."
+
+[admin.welcome]
+steps = "Etapas da configuração"
+step_admin = "Administrador"
+step_folder = "Pasta de músicas"
+step_scan = "Primeiro escaneamento"
+step_users = "Usuários"
+where = "Onde estão suas músicas?"
+name_example = "Jazz"
+folder = "Pasta"
+scan_folder = "Escanear esta pasta"
+scanning = "Escaneando %{name}"
+another_folder = "Adicionar outra pasta"
+continue_scanning = "Continuar enquanto escaneia"
+continue = "Continuar"
+who_else = "Quem mais ouve?"
+user_added = "%{name} entrou. Adicione outro ou conclua."
+user_name = "Nome"
+no_libraries = "Você ainda não tem bibliotecas."
+skip = "Pular por enquanto"
+add_and_finish = "Adicionar e concluir"
+
+[admin.connectors]
+outbound_off = "O tráfego de saída está desligado. Defina %{setting} em %{file} ou %{env} para que os conectores ativados alcancem seus serviços. Esta opção não pode ser alterada aqui."
+oauth_needs_public_url = "Conectores OAuth precisam de %{setting} definido em %{file} ou %{env} antes que os usuários possam vinculá-los."
+secret_error = "As credenciais não podem ser criptografadas: %{error}"
+none = "Nenhum conector foi compilado neste servidor ainda."
+badge_enabled = "ativado"
+badge_incompatible = "incompatível"
+badge_secrets = "segredos ilegíveis"
+account = "conta: %{kind}"
+account_none = "nenhuma"
+account_token = "token"
+account_oauth = "oauth"
+last_success = "Último sucesso em %{at}"
+last_error_at = "Último erro em %{at}: %{error}"
+cooling_down = "Em pausa até %{until}"
+enable = "Ativar"
+disable = "Desativar"
+server_settings = "Configurações do servidor"
+secret_stored = "salvo; deixe em branco para manter"
+secret_not_set = "não definido"
+source_order = "Ordem das fontes"
+source_order_hint = "Letras, metadados e capas são buscados nesta ordem. As reproduções vão para todas as contas ativadas."
+move_up = "Mover %{name} para cima"
+move_down = "Mover %{name} para baixo"
+
+[admin.connectors.queued]
+one = "%{count} reprodução na fila"
+other = "%{count} reproduções na fila"
+
+[admin.server]
+none = "nenhum"
+on = "ligado"
+off = "desligado"
+config_file = "Arquivo de configuração"
+listening_on = "Escutando em"
+public_url = "URL pública"
+trusted_proxies = "Proxies confiáveis"
+cors_origins = "Origens CORS permitidas"
+data_folder = "Pasta de dados"
+database_size = "Tamanho do banco de dados"
+cover_cache_size = "Tamanho do cache de capas"
+audio_analysis = "Análise de áudio"
+api_docs = "Documentação da API"
+api_docs_on = "ligada, em %{path}"
+log_filter = "Filtro de log"
+log_format = "Formato de log"
+otel_export = "Exportação OpenTelemetry"
+version = "Versão"
+uptime = "Tempo ativo"
+uptime_minutes = "%{minutes} min"
+uptime_hours = "%{hours} h %{minutes} min"
+uptime_days = "%{days} d %{hours} h"
+mebibytes = "%{whole},%{tenths} MiB"
+analysis_no_ffmpeg = "desligada, falta o FFmpeg: %{analyzed} de %{tracks} faixas"
+analysis_off = "desligada: %{analyzed} de %{tracks} faixas"
+analysis_running = "em andamento: %{analyzed} de %{tracks} faixas"
+analysis_done = "concluída: %{analyzed} de %{tracks} faixas"
+analysis_failed = ", %{failed} falharam"
+warning_secure_cookies = "Há proxies confiáveis definidos, mas não a URL pública, então os cookies de administração só são marcados como Secure quando o proxy informa HTTPS."
+
+[admin.settings]
+sections_label = "Seções de configuração"
+last_changed = "Alterado por último %{at} por %{who}"
+history_link = "histórico"
+a_deleted_user = "um usuário excluído"
+backup_started = "Backup iniciado."
+backup_busy = "Já há um backup em andamento."
+default = "Padrão %{value}"
+restore_default = "Restaurar padrão"
+add_placeholder = "adicionar…"
+add_to = "Adicionar a %{list}"
+from_library = "Da sua biblioteca"
+no_samples = "Nenhuma tag de artista da sua biblioteca se divide em vários nomes ainda. O próximo escaneamento mostrará as novas aqui."
+discard = "Descartar"
+save_changes = "Salvar alterações"
+saved_backups = "Backups salvos"
+back_up_now = "Fazer backup agora"
+no_backups = "Ainda não há backups."
+whole_number = "deve ser um número inteiro"
+change_history = "Histórico de alterações"
+nothing_changed = "Nada foi alterado ainda."
+when_utc = "Quando (UTC)"
+setting = "Configuração"
+from = "De"
+to = "Para"
+by = "Por"
+default_value = "padrão"
+deleted_user = "usuário excluído"
+pages = "Páginas"
+newer = "Alterações mais recentes"
+older = "Alterações mais antigas"
+
+[admin.settings.samples]
+one = "%{count} de %{total} tags de artista parece conter vários nomes. A prévia muda enquanto você digita."
+other = "%{count} de %{total} tags de artista parecem conter vários nomes. A prévia muda enquanto você digita."
+
+[admin.settings.sections]
+security = "Acesso e segurança"
+scanning = "Escaneamento"
+tags = "Divisão de tags"
+connect = "Connect"
+streaming = "Streaming"
+listening = "Reproduções e scrobbling"
+lyrics = "Letras"
+analysis = "Análise de áudio"
+storage = "Armazenamento"
+backups = "Backups"
+server = "Servidor"
+
+[admin.settings.fields.min_password_chars]
+label = "Tamanho mínimo da senha"
+help = "Vale para senhas definidas a partir de agora."
+
+[admin.settings.fields.sign_in_attempts_per_minute]
+label = "Tentativas de login por minuto"
+help = "Por endereço de cliente, contadas separadamente para logins de apps, logins web, configuração e trocas de senha."
+
+[admin.settings.fields.web_sign_in_idle_minutes]
+label = "Tempo de inatividade na web (minutos)"
+help = "Desconecta um navegador após esse tempo sem atividade."
+
+[admin.settings.fields.web_sign_in_max_hours]
+label = "Duração do login web (horas)"
+help = "Desconecta um navegador esse tempo depois do login, mesmo se estiver ativo."
+
+[admin.settings.fields.device_token_idle_days]
+label = "Expiração do login de dispositivos (dias)"
+help = "Desconecta um dispositivo após esse tempo sem uso; 0 o mantém conectado."
+
+[admin.settings.fields.scan_interval_minutes]
+label = "Intervalo de escaneamento (minutos)"
+help = "Escaneia todas as bibliotecas com essa frequência; 0 desliga os escaneamentos agendados."
+
+[admin.settings.fields.missing_track_days]
+label = "Remover faixas ausentes após (dias)"
+help = "Exclui um arquivo ausente do disco por mais tempo que isso, junto com seus vínculos em playlists e no histórico; 0 o mantém para sempre."
+
+[admin.settings.fields.max_missing_percent]
+label = "Parar o escaneamento acima de ausentes (percentual)"
+help = "Um escaneamento que marcaria mais da biblioteca como ausente de uma vez para, porque é assim que uma pasta desmontada aparece; 100 desliga a verificação."
+
+[admin.settings.fields.artist_separators]
+label = "Separadores de artistas"
+help = "Divide uma tag de artista com vários nomes, por exemplo Daft Punk feat. Pharrell Williams."
+
+[admin.settings.fields.role_separators]
+label = "Separadores de créditos"
+help = "Divide tags de compositor, letrista e outros créditos, por exemplo Lennon/McCartney."
+
+[admin.settings.fields.genre_separators]
+label = "Separadores de gêneros"
+help = "Divide tags de gênero, por exemplo Rock; Indie."
+
+[admin.settings.fields.split_exceptions]
+label = "Nunca dividir"
+help = "Nomes mantidos inteiros mesmo quando contêm um separador, por exemplo AC/DC. Vale para artistas e créditos."
+
+[admin.settings.fields.cover_cache_max_mb]
+label = "Limite do cache de capas (MiB)"
+help = "As miniaturas de capa mais antigas são removidas acima desse tamanho; 0 significa sem limite."
+
+[admin.settings.fields.transcode_cache_max_mb]
+label = "Limite do cache de transcodificação (MiB)"
+help = "As transcodificações mais antigas são removidas acima desse tamanho; 0 significa sem limite."
+
+[admin.settings.fields.history_retention_days]
+label = "Retenção do histórico de escuta (dias)"
+help = "O histórico de escuta mais antigo que isso é excluído; 0 o mantém para sempre."
+
+[admin.settings.fields.presence_grace_secs]
+label = "Tolerância para reconexão (segundos)"
+help = "Por quanto tempo um dispositivo que perde a conexão mantém seu lugar na sessão."
+
+[admin.settings.fields.max_concurrent_transcodes]
+label = "Transcodificações simultâneas"
+help = "Codificações rodando ao mesmo tempo, cada uma em velocidade máxima para o cache; ouvintes não ocupam vagas. Codificações extras esperam uma vaga livre."
+
+[admin.settings.fields.max_transcodes_per_user]
+label = "Transcodificações por usuário"
+help = "Codificações que um usuário pode rodar ao mesmo tempo, para que um único cliente não ocupe todas as vagas."
+
+[admin.settings.fields.analysis_workers]
+label = "Análises simultâneas"
+help = "Faixas medidas ao mesmo tempo em segundo plano; 0 desliga a análise."
+
+[admin.settings.fields.listen_min_track_ms]
+label = "Faixa mais curta (ms)"
+help = "Reproduções de faixas mais curtas nunca contam como escuta; também é o padrão de cada usuário."
+
+[admin.settings.fields.listen_percent]
+label = "Parte ouvida (percentual)"
+help = "Quanto de uma faixa precisa ser ouvido para contar, a menos que o limite seja menor."
+
+[admin.settings.fields.listen_max_ms]
+label = "Limite (ms)"
+help = "A parte acima nunca exige mais do que isso; 0 significa sem limite."
+
+[admin.settings.fields.lyrics_miss_ttl_days]
+label = "Tentar de novo após falha (dias)"
+help = "Quanto tempo uma faixa sem letra remota espera antes de ser buscada de novo; 0 nunca tenta de novo."
+
+[admin.settings.fields.backup_interval_hours]
+label = "Backups automáticos (horas)"
+help = "Grava um backup do banco de dados com essa frequência; 0 desliga os backups agendados."
+
+[admin.settings.fields.backup_keep]
+label = "Backups a manter"
+help = "Os backups mais antigos são removidos acima dessa quantidade."
+
+[errors.library]
+empty_name = "O nome não pode ficar vazio"
+name_too_long = "O nome deve ter no máximo %{max} caracteres"
+name_taken = "Já existe uma biblioteca chamada \"%{name}\""
+relative_path = "O caminho deve ser absoluto"
+unreadable = "Não foi possível ler %{path}: %{reason}"
+not_a_directory = "%{path} não é uma pasta"
+non_utf8_path = "O caminho não é UTF-8 válido"
+overlaps = "%{path} se sobrepõe à biblioteca \"%{library}\""
+not_found = "Biblioteca não encontrada"
