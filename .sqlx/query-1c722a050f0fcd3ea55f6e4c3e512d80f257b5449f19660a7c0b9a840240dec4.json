@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT al.id AS \"id!\" FROM albums al\n               JOIN album_artwork aw ON aw.album_id = al.id\n               WHERE al.cover_path IS NOT NULL AND aw.path IS NOT NULL",
+  "describe": {
+    "columns": [
+      {
+        "name": "id!",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "albums",
+            "name": "id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 0
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "1c722a050f0fcd3ea55f6e4c3e512d80f257b5449f19660a7c0b9a840240dec4"
+}

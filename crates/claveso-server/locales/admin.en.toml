@@ -372,7 +372,7 @@ help = "Names kept whole even when they contain a separator, e.g. AC/DC. Applies
 
 [admin.settings.fields.cover_cache_max_mb]
 label = "Cover cache limit (MiB)"
-help = "The oldest cover thumbnails are removed above this size; 0 means no limit."
+help = "The oldest cover thumbnails are removed above this size; covers downloaded by connectors are not counted. 0 means no limit."
 
 [admin.settings.fields.transcode_cache_max_mb]
 label = "Transcode cache limit (MiB)"

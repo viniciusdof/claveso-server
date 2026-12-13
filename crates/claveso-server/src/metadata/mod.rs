@@ -969,7 +969,7 @@ mod tests {
             .await
             .unwrap()
             .unwrap();
-        assert_ne!(image.bytes.len(), 0);
+        assert_ne!(image.len, 0);
         assert_eq!(image.content_type, "image/jpeg");
         let album = fixture
             .state
@@ -1004,6 +1004,44 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(rows, 0, "a trimmed remote cover is forgotten for refetch");
+    }
+
+    #[tokio::test]
+    async fn a_remote_cover_replaced_by_a_local_one_is_removed() {
+        let (fixture, dir) = fixture("not_found").await;
+        let artwork = fixture.state.artwork();
+        let path = artwork
+            .store_remote(fixture.album, jpeg(300, 300))
+            .await
+            .unwrap();
+        let pool = fixture.state.db().pool();
+        sqlx::query("INSERT INTO album_artwork (album_id, path, fetched_at) VALUES (?, ?, 1)")
+            .bind(fixture.album)
+            .bind(path)
+            .execute(pool)
+            .await
+            .unwrap();
+        let remote = PathBuf::from(dir.path())
+            .join("data/cache/covers")
+            .join(fixture.album.to_string())
+            .join("remote");
+
+        artwork.remove_orphans().await.unwrap();
+        assert!(remote.exists(), "still the album's only cover");
+
+        sqlx::query("UPDATE albums SET cover_path = 'a/cover.jpg' WHERE id = ?")
+            .bind(fixture.album)
+            .execute(pool)
+            .await
+            .unwrap();
+        assert_eq!(artwork.remove_orphans().await.unwrap(), 1);
+        assert!(!remote.exists());
+        let rows: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM album_artwork WHERE album_id = ?")
+            .bind(fixture.album)
+            .fetch_one(pool)
+            .await
+            .unwrap();
+        assert_eq!(rows, 0, "fetched again if the local cover goes away");
     }
 
     #[tokio::test]

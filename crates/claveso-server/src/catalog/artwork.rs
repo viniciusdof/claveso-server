@@ -1,15 +1,17 @@
-use std::io::Cursor;
+use std::collections::HashMap;
+use std::io::{Cursor, Read as _};
 use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::sync::{Arc, Mutex as StdMutex, PoisonError};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use image::codecs::jpeg::JpegEncoder;
 use image::{ImageError, ImageReader, Limits};
 use sha2::{Digest as _, Sha256};
 use sqlx_otel::QueryAnnotateExt as _;
 use thiserror::Error;
-use tokio::sync::Semaphore;
+use tokio::io::{AsyncReadExt as _, AsyncSeekExt as _};
+use tokio::sync::{Mutex as AsyncMutex, OwnedMutexGuard, Semaphore};
 use uuid::Uuid;
 
 use super::tags;
@@ -18,8 +20,14 @@ use crate::library::resolve_inside;
 use crate::metrics::{ArtworkOutcome, Metrics};
 
 const MAX_DECODE_BYTES: u64 = 128 * 1024 * 1024;
-const JPEG_QUALITY: u8 = 85;
+const MAX_COVER_BYTES: u64 = 32 * 1024 * 1024;
 const REMOTE_FILE: &str = "remote";
+const TEMPORARY_PREFIX: &str = "tmp-";
+const STALE_TEMPORARY: Duration = Duration::from_hours(1);
+const THUMBNAIL_VERSION: u32 = 1;
+const JPEG_QUALITY: u8 = 85;
+
+type Flights = StdMutex<HashMap<PathBuf, Arc<AsyncMutex<()>>>>;
 
 #[derive(Debug, Error)]
 pub enum ArtworkError {
@@ -53,10 +61,17 @@ pub struct CoverSource {
     pub etag: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug)]
 pub struct Image {
-    pub bytes: Vec<u8>,
+    pub body: ImageBody,
+    pub len: u64,
     pub content_type: &'static str,
+}
+
+#[derive(Debug)]
+pub enum ImageBody {
+    Memory(Vec<u8>),
+    File(tokio::fs::File),
 }
 
 #[derive(Debug, Clone)]
@@ -65,6 +80,7 @@ pub struct ArtworkService {
     cache_dir: PathBuf,
     metrics: Metrics,
     decode_permits: Arc<Semaphore>,
+    flights: Arc<Flights>,
 }
 
 impl ArtworkService {
@@ -76,6 +92,7 @@ impl ArtworkService {
             cache_dir,
             metrics,
             decode_permits: Arc::new(Semaphore::new(permits)),
+            flights: Arc::default(),
         }
     }
 
@@ -133,12 +150,11 @@ impl ArtworkService {
             .modified()?
             .duration_since(UNIX_EPOCH)
             .map_or(0, |since| since.as_millis());
-        let key = format!(
-            "{album_id}\u{1f}{label}\u{1f}{}\u{1f}{modified_ms}\u{1f}{size:?}",
+        let file = format!(
+            "{album_id}\u{1f}{label}\u{1f}{}\u{1f}{modified_ms}",
             meta.len()
         );
-        let digest = Sha256::digest(key.as_bytes());
-        let etag = tags::hex(&digest[..12]);
+        let etag = cover_etag(&file, size);
         Ok(Some(CoverSource {
             album_id,
             path,
@@ -151,33 +167,21 @@ impl ArtworkService {
     pub async fn render(&self, source: &CoverSource) -> Result<Option<Image>, ArtworkError> {
         let Some(size) = source.size else {
             self.metrics.artwork(ArtworkOutcome::Original);
-            let Some(bytes) = read_source(source.path.clone()).await? else {
-                return Ok(None);
-            };
-            let content_type = image::guess_format(&bytes)
-                .map_or("application/octet-stream", |format| format.to_mime_type());
-            return Ok(Some(Image {
-                bytes,
-                content_type,
-            }));
+            return original(source.path.clone()).await;
         };
 
         let dir = self.cache_dir.join(source.album_id.to_string());
         let name = format!("{size}-{}.jpg", source.etag);
         let cached = dir.join(&name);
-        match tokio::fs::read(&cached).await {
-            Ok(bytes) => {
-                self.metrics.artwork(ArtworkOutcome::CacheHit);
-                return Ok(Some(jpeg(bytes)));
-            }
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
-            Err(err) => return Err(err.into()),
+        if let Some(image) = self.cached(&cached).await? {
+            return Ok(Some(image));
+        }
+        let _flight = enter(&self.flights, cached.clone()).await;
+        if let Some(image) = self.cached(&cached).await? {
+            return Ok(Some(image));
         }
 
-        let Some(bytes) = read_source(source.path.clone()).await? else {
-            return Ok(None);
-        };
-        let thumbnail = match self.resize(bytes, size).await {
+        let thumbnail = match self.resize(source.path.clone(), size).await {
             Err(ArtworkError::Image(
                 err
                 @ (ImageError::Decoding(_) | ImageError::Unsupported(_) | ImageError::Limits(_)),
@@ -185,15 +189,29 @@ impl ArtworkService {
                 tracing::info!(error = %err, path = %source.path.display(), "unusable cover");
                 return Ok(None);
             }
-            result => result?,
+            result => match result? {
+                Some(thumbnail) => thumbnail,
+                None => return Ok(None),
+            },
         };
         tokio::fs::create_dir_all(&dir).await?;
-        let temporary = dir.join(format!("tmp-{}", Uuid::new_v4().simple()));
+        let temporary = dir.join(format!("{TEMPORARY_PREFIX}{}", Uuid::new_v4().simple()));
         tokio::fs::write(&temporary, &thumbnail).await?;
         tokio::fs::rename(&temporary, &cached).await?;
         remove_stale(&dir, &format!("{size}-"), &name).await?;
         self.metrics.artwork(ArtworkOutcome::Rendered);
         Ok(Some(jpeg(thumbnail)))
+    }
+
+    async fn cached(&self, path: &Path) -> Result<Option<Image>, ArtworkError> {
+        match tokio::fs::read(path).await {
+            Ok(bytes) => {
+                self.metrics.artwork(ArtworkOutcome::CacheHit);
+                Ok(Some(jpeg(bytes)))
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(err) => Err(err.into()),
+        }
     }
 
     /// Drops a remote-cover row whose file the cache trim removed, so the worker fetches it again.
@@ -223,7 +241,7 @@ impl ArtworkService {
         }
         let dir = self.cache_dir.join(album_id.to_string());
         tokio::fs::create_dir_all(&dir).await?;
-        let temporary = dir.join(format!("tmp-{}", Uuid::new_v4().simple()));
+        let temporary = dir.join(format!("{TEMPORARY_PREFIX}{}", Uuid::new_v4().simple()));
         tokio::fs::write(&temporary, &bytes).await?;
         tokio::fs::rename(&temporary, self.remote_path(album_id)).await?;
         Ok(REMOTE_FILE.to_owned())
@@ -233,9 +251,26 @@ impl ArtworkService {
         self.cache_dir.join(album_id.to_string()).join(REMOTE_FILE)
     }
 
-    /// Returns how many albums' thumbnails were removed.
+    /// Returns how many albums' cached files were removed.
     #[tracing::instrument(skip(self), err(level = "info"))]
     pub async fn remove_orphans(&self) -> Result<u64, ArtworkError> {
+        let replaced = sqlx::query_scalar!(
+            r#"SELECT al.id AS "id!" FROM albums al
+               JOIN album_artwork aw ON aw.album_id = al.id
+               WHERE al.cover_path IS NOT NULL AND aw.path IS NOT NULL"#
+        )
+        .with_operation("SELECT", "albums")
+        .fetch_all(self.db.pool())
+        .await?;
+        let mut removed = 0;
+        for album_id in replaced {
+            match tokio::fs::remove_file(self.remote_path(album_id)).await {
+                Ok(()) => removed += 1,
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+                Err(err) => return Err(err.into()),
+            }
+            self.forget_remote(album_id).await?;
+        }
         let albums: std::collections::HashSet<i64> = sqlx::query_scalar!("SELECT id FROM albums")
             .with_operation("SELECT", "albums")
             .fetch_all(self.db.pool())
@@ -244,10 +279,9 @@ impl ArtworkService {
             .collect();
         let mut entries = match tokio::fs::read_dir(&self.cache_dir).await {
             Ok(entries) => entries,
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(0),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(removed),
             Err(err) => return Err(err.into()),
         };
-        let mut removed = 0;
         while let Some(entry) = entries.next_entry().await? {
             let orphan = entry
                 .file_name()
@@ -264,7 +298,7 @@ impl ArtworkService {
 
     /// Removes the oldest thumbnails until the cache is under 90% of `max_bytes`.
     #[tracing::instrument(skip(self), fields(cache_bytes), err(level = "info"))]
-    pub async fn trim_cache(&self, max_bytes: u64) -> Result<u64, ArtworkError> {
+    pub async fn trim_cache(&self, max_bytes: Option<u64>) -> Result<u64, ArtworkError> {
         let dir = self.cache_dir.clone();
         let span = tracing::Span::current();
         let (total, removed) =
@@ -274,8 +308,8 @@ impl ArtworkService {
         Ok(removed)
     }
 
-    #[tracing::instrument(name = "artwork.resize", skip(self, bytes), fields(queue_wait_ms))]
-    async fn resize(&self, bytes: Vec<u8>, size: u32) -> Result<Vec<u8>, ArtworkError> {
+    #[tracing::instrument(name = "artwork.resize", skip(self, path), fields(queue_wait_ms))]
+    async fn resize(&self, path: PathBuf, size: u32) -> Result<Option<Vec<u8>>, ArtworkError> {
         let queued = std::time::Instant::now();
         let permit = Arc::clone(&self.decode_permits).acquire_owned().await?;
         let span = tracing::Span::current();
@@ -285,15 +319,60 @@ impl ArtworkService {
         );
         tokio::task::spawn_blocking(move || {
             let _permit = permit;
-            span.in_scope(|| thumbnail(&bytes, size))
+            span.in_scope(|| match read_source(&path)? {
+                Some(bytes) => thumbnail(&bytes, size).map(Some),
+                None => Ok(None),
+            })
         })
         .await?
     }
 }
 
+struct Flight {
+    flights: Arc<Flights>,
+    key: PathBuf,
+    _turn: OwnedMutexGuard<()>,
+}
+
+impl Drop for Flight {
+    fn drop(&mut self) {
+        let mut flights = self.flights.lock().unwrap_or_else(PoisonError::into_inner);
+        if flights
+            .get(&self.key)
+            .is_some_and(|lock| Arc::strong_count(lock) <= 2)
+        {
+            flights.remove(&self.key);
+        }
+    }
+}
+
+async fn enter(flights: &Arc<Flights>, key: PathBuf) -> Flight {
+    let lock = Arc::clone(
+        flights
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .entry(key.clone())
+            .or_default(),
+    );
+    Flight {
+        flights: Arc::clone(flights),
+        key,
+        _turn: lock.lock_owned().await,
+    }
+}
+
+fn cover_etag(file: &str, size: Option<u32>) -> String {
+    let key = match size {
+        None => format!("{file}\u{1f}original"),
+        Some(size) => format!("{file}\u{1f}{size}\u{1f}{THUMBNAIL_VERSION}\u{1f}{JPEG_QUALITY}"),
+    };
+    tags::hex(&Sha256::digest(key.as_bytes())[..12])
+}
+
 /// Returns the cache size left and how many files were removed.
-fn trim(dir: &Path, max_bytes: u64) -> std::io::Result<(u64, u64)> {
+fn trim(dir: &Path, max_bytes: Option<u64>) -> std::io::Result<(u64, u64)> {
     let mut files = Vec::new();
+    let mut removed = 0;
     let albums = match std::fs::read_dir(dir) {
         Ok(albums) => albums,
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok((0, 0)),
@@ -304,51 +383,114 @@ fn trim(dir: &Path, max_bytes: u64) -> std::io::Result<(u64, u64)> {
             continue;
         };
         for entry in entries.filter_map(Result::ok) {
-            if entry.file_name().to_string_lossy().starts_with("tmp-") {
+            let Ok(meta) = entry.metadata() else {
+                continue;
+            };
+            if !meta.is_file() {
                 continue;
             }
-            if let Ok(meta) = entry.metadata()
-                && meta.is_file()
-            {
-                let written = meta.modified().unwrap_or(SystemTime::UNIX_EPOCH);
-                files.push((written, meta.len(), entry.path()));
+            let written = meta.modified().unwrap_or(SystemTime::UNIX_EPOCH);
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            if name == REMOTE_FILE {
+                continue;
             }
+            if name.starts_with(TEMPORARY_PREFIX) {
+                let stale = written.elapsed().is_ok_and(|age| age >= STALE_TEMPORARY);
+                if stale && remove(&entry.path())? {
+                    removed += 1;
+                }
+                continue;
+            }
+            files.push((written, meta.len(), entry.path()));
         }
     }
     let mut total: u64 = files.iter().map(|(_, len, _)| len).sum();
-    let mut removed = 0;
-    if total > max_bytes {
+    if let Some(max_bytes) = max_bytes
+        && total > max_bytes
+    {
         let target = max_bytes / 10 * 9;
         files.sort_by_key(|(written, _, _)| *written);
         for (_, len, path) in files {
             if total <= target {
                 break;
             }
-            match std::fs::remove_file(&path) {
-                Ok(()) => {
-                    total -= len;
-                    removed += 1;
-                }
-                Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
-                Err(err) => return Err(err),
+            if remove(&path)? {
+                total -= len;
+                removed += 1;
             }
         }
     }
     Ok((total, removed))
 }
 
+fn remove(path: &Path) -> std::io::Result<bool> {
+    match std::fs::remove_file(path) {
+        Ok(()) => Ok(true),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(err) => Err(err),
+    }
+}
+
 fn jpeg(bytes: Vec<u8>) -> Image {
     Image {
-        bytes,
+        len: bytes.len() as u64,
+        body: ImageBody::Memory(bytes),
         content_type: "image/jpeg",
     }
 }
 
-async fn read_source(path: PathBuf) -> Result<Option<Vec<u8>>, ArtworkError> {
+fn content_type(head: &[u8]) -> &'static str {
+    image::guess_format(head).map_or("application/octet-stream", |format| format.to_mime_type())
+}
+
+async fn original(path: PathBuf) -> Result<Option<Image>, ArtworkError> {
     if tags::is_audio(&path) {
-        return Ok(tokio::task::spawn_blocking(move || tags::embedded_cover(&path)).await??);
+        let Some(bytes) = tokio::task::spawn_blocking(move || read_source(&path)).await?? else {
+            return Ok(None);
+        };
+        return Ok(Some(Image {
+            len: bytes.len() as u64,
+            content_type: content_type(&bytes),
+            body: ImageBody::Memory(bytes),
+        }));
     }
-    Ok(Some(tokio::fs::read(path).await?))
+    let mut file = tokio::fs::File::open(&path).await?;
+    let len = file.metadata().await?.len();
+    if too_large(&path, len) {
+        return Ok(None);
+    }
+    let mut head = Vec::new();
+    (&mut file).take(64).read_to_end(&mut head).await?;
+    file.rewind().await?;
+    Ok(Some(Image {
+        body: ImageBody::File(file),
+        len,
+        content_type: content_type(&head),
+    }))
+}
+
+fn read_source(path: &Path) -> Result<Option<Vec<u8>>, ArtworkError> {
+    let bytes = if tags::is_audio(path) {
+        tags::embedded_cover(path)?
+    } else {
+        let file = std::fs::File::open(path)?;
+        if too_large(path, file.metadata()?.len()) {
+            return Ok(None);
+        }
+        let mut bytes = Vec::new();
+        file.take(MAX_COVER_BYTES + 1).read_to_end(&mut bytes)?;
+        Some(bytes)
+    };
+    Ok(bytes.filter(|bytes| !too_large(path, bytes.len() as u64)))
+}
+
+fn too_large(path: &Path, len: u64) -> bool {
+    let too_large = len > MAX_COVER_BYTES;
+    if too_large {
+        tracing::info!(path = %path.display(), bytes = len, "cover too large");
+    }
+    too_large
 }
 
 fn thumbnail(bytes: &[u8], size: u32) -> Result<Vec<u8>, ArtworkError> {
@@ -410,12 +552,80 @@ mod tests {
         let newer = put("2", "512-b.jpg", 100);
         let newest = put("3", "256-c.jpg", 0);
         let in_progress = put("3", "tmp-x", 400);
+        let abandoned = put("3", "tmp-y", 2 * 60 * 60);
+        let remote = put("1", REMOTE_FILE, 1_000);
 
-        assert_eq!(trim(cache, 1_000).unwrap(), (400, 0), "under the limit");
-        assert_eq!(trim(cache, 300).unwrap(), (200, 2));
+        assert_eq!(
+            trim(cache, None).unwrap(),
+            (400, 1),
+            "without a limit, only the abandoned temporary goes"
+        );
+        assert!(!abandoned.exists() && in_progress.exists());
+        assert_eq!(
+            trim(cache, Some(1_000)).unwrap(),
+            (400, 0),
+            "under the limit"
+        );
+        assert_eq!(trim(cache, Some(300)).unwrap(), (200, 2));
         assert!(!oldest.exists() && !older.exists());
         assert!(newer.exists() && newest.exists() && in_progress.exists());
+        assert!(
+            remote.exists(),
+            "downloaded covers cannot be rendered again"
+        );
 
-        assert_eq!(trim(&cache.join("missing"), 1).unwrap(), (0, 0));
+        assert_eq!(trim(&cache.join("missing"), Some(1)).unwrap(), (0, 0));
+    }
+
+    #[test]
+    fn each_cover_variant_has_its_own_etag() {
+        let file = "1\u{1f}cover.jpg\u{1f}100\u{1f}5";
+        let original = cover_etag(file, None);
+        let small = cover_etag(file, Some(256));
+        assert_ne!(original, small);
+        assert_ne!(small, cover_etag(file, Some(512)));
+        assert_ne!(
+            small,
+            cover_etag("1\u{1f}cover.jpg\u{1f}100\u{1f}6", Some(256))
+        );
+    }
+
+    #[tokio::test]
+    async fn a_waiting_render_serves_the_thumbnail_rendered_before_it() {
+        let dir = TempDir::new();
+        let cover = dir.join("cover.jpg");
+        std::fs::write(&cover, crate::testing::jpeg(800, 400)).unwrap();
+        let service = ArtworkService::new(
+            Database::open_in_memory().await.unwrap(),
+            dir.join("covers"),
+            Metrics::new(),
+        );
+        let source = CoverSource {
+            album_id: 1,
+            path: cover,
+            size: Some(256),
+            etag: "e".to_owned(),
+        };
+        let cached = dir.join("covers/1/256-e.jpg");
+
+        let first = enter(&service.flights, cached.clone()).await;
+        let waiting = tokio::spawn({
+            let service = service.clone();
+            let source = source.clone();
+            async move { service.render(&source).await }
+        });
+        while Arc::strong_count(&service.flights.lock().unwrap()[&cached]) < 3 {
+            tokio::task::yield_now().await;
+        }
+        std::fs::create_dir_all(cached.parent().unwrap()).unwrap();
+        std::fs::write(&cached, b"rendered by the first request").unwrap();
+        drop(first);
+
+        let image = waiting.await.unwrap().unwrap().unwrap();
+        let ImageBody::Memory(bytes) = image.body else {
+            panic!("a thumbnail is served from memory");
+        };
+        assert_eq!(bytes, b"rendered by the first request");
+        assert!(service.flights.lock().unwrap().is_empty());
     }
 }

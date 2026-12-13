@@ -107,10 +107,11 @@ impl Maintenance {
                 .await;
         }
         self.step("listen_outbox", listens.expire_stale()).await;
-        if let Some(max_bytes) = settings.storage.cover_cache_max_bytes() {
-            self.step("cover_cache", artwork.trim_cache(max_bytes))
-                .await;
-        }
+        self.step(
+            "cover_cache",
+            artwork.trim_cache(settings.storage.cover_cache_max_bytes()),
+        )
+        .await;
         self.step(
             "transcode_cache",
             streaming.trim_cache(settings.storage.transcode_cache_max_bytes()),

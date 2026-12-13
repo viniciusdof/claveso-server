@@ -1,10 +1,11 @@
 use crate::auth::AuthUser;
-use crate::catalog::{AlbumFilter, PageRequest, TrackFilter};
+use crate::catalog::{AlbumFilter, ImageBody, PageRequest, TrackFilter};
 use crate::http::error::{HttpError, field_error};
 use crate::lyrics::LyricsError;
 use crate::metrics::ArtworkOutcome;
 use crate::state::AppState;
 use axum::Json;
+use axum::body::Body;
 use axum::extract::rejection::{JsonRejection, PathRejection, QueryRejection};
 use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
@@ -18,6 +19,8 @@ use claveso_protocol::{
     CoverQuery, Id, ListQuery, Lyrics, LyricsCandidate, Page, SaveRemoteLyrics, SearchQuery,
     SearchResults, Track, TrackBatchRequest, TrackListQuery, Waveform,
 };
+use tokio::io::AsyncReadExt as _;
+use tokio_util::io::ReaderStream;
 
 const COVER_CACHE_CONTROL: &str = "private, no-cache";
 
@@ -349,10 +352,19 @@ pub(crate) async fn cover_response(
         .await
         .map_err(internal)?
         .ok_or_else(not_found)?;
+    let body = match image.body {
+        ImageBody::Memory(bytes) => Body::from(bytes),
+        ImageBody::File(file) => {
+            Body::from_stream(ReaderStream::with_capacity(file.take(image.len), 64 * 1024))
+        }
+    };
     Ok((
         cache_headers,
-        [(header::CONTENT_TYPE, image.content_type)],
-        image.bytes,
+        [
+            (header::CONTENT_TYPE, image.content_type.to_owned()),
+            (header::CONTENT_LENGTH, image.len.to_string()),
+        ],
+        body,
     )
         .into_response())
 }
@@ -1580,6 +1592,42 @@ mod tests {
                 .status(),
             StatusCode::NOT_FOUND
         );
+    }
+
+    #[tokio::test]
+    async fn oversized_covers_are_missing_and_originals_are_streamed() {
+        let CoverFixture {
+            dir,
+            app,
+            alice_token,
+            original,
+            album_id,
+            ..
+        } = cover_fixture().await;
+        let uri = format!("/api/v1/albums/{album_id}/cover");
+
+        let full = raw(&app, &uri, &alice_token, None).await;
+        assert_eq!(full.headers()[header::CONTENT_TYPE], "image/jpeg");
+        assert_eq!(
+            full.headers()[header::CONTENT_LENGTH],
+            original.len().to_string()
+        );
+
+        std::fs::File::options()
+            .write(true)
+            .open(dir.join("music/a/cover.jpg"))
+            .unwrap()
+            .set_len(32 * 1024 * 1024 + 1)
+            .unwrap();
+        for query in ["", "?size=256"] {
+            assert_eq!(
+                raw(&app, &format!("{uri}{query}"), &alice_token, None)
+                    .await
+                    .status(),
+                StatusCode::NOT_FOUND,
+                "{query}"
+            );
+        }
     }
 
     #[tokio::test]

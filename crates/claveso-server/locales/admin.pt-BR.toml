@@ -372,7 +372,7 @@ help = "Nomes mantidos inteiros mesmo quando contêm um separador, por exemplo A
 
 [admin.settings.fields.cover_cache_max_mb]
 label = "Limite do cache de capas (MiB)"
-help = "As miniaturas de capa mais antigas são removidas acima desse tamanho; 0 significa sem limite."
+help = "As miniaturas de capa mais antigas são removidas acima desse tamanho; capas baixadas por conectores não contam. 0 significa sem limite."
 
 [admin.settings.fields.transcode_cache_max_mb]
 label = "Limite do cache de transcodificação (MiB)"

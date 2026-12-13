@@ -10,7 +10,7 @@ mod search;
 mod tags;
 
 pub use album::VARIOUS_ARTISTS_MBID;
-pub use artwork::{ArtworkError, ArtworkService, CoverSource, Image};
+pub use artwork::{ArtworkError, ArtworkService, CoverSource, Image, ImageBody};
 pub use browse::{AlbumFilter, PageRequest, TrackFilter};
 pub use claveso_protocol::{ScanReport, ScanStatus};
 pub use overview::{AlbumCard, LibraryTotals, ProblemCounts, TrackCard};
