@@ -8,18 +8,24 @@ use serde_json::{Value, json};
 
 use super::{AdminSignIn, Fields, Shell, format_utc, render};
 use crate::http::error::HttpError;
-use crate::settings::{AuditEntry, SettingChange, SettingKey, Settings, SettingsError};
+use crate::settings::{
+    AuditEntry, PROFILES_KEY, SettingChange, SettingKey, Settings, SettingsError,
+};
 use crate::state::AppState;
+use crate::streaming::profile::{
+    Codec, MAX_PROFILE_BITRATE_KBPS, MIN_PROFILE_BITRATE_KBPS, Profile,
+};
 use crate::web::i18n::I18n;
 
 const HISTORY_PAGE: i64 = 50;
 
-pub(super) const SECTIONS: [(&str, &str); 11] = [
+pub(super) const SECTIONS: [(&str, &str); 12] = [
     ("security", "admin.settings.sections.security"),
     ("scanning", "admin.settings.sections.scanning"),
     ("tags", "admin.settings.sections.tags"),
     ("connect", "admin.settings.sections.connect"),
     ("streaming", "admin.settings.sections.streaming"),
+    ("profiles", "admin.settings.sections.profiles"),
     ("listening", "admin.settings.sections.listening"),
     ("lyrics", "admin.settings.sections.lyrics"),
     ("analysis", "admin.settings.sections.analysis"),
@@ -72,10 +78,13 @@ fn keys(section: &str) -> &'static [SettingKey] {
 }
 
 fn known(section: &str) -> bool {
-    !keys(section).is_empty()
+    section == "profiles" || !keys(section).is_empty()
 }
 
 pub(super) fn label(i18n: I18n, key: &str) -> Option<String> {
+    if key == PROFILES_KEY {
+        return Some(i18n.t("admin.settings.profiles.history_label").into());
+    }
     SettingKey::ALL
         .into_iter()
         .find(|known| known.as_str() == key)
@@ -206,6 +215,34 @@ struct ListField {
     key: &'static str,
     label: String,
     help: String,
+}
+
+struct ProfileRow {
+    id: String,
+    codec: String,
+    container: String,
+    bitrate_kbps: u32,
+}
+
+struct CodecChoice {
+    value: &'static str,
+    selected: bool,
+}
+
+#[derive(Template)]
+#[template(path = "admin/settings/profiles.html")]
+struct ProfilesPage {
+    shell: Shell,
+    i18n: I18n,
+    sections: Vec<SectionLink>,
+    profiles: Vec<ProfileRow>,
+    codecs: Vec<CodecChoice>,
+    id: String,
+    bitrate_kbps: String,
+    min_bitrate: u32,
+    max_bitrate: u32,
+    saved: bool,
+    error: Option<String>,
 }
 
 #[derive(Template)]
@@ -432,6 +469,177 @@ pub(super) async fn backup_now(State(state): State<AppState>, _: AdminSignIn) ->
     Redirect::to(target).into_response()
 }
 
+fn profiles_view(
+    state: &AppState,
+    admin: &AdminSignIn,
+    saved: bool,
+    error: Option<String>,
+    id: String,
+    codec: &str,
+    bitrate_kbps: String,
+) -> ProfilesPage {
+    let profiles = state.settings().current().streaming.profiles.clone();
+    ProfilesPage {
+        shell: Shell::admin(admin, "settings"),
+        i18n: admin.i18n,
+        sections: links("profiles"),
+        profiles: profiles
+            .iter()
+            .map(|profile| ProfileRow {
+                id: profile.id.clone(),
+                codec: profile.codec.as_str().to_owned(),
+                container: profile.container().to_owned(),
+                bitrate_kbps: profile.bitrate_kbps,
+            })
+            .collect(),
+        codecs: Codec::ALL
+            .into_iter()
+            .map(|choice| CodecChoice {
+                value: choice.as_str(),
+                selected: choice.as_str() == codec,
+            })
+            .collect(),
+        id,
+        bitrate_kbps,
+        min_bitrate: MIN_PROFILE_BITRATE_KBPS,
+        max_bitrate: MAX_PROFILE_BITRATE_KBPS,
+        saved,
+        error,
+    }
+}
+
+pub(super) async fn profiles_page(
+    State(state): State<AppState>,
+    admin: AdminSignIn,
+    Query(query): Query<PageQuery>,
+) -> Response {
+    render(
+        StatusCode::OK,
+        &profiles_view(
+            &state,
+            &admin,
+            query.saved,
+            None,
+            String::new(),
+            "opus",
+            "128".to_owned(),
+        ),
+    )
+}
+
+pub(super) async fn add_profile(
+    State(state): State<AppState>,
+    admin: AdminSignIn,
+    Form(fields): Form<Vec<(String, String)>>,
+) -> Response {
+    let form = Fields(fields);
+    let id = form.first("id").unwrap_or_default().trim().to_owned();
+    let codec_text = form.first("codec").unwrap_or_default().trim().to_owned();
+    let bitrate_text = form
+        .first("bitrate_kbps")
+        .unwrap_or_default()
+        .trim()
+        .to_owned();
+    let failed = |state: &AppState, error: String| {
+        render(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            &profiles_view(
+                state,
+                &admin,
+                false,
+                Some(error),
+                id.clone(),
+                &codec_text,
+                bitrate_text.clone(),
+            ),
+        )
+    };
+    let Some(codec) = Codec::parse(&codec_text) else {
+        return failed(
+            &state,
+            admin
+                .i18n
+                .t("admin.settings.profiles.invalid_codec")
+                .to_string(),
+        );
+    };
+    let Ok(bitrate_kbps) = bitrate_text.parse::<u32>() else {
+        return failed(
+            &state,
+            admin
+                .i18n
+                .t("admin.settings.profiles.invalid_bitrate")
+                .to_string(),
+        );
+    };
+    let profile = Profile::new(id.clone(), codec, bitrate_kbps);
+    let mut profiles = state.settings().current().streaming.profiles.clone();
+    if let Some(existing) = profiles
+        .iter_mut()
+        .find(|existing| existing.id == profile.id)
+    {
+        *existing = profile;
+    } else {
+        profiles.push(profile);
+    }
+    match state
+        .settings()
+        .update_profiles(admin.user.user_id, profiles)
+        .await
+    {
+        Ok(_) => Redirect::to("/admin/settings/profiles?saved=true").into_response(),
+        Err(SettingsError::InvalidProfiles(reason)) => failed(&state, reason),
+        Err(err) => HttpError::internal(&err).into_response(),
+    }
+}
+
+pub(super) async fn delete_profile(
+    State(state): State<AppState>,
+    admin: AdminSignIn,
+    Path(id): Path<String>,
+) -> Response {
+    let mut profiles = state.settings().current().streaming.profiles.clone();
+    let before = profiles.len();
+    profiles.retain(|profile| profile.id != id);
+    if profiles.len() == before {
+        return HttpError::not_found("No such transcode profile").into_response();
+    }
+    match state
+        .settings()
+        .update_profiles(admin.user.user_id, profiles)
+        .await
+    {
+        Ok(_) => Redirect::to("/admin/settings/profiles?saved=true").into_response(),
+        Err(SettingsError::InvalidProfiles(reason)) => render(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            &profiles_view(
+                &state,
+                &admin,
+                false,
+                Some(reason),
+                String::new(),
+                "opus",
+                "128".to_owned(),
+            ),
+        ),
+        Err(err) => HttpError::internal(&err).into_response(),
+    }
+}
+
+pub(super) async fn restore_profiles(
+    State(state): State<AppState>,
+    admin: AdminSignIn,
+) -> Response {
+    match state
+        .settings()
+        .update_profiles(admin.user.user_id, Profile::defaults())
+        .await
+    {
+        Ok(_) => Redirect::to("/admin/settings/profiles?saved=true").into_response(),
+        Err(err) => HttpError::internal(&err).into_response(),
+    }
+}
+
 /// Every value of this section as submitted; `update` stores only what differs.
 fn changes(
     i18n: I18n,
@@ -570,6 +778,24 @@ mod tests {
         }
         for (_, label) in SECTIONS {
             assert_translated(label);
+        }
+        for key in [
+            "admin.settings.profiles.history_label",
+            "admin.settings.profiles.help",
+            "admin.settings.profiles.id",
+            "admin.settings.profiles.id_help",
+            "admin.settings.profiles.codec",
+            "admin.settings.profiles.container",
+            "admin.settings.profiles.bitrate",
+            "admin.settings.profiles.form_title",
+            "admin.settings.profiles.save",
+            "admin.settings.profiles.delete",
+            "admin.settings.profiles.restore_defaults",
+            "admin.settings.profiles.empty",
+            "admin.settings.profiles.invalid_codec",
+            "admin.settings.profiles.invalid_bitrate",
+        ] {
+            assert_translated(key);
         }
     }
 }

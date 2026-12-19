@@ -41,8 +41,9 @@ server admin (`/admin`) and your own account (`/account`).
   off at 0) scans changed folders after a quiet delay. A scan that would suddenly mark most of a
   library as missing, as happens with an unmounted drive, stops and asks first.
 - **Streaming and transcoding.** Original files are served with HTTP `Range` support. FFmpeg
-  transcodes on demand (`opus-128`, `aac-256`) with seeking, a disk cache, and limits per server and
-  per user.
+  transcodes on demand with client negotiation (maximum bitrate and accepted containers), returning
+  the original file when it fits or the best compatible admin-defined profile; seeking, a disk cache
+  and limits per server and per user.
 - **Connect.** The server holds the queue, the active device and the playback position. Any device
   can control playback, and playback can move to any player device. Shared household devices and Jam
   sessions are supported; in a Jam, contributors can only add to the queue.
@@ -147,8 +148,8 @@ its default and its environment variable.
 | `openapi.enabled`             | `CLAVESO_OPENAPI_ENABLED`             | `true`                     |
 
 The file and environment hold operator-level settings. Day-to-day settings, such as scan schedules,
-transcoding limits, the listen rule, history retention, backups and connectors, are stored in the
-database and edited in `/admin`. They apply without a restart.
+transcoding limits and profiles, the listen rule, history retention, backups and connectors, are
+stored in the database and edited in `/admin`. They apply without a restart.
 
 ## Reverse proxy
 

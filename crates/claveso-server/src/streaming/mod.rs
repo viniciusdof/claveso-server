@@ -1,6 +1,5 @@
 use std::path::{Path, PathBuf};
 
-use claveso_protocol::TranscodeProfile;
 use sqlx_otel::QueryAnnotateExt as _;
 use thiserror::Error;
 
@@ -11,9 +10,11 @@ use crate::library::resolve_inside;
 use crate::metrics::Metrics;
 use crate::settings::SettingsService;
 
+pub mod profile;
 pub mod transcode;
 
-pub use transcode::{PROFILES, Profile, Slice, Transcode, Transcoder};
+pub use profile::{Codec, Decision, NegotiationError, PlaybackRequest, Profile, SourceInfo};
+pub use transcode::{Slice, Transcode, Transcoder};
 
 #[derive(Debug, Error)]
 pub enum StreamingError {
@@ -27,29 +28,25 @@ pub enum StreamingError {
     Ffmpeg(std::io::Error),
 }
 
-#[must_use]
-pub fn profiles() -> Vec<TranscodeProfile> {
-    PROFILES
-        .iter()
-        .map(|profile| TranscodeProfile {
-            id: profile.id().to_owned(),
-            codec: profile.codec().to_owned(),
-            container: profile.container().to_owned(),
-            bitrate_kbps: profile.bitrate_kbps(),
-        })
-        .collect()
-}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TrackFile {
     pub path: PathBuf,
     pub content_type: &'static str,
+    pub container: String,
+    pub bitrate_kbps: Option<u32>,
 }
 
 #[derive(Debug, Clone)]
 pub struct StreamingService {
     db: Database,
     transcoder: Transcoder,
+}
+
+fn estimate_bitrate_kbps(bytes: i64, duration_ms: i64) -> Option<u32> {
+    let bytes = u64::try_from(bytes).ok().filter(|bytes| *bytes > 0)?;
+    let duration_ms = u64::try_from(duration_ms).ok().filter(|ms| *ms > 0)?;
+    let kbps = bytes.saturating_mul(8) / duration_ms;
+    u32::try_from(kbps).ok().filter(|kbps| *kbps > 0)
 }
 
 impl StreamingService {
@@ -80,7 +77,8 @@ impl StreamingService {
         track_id: i64,
     ) -> Result<Option<TrackFile>, StreamingError> {
         let row = sqlx::query!(
-            r#"SELECT t.relative_path, l.root_path
+            r#"SELECT t.relative_path, l.root_path, t.format AS "format!",
+                      t.bitrate_kbps, t.duration_ms AS "duration_ms!", t.file_size_bytes AS "file_size_bytes!"
                FROM tracks t
                JOIN libraries l ON l.id = t.library_id
                WHERE t.id = ?1 AND t.missing_at IS NULL
@@ -100,17 +98,27 @@ impl StreamingService {
             return Ok(None);
         };
         let content_type = audio_content_type(&path).unwrap_or("application/octet-stream");
-        Ok(Some(TrackFile { path, content_type }))
+        let bitrate_kbps = row
+            .bitrate_kbps
+            .and_then(|bitrate| u32::try_from(bitrate).ok())
+            .filter(|bitrate| *bitrate > 0)
+            .or_else(|| estimate_bitrate_kbps(row.file_size_bytes, row.duration_ms));
+        Ok(Some(TrackFile {
+            path,
+            content_type,
+            container: profile::source_container(&row.format).to_owned(),
+            bitrate_kbps,
+        }))
     }
 
     /// `user_id` is who pays for a new encode against the per-user limit.
-    #[tracing::instrument(skip(self), fields(profile = profile.id()), err(level = "info"))]
+    #[tracing::instrument(skip(self), fields(profile = profile.id), err(level = "info"))]
     pub async fn transcode(
         &self,
         user_id: i64,
         viewer: Option<i64>,
         track_id: i64,
-        profile: Profile,
+        profile: &Profile,
         start_ms: u64,
     ) -> Result<Option<Transcode>, StreamingError> {
         let Some(file) = self.track_file(viewer, track_id).await? else {

@@ -325,7 +325,13 @@ impl AppState {
             api_version: API_VERSION.to_owned(),
             connect_protocol_version: CONNECT_PROTOCOL_VERSION,
             transcode_profiles: if transcoding {
-                crate::streaming::profiles()
+                self.settings()
+                    .current()
+                    .streaming
+                    .profiles
+                    .iter()
+                    .map(crate::streaming::Profile::dto)
+                    .collect()
             } else {
                 Vec::new()
             },

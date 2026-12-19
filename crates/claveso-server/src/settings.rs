@@ -11,6 +11,9 @@ use tokio::sync::{Mutex, watch};
 use crate::auth::WebSignInLimits;
 use crate::db::{ClockMovedBack, Database, now_ms};
 use crate::metrics::Metrics;
+use crate::streaming::profile::{Profile, validate_profiles};
+
+pub(crate) const PROFILES_KEY: &str = "streaming.profiles";
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Settings {
@@ -228,6 +231,7 @@ pub struct StreamingSettings {
     /// Simultaneous `FFmpeg` encodes; listeners of a running or finished encode take no slot.
     pub max_concurrent_transcodes: NonZeroU32,
     pub max_transcodes_per_user: NonZeroU32,
+    pub profiles: Vec<Profile>,
 }
 
 impl Default for StreamingSettings {
@@ -237,6 +241,7 @@ impl Default for StreamingSettings {
             max_concurrent_transcodes: NonZeroU32::new(u32::try_from(cpus).unwrap_or(u32::MAX))
                 .unwrap_or(NonZeroU32::MIN),
             max_transcodes_per_user: NonZeroU32::new(2).unwrap_or(NonZeroU32::MIN),
+            profiles: Profile::defaults(),
         }
     }
 }
@@ -538,6 +543,9 @@ pub enum SettingsError {
     #[error("invalid {}: {reason}", key.as_str())]
     Invalid { key: SettingKey, reason: String },
 
+    #[error("invalid transcode profiles: {0}")]
+    InvalidProfiles(String),
+
     #[error("database error: {0}")]
     Database(#[from] sqlx::Error),
 
@@ -594,6 +602,18 @@ impl SettingsService {
             .await?;
         let mut settings = Settings::default();
         for row in rows {
+            if row.key == PROFILES_KEY {
+                let applied = serde_json::from_str::<Vec<Profile>>(&row.value)
+                    .map_err(|err| err.to_string())
+                    .and_then(|profiles| validate_profiles(&profiles).map(|()| profiles));
+                match applied {
+                    Ok(profiles) => settings.streaming.profiles = profiles,
+                    Err(reason) => {
+                        tracing::warn!(key = PROFILES_KEY, reason, "ignoring invalid setting");
+                    }
+                }
+                continue;
+            }
             let Some(key) = SettingKey::parse(&row.key) else {
                 tracing::warn!(key = row.key, "ignoring unknown setting");
                 continue;
@@ -656,6 +676,74 @@ impl SettingsService {
         .fetch_all(pool)
         .await?;
         Ok((entries, total))
+    }
+
+    /// Replaces the transcode profile list, validates it, audits the change and publishes it.
+    #[tracing::instrument(skip(self, profiles), err(level = "info"))]
+    pub async fn update_profiles(
+        &self,
+        user_id: i64,
+        profiles: Vec<Profile>,
+    ) -> Result<Arc<Settings>, SettingsError> {
+        validate_profiles(&profiles).map_err(SettingsError::InvalidProfiles)?;
+        let _write = self.0.writes.lock().await;
+        let mut next = Settings::clone(&self.current());
+        next.streaming.profiles = profiles;
+        let defaults = Settings::default();
+        let new = (next.streaming.profiles != defaults.streaming.profiles)
+            .then(|| serde_json::to_string(&next.streaming.profiles).unwrap_or_default());
+        let now = now_ms();
+        let mut tx = self.0.db.begin_write().await?;
+        let old = sqlx::query_scalar!("SELECT value FROM settings WHERE key = ?", PROFILES_KEY)
+            .with_operation("SELECT", "settings")
+            .fetch_optional(&mut tx)
+            .await?;
+        if old == new {
+            return Ok(self.current());
+        }
+        match &new {
+            Some(value) => {
+                sqlx::query!(
+                    "INSERT INTO settings (key, value, updated_at, updated_by)
+                     VALUES (?1, ?2, ?3, ?4)
+                     ON CONFLICT (key) DO UPDATE
+                     SET value = ?2, updated_at = ?3, updated_by = ?4",
+                    PROFILES_KEY,
+                    value,
+                    now,
+                    user_id,
+                )
+                .with_operation("INSERT", "settings")
+                .execute(&mut tx)
+                .await?;
+            }
+            None => {
+                sqlx::query!("DELETE FROM settings WHERE key = ?", PROFILES_KEY)
+                    .with_operation("DELETE", "settings")
+                    .execute(&mut tx)
+                    .await?;
+            }
+        }
+        let id = self.0.db.new_id()?;
+        sqlx::query!(
+            "INSERT INTO settings_audit (id, key, old_value, new_value, user_id, at)
+             VALUES (?, ?, ?, ?, ?, ?)",
+            id,
+            PROFILES_KEY,
+            old,
+            new,
+            user_id,
+            now,
+        )
+        .with_operation("INSERT", "settings_audit")
+        .execute(&mut tx)
+        .await?;
+        tx.commit().await?;
+        self.0.metrics.settings_update("streaming");
+        let next = Arc::new(next);
+        self.0.current.send_replace(Arc::clone(&next));
+        tracing::info!(%user_id, "transcode profiles updated");
+        Ok(next)
     }
 
     #[cfg(test)]
@@ -1062,5 +1150,57 @@ mod tests {
             after_ten_days.purge_cutoff(1_000_000_000_000),
             Some(1_000_000_000_000 - 10 * 86_400_000)
         );
+    }
+
+    #[tokio::test]
+    async fn profiles_are_validated_stored_audited_and_loaded() {
+        let (service, admin) = service().await;
+        let defaults = Settings::default().streaming.profiles;
+        let mut custom = defaults.clone();
+        custom.push(Profile::new("mp3-192", crate::streaming::Codec::Mp3, 192));
+        let next = service
+            .update_profiles(admin, custom.clone())
+            .await
+            .unwrap();
+        assert_eq!(next.streaming.profiles, custom);
+        assert_eq!(
+            rows(&service, "settings").await,
+            [(
+                PROFILES_KEY.to_owned(),
+                Some(serde_json::to_string(&custom).unwrap())
+            )]
+        );
+        assert_eq!(rows(&service, "settings_audit").await.len(), 1);
+        assert_eq!(
+            SettingsService::load(&service.0.db).await.unwrap(),
+            *service.current()
+        );
+
+        let bad = service
+            .update_profiles(
+                admin,
+                vec![Profile::new("opus-128", crate::streaming::Codec::Opus, 0)],
+            )
+            .await;
+        assert!(matches!(bad, Err(SettingsError::InvalidProfiles(_))));
+        let restored = service
+            .update_profiles(admin, Profile::defaults())
+            .await
+            .unwrap();
+        assert_eq!(restored.streaming.profiles, defaults);
+        assert_eq!(rows(&service, "settings").await.len(), 0);
+    }
+
+    #[tokio::test]
+    async fn loading_ignores_invalid_profiles() {
+        let db = Database::open_in_memory().await.unwrap();
+        sqlx::query("INSERT INTO settings (key, value, updated_at) VALUES (?, ?, 0)")
+            .bind(PROFILES_KEY)
+            .bind(r#"[{"id":"Bad","codec":"opus","bitrate_kbps":128}]"#)
+            .execute(db.pool())
+            .await
+            .unwrap();
+        let settings = SettingsService::load(&db).await.unwrap();
+        assert_eq!(settings.streaming.profiles, Profile::defaults());
     }
 }

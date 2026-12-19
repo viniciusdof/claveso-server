@@ -1,0 +1,86 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT t.relative_path, l.root_path, t.format AS \"format!\",\n                      t.bitrate_kbps, t.duration_ms AS \"duration_ms!\", t.file_size_bytes AS \"file_size_bytes!\"\n               FROM tracks t\n               JOIN libraries l ON l.id = t.library_id\n               WHERE t.id = ?1 AND t.missing_at IS NULL\n                 AND (?2 IS NULL OR EXISTS (SELECT 1 FROM library_permissions p\n                                            WHERE p.library_id = t.library_id AND p.user_id = ?2))",
+  "describe": {
+    "columns": [
+      {
+        "name": "relative_path",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "tracks",
+            "name": "relative_path"
+          }
+        }
+      },
+      {
+        "name": "root_path",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "libraries",
+            "name": "root_path"
+          }
+        }
+      },
+      {
+        "name": "format!",
+        "ordinal": 2,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "tracks",
+            "name": "format"
+          }
+        }
+      },
+      {
+        "name": "bitrate_kbps",
+        "ordinal": 3,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "tracks",
+            "name": "bitrate_kbps"
+          }
+        }
+      },
+      {
+        "name": "duration_ms!",
+        "ordinal": 4,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "tracks",
+            "name": "duration_ms"
+          }
+        }
+      },
+      {
+        "name": "file_size_bytes!",
+        "ordinal": 5,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "tracks",
+            "name": "file_size_bytes"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      true,
+      false,
+      false
+    ]
+  },
+  "hash": "44da218dd9e9f3d40a2c7c3b24542937a818759ccb9944de94dab3a3992d491a"
+}

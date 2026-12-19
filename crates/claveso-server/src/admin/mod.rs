@@ -70,6 +70,18 @@ pub fn router(state: AppState) -> Router {
         )
         .route("/admin/settings", get(settings::index))
         .route(
+            "/admin/settings/profiles",
+            get(settings::profiles_page).post(settings::add_profile),
+        )
+        .route(
+            "/admin/settings/profiles/defaults",
+            post(settings::restore_profiles),
+        )
+        .route(
+            "/admin/settings/profiles/{id}/delete",
+            post(settings::delete_profile),
+        )
+        .route(
             "/admin/settings/{section}",
             get(settings::page).post(settings::save),
         )
@@ -829,5 +841,55 @@ mod tests {
         connect.end(alice).unwrap();
         let (_, _, page) = send(&app, get_with("/admin/now/listening", Some(&admin_cookie))).await;
         assert!(!page.contains("with bob"), "{page}");
+    }
+
+    #[tokio::test]
+    async fn transcode_profiles_are_managed_from_the_admin_settings() {
+        let (app, state, admin_cookie) = signed_in(Config::default()).await;
+        let me = Some(admin_cookie.as_str());
+        let (status, _, page) = send(&app, get_with("/admin/settings/profiles", me)).await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(
+            page.contains("opus-128") && page.contains("aac-256"),
+            "{page}"
+        );
+
+        let (status, headers, _) = send(
+            &app,
+            post_form(
+                "/admin/settings/profiles",
+                "id=mp3-192&codec=mp3&bitrate_kbps=192",
+                me,
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::SEE_OTHER);
+        assert_eq!(location(&headers), "/admin/settings/profiles?saved=true");
+        let profiles = state.settings().current().streaming.profiles.clone();
+        assert!(profiles.iter().any(|profile| profile.id == "mp3-192"));
+
+        let (status, _, _) = send(
+            &app,
+            post_form(
+                "/admin/settings/profiles",
+                "id=Bad&codec=opus&bitrate_kbps=128",
+                me,
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+
+        let (status, _, _) = send(
+            &app,
+            post_form("/admin/settings/profiles/mp3-192/delete", "", me),
+        )
+        .await;
+        assert_eq!(status, StatusCode::SEE_OTHER);
+        let profiles = state.settings().current().streaming.profiles.clone();
+        assert_eq!(profiles, crate::streaming::Profile::defaults());
+
+        let (status, _, _) =
+            send(&app, post_form("/admin/settings/profiles/defaults", "", me)).await;
+        assert_eq!(status, StatusCode::SEE_OTHER);
     }
 }

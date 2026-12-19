@@ -1,0 +1,62 @@
+{% extends "web/base.html" %}
+{% block title %}{{ i18n.t("admin.settings.sections.profiles") }}{% endblock %}
+{% block content %}
+<header class="border-b border-line pb-4">
+  <h1>{{ i18n.t("nav.settings") }}</h1>
+</header>
+<div class="mt-6 grid gap-8 lg:grid-cols-[190px_1fr] lg:gap-12">
+  <nav aria-label="{{ i18n.t("admin.settings.sections_label") }}" class="flex flex-wrap gap-x-5 gap-y-1 lg:flex-col lg:gap-0.5">
+    {% for section in sections %}
+    <a href="/admin/settings/{{ section.id }}"{% if section.active %} aria-current="page"{% endif %} class="mono rounded-ui px-2 py-1 text-[0.8125rem] text-soft no-underline hover:text-fg aria-[current=page]:text-fg">{{ i18n.t(section.label) }}</a>
+    {% endfor %}
+  </nav>
+  <div>
+    <h2 class="mb-1 text-lg font-semibold">{{ i18n.t("admin.settings.sections.profiles") }}</h2>
+    {% if saved %}<p class="mono mb-4 text-sm text-ok" role="status">{{ i18n.t("common.saved") }}</p>{% endif %}
+    {% if let Some(error) = error %}<p class="alert-error" role="alert" tabindex="-1">{{ error }}</p>{% endif %}
+    <p class="hint max-w-[62ch]">{{ i18n.t("admin.settings.profiles.help") }}</p>
+    {% if profiles.is_empty() %}
+    <p class="mt-4 text-sm text-soft">{{ i18n.t("admin.settings.profiles.empty") }}</p>
+    {% else %}
+    <div class="mt-4 overflow-x-auto">
+    <table class="tbl">
+      <thead><tr><th>{{ i18n.t("admin.settings.profiles.id") }}</th><th>{{ i18n.t("admin.settings.profiles.codec") }}</th><th>{{ i18n.t("admin.settings.profiles.container") }}</th><th>{{ i18n.t("admin.settings.profiles.bitrate") }}</th><th></th></tr></thead>
+      <tbody>
+      {% for profile in profiles %}
+      <tr>
+        <td class="mono">{{ profile.id }}</td>
+        <td>{{ profile.codec }}</td>
+        <td class="mono">{{ profile.container }}</td>
+        <td class="mono">{{ profile.bitrate_kbps }}</td>
+        <td class="text-right"><form method="post" action="/admin/settings/profiles/{{ profile.id }}/delete"><button type="submit" class="btn btn-sm">{{ i18n.t("admin.settings.profiles.delete") }}</button></form></td>
+      </tr>
+      {% endfor %}
+      </tbody>
+    </table>
+    </div>
+    {% endif %}
+    <form method="post" action="/admin/settings/profiles" class="mt-8 max-w-md space-y-4">
+      <h3>{{ i18n.t("admin.settings.profiles.form_title") }}</h3>
+      <div>
+        <label class="label-f" for="profile-id">{{ i18n.t("admin.settings.profiles.id") }}</label>
+        <input id="profile-id" class="field mono" name="id" type="text" value="{{ id }}" maxlength="32" required spellcheck="false" autocomplete="off" aria-describedby="profile-id-help">
+        <p id="profile-id-help" class="hint">{{ i18n.t("admin.settings.profiles.id_help") }}</p>
+      </div>
+      <div>
+        <label class="label-f" for="profile-codec">{{ i18n.t("admin.settings.profiles.codec") }}</label>
+        <select id="profile-codec" class="field mono" name="codec">
+          {% for choice in codecs %}<option value="{{ choice.value }}"{% if choice.selected %} selected{% endif %}>{{ choice.value }}</option>{% endfor %}
+        </select>
+      </div>
+      <div>
+        <label class="label-f" for="profile-bitrate">{{ i18n.t("admin.settings.profiles.bitrate") }}</label>
+        <input id="profile-bitrate" class="field mono" name="bitrate_kbps" type="number" inputmode="numeric" min="{{ min_bitrate }}" max="{{ max_bitrate }}" step="1" value="{{ bitrate_kbps }}" required>
+      </div>
+      <button type="submit" class="btn btn-primary">{{ i18n.t("admin.settings.profiles.save") }}</button>
+    </form>
+    <form method="post" action="/admin/settings/profiles/defaults" class="mt-4">
+      <button type="submit" class="btn btn-sm">{{ i18n.t("admin.settings.profiles.restore_defaults") }}</button>
+    </form>
+  </div>
+</div>
+{% endblock %}

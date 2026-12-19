@@ -424,13 +424,13 @@ impl Metrics {
         );
     }
 
-    pub fn transcode(&self, profile: &'static str, result: &'static str) {
+    pub fn transcode(&self, profile: &str, result: &'static str) {
         use opentelemetry::KeyValue;
 
         self.transcodes.add(
             1,
             &[
-                KeyValue::new("claveso.streaming.profile", profile),
+                KeyValue::new("claveso.streaming.profile", profile.to_owned()),
                 KeyValue::new("claveso.streaming.result", result),
             ],
         );

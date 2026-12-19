@@ -19,6 +19,18 @@ use serde::de::DeserializeOwned;
 use crate::connect::Backoff;
 use crate::{Connect, SdkError};
 
+/// Options for negotiated audio playback.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PlaybackOptions {
+    /// Highest bitrate the client accepts, 1 to 1000 kbps.
+    pub max_bitrate_kbps: Option<u32>,
+    /// Accepted container ids such as `ogg`, `adts`, `mp3` or `flac`; empty accepts any.
+    pub accept: Vec<String>,
+    /// Start position in milliseconds; a positive value asks the server to transcode,
+    /// using any compatible profile when `accept` and `max_bitrate_kbps` are unset.
+    pub start_ms: Option<u64>,
+}
+
 /// Builder for [`Client`].
 #[derive(Clone)]
 pub struct ClientBuilder {
@@ -167,6 +179,26 @@ impl TrackStream {
     #[must_use]
     pub fn content_length(&self) -> Option<u64> {
         self.response.content_length()
+    }
+
+    /// Whether the server sent the original file (`direct`) or a transcode (`transcode`).
+    #[must_use]
+    pub fn playback_mode(&self) -> Option<&str> {
+        self.response
+            .headers()
+            .get("x-claveso-playback")?
+            .to_str()
+            .ok()
+    }
+
+    /// Transcode profile id chosen or forced for this stream.
+    #[must_use]
+    pub fn profile(&self) -> Option<&str> {
+        self.response
+            .headers()
+            .get("x-claveso-profile")?
+            .to_str()
+            .ok()
     }
 
     /// Next chunk of audio; `None` at the end.
@@ -973,7 +1005,49 @@ impl Client {
         ))
     }
 
-    /// Opens a live transcode of a track from `start_ms`.
+    /// Explicit transcode URL from `start_ms`; needs the Bearer token.
+    ///
+    /// Profiles are advertised by [`Client::info`]. For negotiation, use [`Client::playback_url`].
+    #[must_use]
+    pub fn playback_url(&self, track_id: Id, options: &PlaybackOptions) -> String {
+        let base = self.url(&format!("/tracks/{track_id}/stream"));
+        let Ok(mut url) = Url::parse(&base) else {
+            return base;
+        };
+        {
+            let mut query = url.query_pairs_mut();
+            if let Some(max) = options.max_bitrate_kbps {
+                query.append_pair("max_bitrate_kbps", &max.to_string());
+            }
+            if !options.accept.is_empty() {
+                query.append_pair("accept", &options.accept.join(","));
+            }
+            if let Some(start_ms) = options.start_ms {
+                query.append_pair("start_ms", &start_ms.to_string());
+            }
+        }
+        url.into()
+    }
+
+    /// Opens a negotiated or explicit transcode stream for `options`.
+    ///
+    /// # Errors
+    ///
+    /// [`SdkError::Api`] with status 400 for an unknown profile, 404 for a missing track,
+    /// 406 when no accepted format fits, 422 for invalid options, and 503 when `FFmpeg` is unavailable.
+    pub async fn play_stream(
+        &self,
+        track_id: Id,
+        options: &PlaybackOptions,
+    ) -> Result<TrackStream, SdkError> {
+        let url = self.playback_url(track_id, options);
+        let request = self.untimed_url_request(Method::GET, &url);
+        Ok(TrackStream {
+            response: self.send(request).await?,
+        })
+    }
+
+    /// Opens an explicit transcode of a track from `start_ms`.
     ///
     /// # Errors
     ///
@@ -985,10 +1059,17 @@ impl Client {
         profile: &str,
         start_ms: u64,
     ) -> Result<TrackStream, SdkError> {
-        let request = self
-            .untimed_request(Method::GET, &format!("/tracks/{track_id}/stream"))
-            .query(&[("profile", profile)])
-            .query(&[("start_ms", start_ms)]);
+        let options = PlaybackOptions {
+            max_bitrate_kbps: None,
+            accept: Vec::new(),
+            start_ms: Some(start_ms),
+        };
+        let base = self.playback_url(track_id, &options);
+        let url = Url::parse(&base).map_or(base, |mut url| {
+            url.query_pairs_mut().append_pair("profile", profile);
+            url.into()
+        });
+        let request = self.untimed_url_request(Method::GET, &url);
         Ok(TrackStream {
             response: self.send(request).await?,
         })
@@ -1023,7 +1104,11 @@ impl Client {
     }
 
     fn untimed_request(&self, method: Method, path: &str) -> RequestBuilder {
-        let request = self.http.request(method, self.url(path));
+        self.untimed_url_request(method, &self.url(path))
+    }
+
+    fn untimed_url_request(&self, method: Method, url: &str) -> RequestBuilder {
+        let request = self.http.request(method, url);
         match &self.token {
             Some(token) => request.bearer_auth(token),
             None => request,
@@ -1065,6 +1150,17 @@ mod tests {
         assert_eq!(
             client.transcode_url(Id::from(7), "opus-128", 1500),
             "https://music.example.com/claveso/api/v1/tracks/7/stream?profile=opus-128&start_ms=1500"
+        );
+        assert_eq!(
+            client.playback_url(
+                Id::from(7),
+                &PlaybackOptions {
+                    max_bitrate_kbps: Some(128),
+                    accept: vec!["ogg".to_owned(), "mp3".to_owned()],
+                    start_ms: Some(1500),
+                }
+            ),
+            "https://music.example.com/claveso/api/v1/tracks/7/stream?max_bitrate_kbps=128&accept=ogg%2Cmp3&start_ms=1500"
         );
         assert_eq!(
             client.cover_url(Id::from(7), Some(256)),

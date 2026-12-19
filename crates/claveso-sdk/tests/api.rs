@@ -8,7 +8,7 @@ use claveso_sdk::protocol::{
     HistoryKind, ListQuery, ListenRule, NewHistoryEntry, NumberMatch, PageQuery, RelatedQuery,
     Rule, ScanStatus, SearchQuery, SmartRules, TrackListQuery,
 };
-use claveso_sdk::{Client, SdkError};
+use claveso_sdk::{Client, PlaybackOptions, SdkError};
 use common::{server, testdata};
 
 #[tokio::test]
@@ -192,6 +192,28 @@ async fn autoplay_returns_no_tracks_without_other_matches_and_rejects_unknown_se
         client.autoplay(&unknown).await,
         Err(SdkError::NotFound(_))
     ));
+}
+
+#[tokio::test]
+async fn negotiated_playback_can_stream_the_original_file() {
+    let server = server("negotiate").await.unwrap();
+    let mut client = Client::builder(&server.url).build().unwrap();
+    client.sign_in("alice", "password", "phone").await.unwrap();
+    let albums = client.albums(&ListQuery::default()).await.unwrap();
+    let track = client.album(albums.items[0].id).await.unwrap().tracks[0].id;
+    let options = PlaybackOptions {
+        accept: vec!["flac".to_owned()],
+        ..PlaybackOptions::default()
+    };
+    let mut stream = client.play_stream(track, &options).await.unwrap();
+    assert_eq!(stream.content_type(), Some("audio/flac"));
+    assert_eq!(stream.playback_mode(), Some("direct"));
+    assert_eq!(stream.profile(), None);
+    let mut total = 0;
+    while let Some(chunk) = stream.chunk().await.unwrap() {
+        total += chunk.len();
+    }
+    assert!(total > 0);
 }
 
 #[tokio::test]

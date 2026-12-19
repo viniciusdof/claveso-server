@@ -16,6 +16,7 @@ use tokio_util::task::TaskTracker;
 use tracing::Instrument as _;
 
 use super::StreamingError;
+use super::profile::Profile;
 use crate::config::StreamingConfig;
 use crate::metrics::Metrics;
 use crate::settings::{Settings, SettingsService};
@@ -30,68 +31,6 @@ const SLOT_WAIT: Duration = Duration::from_secs(15);
 const FFMPEG_PROBE: Duration = Duration::from_secs(5);
 /// ffmpeg closes its output before it finishes cleaning up.
 const EXIT_WAIT: Duration = Duration::from_secs(5);
-
-pub const PROFILES: [Profile; 2] = [Profile::Opus128, Profile::Aac256];
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Profile {
-    Opus128,
-    Aac256,
-}
-
-impl Profile {
-    #[must_use]
-    pub fn from_id(id: &str) -> Option<Self> {
-        PROFILES.into_iter().find(|profile| profile.id() == id)
-    }
-
-    #[must_use]
-    pub const fn id(self) -> &'static str {
-        match self {
-            Self::Opus128 => "opus-128",
-            Self::Aac256 => "aac-256",
-        }
-    }
-
-    #[must_use]
-    pub const fn codec(self) -> &'static str {
-        match self {
-            Self::Opus128 => "opus",
-            Self::Aac256 => "aac",
-        }
-    }
-
-    #[must_use]
-    pub const fn container(self) -> &'static str {
-        match self {
-            Self::Opus128 => "ogg",
-            Self::Aac256 => "adts",
-        }
-    }
-
-    #[must_use]
-    pub const fn bitrate_kbps(self) -> u32 {
-        match self {
-            Self::Opus128 => 128,
-            Self::Aac256 => 256,
-        }
-    }
-
-    #[must_use]
-    pub const fn content_type(self) -> &'static str {
-        match self {
-            Self::Opus128 => "audio/ogg; codecs=opus",
-            Self::Aac256 => "audio/aac",
-        }
-    }
-
-    const fn encoder_args(self) -> [&'static str; 6] {
-        match self {
-            Self::Opus128 => ["-c:a", "libopus", "-b:a", "128k", "-f", "ogg"],
-            Self::Aac256 => ["-c:a", "aac", "-b:a", "256k", "-f", "adts"],
-        }
-    }
-}
 
 /// A finished cache entry, or audio still being encoded.
 pub enum Transcode {
@@ -473,7 +412,7 @@ impl Transcoder {
     #[tracing::instrument(
         name = "ffmpeg.transcode",
         skip(self, input),
-        fields(profile = profile.id()),
+        fields(profile = profile.id),
         err(level = "info")
     )]
     pub async fn open(
@@ -481,7 +420,7 @@ impl Transcoder {
         user_id: i64,
         track_id: i64,
         input: &Path,
-        profile: Profile,
+        profile: &Profile,
         start_ms: u64,
     ) -> Result<Transcode, StreamingError> {
         let version = file_version(input).await?;
@@ -492,7 +431,7 @@ impl Transcoder {
         }
         let (encode, listening) = match self.claim(&key, path) {
             Claimed::Joined(encode) => {
-                self.metrics.transcode(profile.id(), "joined");
+                self.metrics.transcode(&profile.id, "joined");
                 let listening = encode.progress.subscribe();
                 (encode, listening)
             }
@@ -552,7 +491,7 @@ impl Transcoder {
         user_id: i64,
         claim: Claim,
         input: &Path,
-        profile: Profile,
+        profile: &Profile,
         start_ms: u64,
     ) -> Result<(), StreamingError> {
         let fail = |claim: Claim, err: std::io::Error| {
@@ -563,7 +502,7 @@ impl Transcoder {
             StreamingError::Ffmpeg(err)
         };
         let Ok(permit) = tokio::time::timeout(SLOT_WAIT, self.gate.acquire(user_id)).await else {
-            self.metrics.transcode(profile.id(), "busy");
+            self.metrics.transcode(&profile.id, "busy");
             return Err(fail(
                 claim,
                 std::io::Error::other("no transcode slot became free in time"),
@@ -595,7 +534,7 @@ impl Transcoder {
             Ok(child) => child,
             Err(err) => {
                 let _ = tokio::fs::remove_file(&claim.encode.part).await;
-                self.metrics.transcode(profile.id(), "failed");
+                self.metrics.transcode(&profile.id, "failed");
                 return Err(fail(claim, err));
             }
         };
@@ -605,7 +544,7 @@ impl Transcoder {
                 std::io::Error::other("ffmpeg stdout is not piped"),
             ));
         };
-        self.metrics.transcode(profile.id(), "started");
+        self.metrics.transcode(&profile.id, "started");
         let run = Run {
             child,
             stdout,
@@ -622,7 +561,7 @@ impl Transcoder {
 
     async fn first_audio(
         &self,
-        profile: Profile,
+        profile: &Profile,
         encode: Arc<Encode>,
         mut progress: watch::Receiver<Progress>,
     ) -> Result<Transcode, StreamingError> {
@@ -648,14 +587,14 @@ impl Transcoder {
                 _listening: progress,
             })),
             Ok(_) => {
-                self.metrics.transcode(profile.id(), "failed");
+                self.metrics.transcode(&profile.id, "failed");
                 Err(StreamingError::Ffmpeg(std::io::Error::other(
                     "ffmpeg produced no audio",
                 )))
             }
             Err(_) => {
                 encode.cancel.cancel();
-                self.metrics.transcode(profile.id(), "failed");
+                self.metrics.transcode(&profile.id, "failed");
                 Err(StreamingError::Ffmpeg(std::io::Error::other(
                     "ffmpeg produced no audio in time",
                 )))
@@ -663,8 +602,8 @@ impl Transcoder {
         }
     }
 
-    fn cache_hit(&self, profile: Profile, path: PathBuf) -> Transcode {
-        self.metrics.transcode(profile.id(), "cache_hit");
+    fn cache_hit(&self, profile: &Profile, path: PathBuf) -> Transcode {
+        self.metrics.transcode(&profile.id, "cache_hit");
         Transcode::Cached(path)
     }
 
@@ -815,8 +754,8 @@ async fn copy(stdout: &mut ChildStdout, writer: &mut File, encode: &Encode) -> (
     }
 }
 
-fn cache_key(track_id: i64, version: &str, profile: Profile, start_ms: u64) -> String {
-    format!("{track_id}-{version}-{}-{start_ms}", profile.id())
+fn cache_key(track_id: i64, version: &str, profile: &Profile, start_ms: u64) -> String {
+    format!("{track_id}-{version}-{}-{start_ms}", profile.cache_tag())
 }
 
 /// Includes size and nanoseconds, so a replacement in the same second still invalidates.
@@ -925,14 +864,25 @@ mod tests {
     use crate::testing::TempDir;
 
     #[test]
-    fn profiles_round_trip_and_seek_is_millisecond_exact() {
-        for profile in PROFILES {
-            assert_eq!(Profile::from_id(profile.id()), Some(profile));
-        }
-        assert_eq!(Profile::from_id("mp3"), None);
+    fn seek_is_millisecond_exact() {
         assert_eq!(seek(0), "0.000");
         assert_eq!(seek(1), "0.001");
         assert_eq!(seek(142_500), "142.500");
+    }
+
+    #[test]
+    fn changing_a_profile_definition_changes_the_cache_key() {
+        let first = Profile::new("custom", crate::streaming::profile::Codec::Opus, 96);
+        let mut changed = first.clone();
+        changed.bitrate_kbps = 160;
+        assert_ne!(
+            cache_key(7, "version", &first, 0),
+            cache_key(7, "version", &changed, 0)
+        );
+        assert_eq!(
+            cache_key(7, "version", &first, 0),
+            cache_key(7, "version", &first, 0)
+        );
     }
 
     fn encode(name: &str) -> Arc<Encode> {

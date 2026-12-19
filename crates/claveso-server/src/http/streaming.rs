@@ -1,7 +1,7 @@
 use axum::body::Body;
 use axum::extract::rejection::{PathRejection, QueryRejection};
 use axum::extract::{Path, Query, Request, State};
-use axum::http::{HeaderValue, Method, StatusCode, header};
+use axum::http::{HeaderName, HeaderValue, Method, StatusCode, header};
 use axum::response::Response;
 use claveso_protocol::{ApiErrorResponse, Id};
 use serde::Deserialize;
@@ -9,42 +9,99 @@ use tower_http::services::ServeFile;
 use tower_http::services::fs::ServeFileSystemResponseBody;
 
 use crate::auth::AuthUser;
-use crate::http::error::HttpError;
+use crate::http::error::{HttpError, field_error};
 use crate::state::AppState;
-use crate::streaming::{Profile, Slice, StreamingError, Transcode};
+use crate::streaming::profile::{MAX_REQUEST_BITRATE_KBPS, MIN_REQUEST_BITRATE_KBPS, parse_accept};
+use crate::streaming::{
+    Decision, NegotiationError, PlaybackRequest, Profile, Slice, SourceInfo, StreamingError,
+    TrackFile, Transcode, profile,
+};
 
 const STREAM_CACHE_CONTROL: HeaderValue = HeaderValue::from_static("private, no-cache");
 const TRANSCODE_CACHE_CONTROL: HeaderValue = HeaderValue::from_static("private, no-store");
+const PLAYBACK_HEADER: HeaderName = HeaderName::from_static("x-claveso-playback");
+const PROFILE_HEADER: HeaderName = HeaderName::from_static("x-claveso-profile");
 
 #[derive(Debug, Deserialize)]
 pub struct StreamQuery {
-    /// Transcode profile id; omit to stream the original file.
+    /// Explicit transcode profile id; cannot be combined with negotiation parameters.
     pub profile: Option<String>,
-    /// Start position of the transcode in milliseconds.
+    /// Highest bitrate the client accepts, 1 to 1000 kbps.
+    pub max_bitrate_kbps: Option<u32>,
+    /// Comma-separated accepted containers, e.g. `ogg,adts,mp3`; `*` accepts any.
+    pub accept: Option<String>,
+    /// Start position in milliseconds; a positive value implies negotiation when no profile is given.
     pub start_ms: Option<u64>,
+}
+
+struct ParsedStream {
+    profile: Option<String>,
+    negotiated: bool,
+    max_bitrate_kbps: Option<u32>,
+    accept: Option<Vec<String>>,
+    start_ms: u64,
+}
+
+fn parse_stream(params: StreamQuery) -> Result<ParsedStream, HttpError> {
+    let has_filters = params.max_bitrate_kbps.is_some() || params.accept.is_some();
+    let negotiated = has_filters || params.start_ms.is_some_and(|start| start > 0);
+    if params.profile.is_some() && has_filters {
+        return Err(HttpError::validation(vec![field_error(
+            "profile",
+            "conflict",
+            "Use profile or max_bitrate_kbps/accept, not both",
+        )]));
+    }
+    if let Some(max) = params.max_bitrate_kbps
+        && !(MIN_REQUEST_BITRATE_KBPS..=MAX_REQUEST_BITRATE_KBPS).contains(&max)
+    {
+        return Err(HttpError::validation(vec![field_error(
+            "max_bitrate_kbps",
+            "out_of_range",
+            &format!("Must be {MIN_REQUEST_BITRATE_KBPS} to {MAX_REQUEST_BITRATE_KBPS}"),
+        )]));
+    }
+    let accept = params
+        .accept
+        .as_deref()
+        .map(parse_accept)
+        .transpose()
+        .map_err(|reason| HttpError::validation(vec![field_error("accept", "invalid", &reason)]))?;
+    let start_ms = params.start_ms.unwrap_or(0);
+    Ok(ParsedStream {
+        profile: params.profile,
+        negotiated,
+        max_bitrate_kbps: params.max_bitrate_kbps,
+        accept,
+        start_ms,
+    })
 }
 
 #[utoipa::path(
     get,
     path = "/api/v1/tracks/{id}/stream",
     operation_id = "streamTrack",
-    summary = "Stream a track's original file or a live transcode",
-    description = "Without `profile`, the file as stored. Honors single `Range` requests, `If-None-Match` and `If-Modified-Since`; several ranges, or a range whose `If-Range` no longer matches, get the whole file. With `profile`, an FFmpeg transcode from `start_ms`, encoded at full speed into the disk cache and reused from there. While it is still encoding, `bytes=N-M` is answered as soon as those bytes exist (`Content-Range` ends in `/*` until the length is known), other single ranges once the encode ends, and no range streams the audio as it is encoded. `HEAD` returns only the headers and starts no transcoder.",
+    summary = "Stream a track's original file or a compatible transcode",
+    description = "Without parameters, serves the file as stored, with HTTP `Range`, `If-None-Match` and `If-Modified-Since`. `max_bitrate_kbps` and `accept` negotiate playback: the original file is served directly when its container is accepted (or `accept` is omitted or `*`) and its bitrate fits; otherwise the highest-bitrate profile whose container is accepted and fits the cap is chosen, and `406` is returned when none fits. `profile` forces a profile by id. A positive `start_ms` requires a transcode and implies negotiation when no profile is given; direct files seek with `Range`. Responses carry `X-Claveso-Playback: direct|transcode` and, for transcodes, `X-Claveso-Profile`. A transcode is encoded at full speed into the disk cache; while it is still encoding, `bytes=N-M` is answered as soon as those bytes exist (`Content-Range` ends in `/*` until the length is known), other single ranges once the encode ends, and no range streams as it is encoded. `HEAD` returns headers and starts no transcoder.",
     tag = "streaming",
     security(("bearer_auth" = [])),
     params(
         ("id" = Id, Path, description = "Track id"),
-        ("profile" = Option<String>, Query, description = "Transcode profile id from `GET /api/v1/info`"),
+        ("profile" = Option<String>, Query, description = "Explicit transcode profile id from `GET /api/v1/info`"),
+        ("max_bitrate_kbps" = Option<u32>, Query, description = "Highest accepted bitrate, 1 to 1000 kbps"),
+        ("accept" = Option<String>, Query, description = "Accepted container ids separated by commas, e.g. `ogg,adts,mp3`; `*` accepts any"),
         ("start_ms" = Option<u64>, Query, description = "Transcode start position in milliseconds")
     ),
     responses(
-        (status = 200, description = "The whole file, or the transcoded audio", content((Vec<u8> = "audio/*"))),
+        (status = 200, description = "The original file or transcoded audio", content((Vec<u8> = "audio/*"))),
         (status = 206, description = "The requested byte range", content((Vec<u8> = "audio/*"))),
         (status = 304, description = "Unchanged since the `If-None-Match` ETag or `If-Modified-Since`"),
-        (status = 400, description = "Malformed id, query or profile", body = ApiErrorResponse),
+        (status = 400, description = "Malformed id or query, or an unknown explicit profile", body = ApiErrorResponse),
         (status = 401, description = "Missing, invalid or revoked token", body = ApiErrorResponse),
         (status = 404, description = "No such track in the user's libraries, or its file is gone", body = ApiErrorResponse),
+        (status = 406, description = "No accepted container fits the bitrate cap, or seek needs a profile", body = ApiErrorResponse),
         (status = 416, description = "Range outside the file"),
+        (status = 422, description = "Invalid negotiation parameters", body = ApiErrorResponse),
         (status = 503, description = "FFmpeg is missing, cannot be started, fails, or no transcode slot freed up in time", body = ApiErrorResponse)
     )
 )]
@@ -56,26 +113,73 @@ pub async fn stream_track(
     request: Request,
 ) -> Result<Response, HttpError> {
     let Query(params) = params?;
+    let parsed = parse_stream(params)?;
     let track_id = id?.0.get();
     let viewer = crate::http::catalog::track_viewer(&state, &user, track_id).await;
-    if let Some(profile) = params.profile.as_deref() {
-        let profile = Profile::from_id(profile).ok_or_else(|| {
-            HttpError::new(
-                StatusCode::BAD_REQUEST,
-                "invalid_profile",
-                format!("Unknown transcode profile {profile:?}"),
-            )
-        })?;
+    let start_ms = parsed.start_ms;
+    let profiles = state.settings().current().streaming.profiles.clone();
+    if let Some(profile_id) = parsed.profile.as_deref() {
+        let profile = profiles
+            .iter()
+            .find(|profile| profile.id == profile_id)
+            .cloned()
+            .ok_or_else(|| {
+                HttpError::new(
+                    StatusCode::BAD_REQUEST,
+                    "invalid_profile",
+                    format!("Unknown transcode profile {profile_id:?}"),
+                )
+            })?;
         return transcode(
             &state,
             user.user_id,
             viewer,
             track_id,
-            profile,
-            params.start_ms.unwrap_or(0),
+            &profile,
+            start_ms,
             request,
         )
         .await;
+    }
+    if parsed.negotiated {
+        let file = state
+            .streaming()
+            .track_file(viewer, track_id)
+            .await
+            .map_err(|err| HttpError::internal(&err))?
+            .ok_or_else(|| HttpError::not_found("Track not found"))?;
+        let request_options = PlaybackRequest {
+            max_bitrate_kbps: parsed.max_bitrate_kbps,
+            accept: parsed.accept.clone(),
+            start_ms,
+        };
+        let source = SourceInfo {
+            container: &file.container,
+            bitrate_kbps: file.bitrate_kbps,
+        };
+        let decision = profile::choose(&source, &profiles, &request_options).map_err(|err| {
+            let NegotiationError::NoCompatibleFormat = err;
+            HttpError::new(
+                StatusCode::NOT_ACCEPTABLE,
+                "no_compatible_format",
+                err.to_string(),
+            )
+        })?;
+        return match decision {
+            Decision::Direct => serve_direct(&state, file, request).await,
+            Decision::Transcode(profile) => {
+                transcode(
+                    &state,
+                    user.user_id,
+                    viewer,
+                    track_id,
+                    &profile,
+                    start_ms,
+                    request,
+                )
+                .await
+            }
+        };
     }
     let file = state
         .streaming()
@@ -83,6 +187,14 @@ pub async fn stream_track(
         .await
         .map_err(|err| HttpError::internal(&err))?
         .ok_or_else(|| HttpError::not_found("Track not found"))?;
+    serve_direct(&state, file, request).await
+}
+
+async fn serve_direct(
+    state: &AppState,
+    file: TrackFile,
+    request: Request,
+) -> Result<Response, HttpError> {
     let response = serve_file(&file.path, request)
         .await
         .map_err(|err| HttpError::internal(&err))?;
@@ -97,6 +209,9 @@ pub async fn stream_track(
     parts
         .headers
         .insert(header::CACHE_CONTROL, STREAM_CACHE_CONTROL);
+    parts
+        .headers
+        .insert(PLAYBACK_HEADER, HeaderValue::from_static("direct"));
     Ok(Response::from_parts(parts, Body::new(body)))
 }
 
@@ -105,7 +220,7 @@ async fn transcode(
     user_id: i64,
     viewer: Option<i64>,
     track_id: i64,
-    profile: Profile,
+    profile: &Profile,
     start_ms: u64,
     request: Request,
 ) -> Result<Response, HttpError> {
@@ -222,7 +337,7 @@ fn live_range(headers: &axum::http::HeaderMap) -> LiveRange {
     }
 }
 
-fn live_response(body: Body, profile: Profile) -> Response {
+fn live_response(body: Body, profile: &Profile) -> Response {
     let mut response = Response::new(body);
     set_transcode_headers(response.headers_mut(), profile, TRANSCODE_CACHE_CONTROL);
     response
@@ -231,7 +346,7 @@ fn live_response(body: Body, profile: Profile) -> Response {
     response
 }
 
-fn slice_response(slice: Option<Slice>, profile: Profile) -> Response {
+fn slice_response(slice: Option<Slice>, profile: &Profile) -> Response {
     let Some(slice) = slice else {
         let mut response = Response::new(Body::empty());
         *response.status_mut() = StatusCode::RANGE_NOT_SATISFIABLE;
@@ -256,7 +371,7 @@ fn slice_response(slice: Option<Slice>, profile: Profile) -> Response {
 
 fn set_transcode_headers(
     headers: &mut axum::http::HeaderMap,
-    profile: Profile,
+    profile: &Profile,
     cache_control: HeaderValue,
 ) {
     headers.insert(
@@ -264,6 +379,10 @@ fn set_transcode_headers(
         HeaderValue::from_static(profile.content_type()),
     );
     headers.insert(header::CACHE_CONTROL, cache_control);
+    headers.insert(PLAYBACK_HEADER, HeaderValue::from_static("transcode"));
+    if let Ok(id) = HeaderValue::from_str(&profile.id) {
+        headers.insert(PROFILE_HEADER, id);
+    }
 }
 
 fn transcode_error(err: StreamingError) -> HttpError {
@@ -990,6 +1109,236 @@ mod tests {
             len.to_string().as_str()
         );
         assert_eq!(bytes(head).await, Vec::<u8>::new());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn negotiation_chooses_direct_or_the_best_compatible_profile() {
+        let Fixture {
+            dir,
+            state,
+            app,
+            alice,
+            uri,
+            original,
+            ..
+        } = fixture().await;
+        let args = dir.join("ffmpeg-args");
+
+        let direct = send(
+            &app,
+            Method::GET,
+            &format!("{uri}?accept=flac"),
+            &alice,
+            &[],
+        )
+        .await;
+        assert_eq!(direct.status(), StatusCode::OK);
+        assert_eq!(direct.headers()["x-claveso-playback"], "direct");
+        assert_eq!(direct.headers()[header::CONTENT_TYPE], "audio/flac");
+        assert_eq!(bytes(direct).await, original);
+        assert!(!args.exists(), "direct playback starts no transcoder");
+
+        let transcode_uri = format!("{uri}?accept=ogg&max_bitrate_kbps=128");
+        let response = send(&app, Method::GET, &transcode_uri, &alice, &[]).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(response.headers()["x-claveso-playback"], "transcode");
+        assert_eq!(response.headers()["x-claveso-profile"], "opus-128");
+        assert_eq!(
+            response.headers()[header::CONTENT_TYPE],
+            "audio/ogg; codecs=opus"
+        );
+        assert_eq!(bytes(response).await, b"fake-transcode".to_vec());
+        let recorded = std::fs::read_to_string(&args).unwrap();
+        let recorded: Vec<&str> = recorded.lines().collect();
+        for pair in [("-c:a", "libopus"), ("-b:a", "128k"), ("-f", "ogg")] {
+            assert!(
+                recorded.windows(2).any(|window| window == [pair.0, pair.1]),
+                "{recorded:?}"
+            );
+        }
+
+        std::fs::remove_file(&args).unwrap();
+        let head = send(&app, Method::HEAD, &transcode_uri, &alice, &[]).await;
+        assert_eq!(head.status(), StatusCode::OK);
+        assert_eq!(head.headers()["x-claveso-profile"], "opus-128");
+        assert!(!args.exists(), "HEAD starts no transcoder");
+
+        let too_low = send(
+            &app,
+            Method::GET,
+            &format!("{uri}?accept=adts&max_bitrate_kbps=128"),
+            &alice,
+            &[],
+        )
+        .await;
+        assert_eq!(too_low.status(), StatusCode::NOT_ACCEPTABLE);
+
+        let mut settings = Settings::default();
+        settings
+            .streaming
+            .profiles
+            .push(crate::streaming::Profile::new(
+                "mp3-192",
+                crate::streaming::Codec::Mp3,
+                192,
+            ));
+        state.settings().replace(settings);
+        let mp3 = send(
+            &app,
+            Method::GET,
+            &format!("{uri}?accept=mp3&max_bitrate_kbps=200&start_ms=1000"),
+            &alice,
+            &[],
+        )
+        .await;
+        assert_eq!(mp3.status(), StatusCode::OK);
+        assert_eq!(mp3.headers()["x-claveso-profile"], "mp3-192");
+        assert_eq!(bytes(mp3).await, b"fake-transcode".to_vec());
+        let recorded = std::fs::read_to_string(&args).unwrap();
+        let recorded: Vec<&str> = recorded.lines().collect();
+        for pair in [
+            ("-ss", "1.000"),
+            ("-c:a", "libmp3lame"),
+            ("-b:a", "192k"),
+            ("-f", "mp3"),
+        ] {
+            assert!(
+                recorded.windows(2).any(|window| window == [pair.0, pair.1]),
+                "{recorded:?}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn negotiation_rejects_bad_parameters_and_impossible_seeks() {
+        let Fixture {
+            dir,
+            state,
+            app,
+            alice,
+            uri,
+            ..
+        } = fixture().await;
+        for query in [
+            "profile=opus-128&accept=ogg",
+            "accept=audio/ogg",
+            "accept=",
+            "max_bitrate_kbps=0&accept=ogg",
+            "profile=opus-128&max_bitrate_kbps=128",
+        ] {
+            assert_eq!(
+                send(&app, Method::GET, &format!("{uri}?{query}"), &alice, &[])
+                    .await
+                    .status(),
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "{query}"
+            );
+        }
+        assert_eq!(
+            send(
+                &app,
+                Method::GET,
+                &format!("{uri}?profile=missing"),
+                &alice,
+                &[]
+            )
+            .await
+            .status(),
+            StatusCode::BAD_REQUEST
+        );
+        let seek_only_flac = send(
+            &app,
+            Method::GET,
+            &format!("{uri}?accept=flac&start_ms=1000"),
+            &alice,
+            &[],
+        )
+        .await;
+        assert_eq!(seek_only_flac.status(), StatusCode::NOT_ACCEPTABLE);
+
+        let start_alone = send(
+            &app,
+            Method::GET,
+            &format!("{uri}?start_ms=1000"),
+            &alice,
+            &[],
+        )
+        .await;
+        assert_eq!(start_alone.status(), StatusCode::OK);
+        assert_eq!(start_alone.headers()["x-claveso-playback"], "transcode");
+        assert_eq!(start_alone.headers()["x-claveso-profile"], "aac-256");
+        assert_eq!(bytes(start_alone).await, b"fake-transcode".to_vec());
+        let recorded = std::fs::read_to_string(dir.join("ffmpeg-args")).unwrap();
+        let recorded: Vec<&str> = recorded.lines().collect();
+        assert!(recorded.windows(2).any(|window| window == ["-ss", "1.000"]));
+
+        let zero = send(&app, Method::GET, &format!("{uri}?start_ms=0"), &alice, &[]).await;
+        assert_eq!(zero.status(), StatusCode::OK);
+        assert_eq!(zero.headers()["x-claveso-playback"], "direct");
+        let _ = state;
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn updated_profiles_reach_info_and_stream_selection() {
+        let Fixture {
+            dir: _dir,
+            state,
+            app,
+            alice,
+            uri,
+            ..
+        } = fixture().await;
+        let user: i64 = sqlx::query_scalar("SELECT id FROM users WHERE username = 'alice'")
+            .fetch_one(state.db().pool())
+            .await
+            .unwrap();
+        let mut profiles = state.settings().current().streaming.profiles.clone();
+        profiles.push(crate::streaming::Profile::new(
+            "mp3-192",
+            crate::streaming::Codec::Mp3,
+            192,
+        ));
+        state
+            .settings()
+            .update_profiles(user, profiles)
+            .await
+            .unwrap();
+
+        let info = app
+            .clone()
+            .oneshot(Request::get("/api/v1/info").body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(info.status(), StatusCode::OK);
+        let info: serde_json::Value = serde_json::from_slice(&bytes(info).await).unwrap();
+        assert!(
+            info["data"]["transcode_profiles"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|profile| profile["id"] == "mp3-192"),
+            "{info}"
+        );
+
+        let response = send(
+            &app,
+            Method::GET,
+            &format!("{uri}?accept=mp3&max_bitrate_kbps=200"),
+            &alice,
+            &[],
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(response.headers()["x-claveso-profile"], "mp3-192");
+        assert_eq!(bytes(response).await, b"fake-transcode".to_vec());
+
+        state
+            .settings()
+            .update_profiles(user, crate::streaming::Profile::defaults())
+            .await
+            .unwrap();
     }
 
     #[tokio::test]
