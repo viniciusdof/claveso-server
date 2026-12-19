@@ -1,6 +1,6 @@
 {
   "db_name": "SQLite",
-  "query": "SELECT id, enabled, config, secrets FROM connectors ORDER BY id",
+  "query": "SELECT id, enabled, config, secrets, min_interval_ms FROM connectors ORDER BY id",
   "describe": {
     "columns": [
       {
@@ -46,6 +46,17 @@
             "name": "secrets"
           }
         }
+      },
+      {
+        "name": "min_interval_ms",
+        "ordinal": 4,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "connectors",
+            "name": "min_interval_ms"
+          }
+        }
       }
     ],
     "parameters": {
@@ -55,8 +66,9 @@
       false,
       false,
       false,
+      true,
       true
     ]
   },
-  "hash": "7b15043f673436bf2f818892d4a5f653837cb9e4a236909dc4781742a31174f0"
+  "hash": "47ab3bb71b27610d7105e3750bed45ecd9f1f9bfd9e49d1837d548b7ee084495"
 }

@@ -42,6 +42,45 @@ use crate::metrics::Metrics;
 const OAUTH_STATE_TTL_MS: i64 = 10 * 60 * 1000;
 const CACHE_MAX_ENTRIES: usize = 1024;
 const UNDECRYPTABLE: &str = "credentials cannot be decrypted";
+const LOOKUPS_IN_FLIGHT: usize = 2;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Lookup {
+    Clean,
+    Failed,
+    Throttled,
+}
+
+impl Lookup {
+    pub(crate) fn of(throttled: bool, failed: bool) -> Self {
+        if throttled {
+            Self::Throttled
+        } else if failed {
+            Self::Failed
+        } else {
+            Self::Clean
+        }
+    }
+}
+
+/// Whether a background pass may go on; a stray failure must not stop it, a broken connector must.
+pub(crate) async fn lookup_all<T, F>(rows: Vec<T>, lookup: impl FnMut(T) -> F) -> bool
+where
+    F: Future<Output = Lookup>,
+{
+    use futures_util::StreamExt as _;
+    let total = rows.len();
+    let results: Vec<Lookup> = futures_util::stream::iter(rows)
+        .map(lookup)
+        .buffer_unordered(LOOKUPS_IN_FLIGHT)
+        .collect()
+        .await;
+    let failed = results
+        .iter()
+        .filter(|result| **result == Lookup::Failed)
+        .count();
+    !results.contains(&Lookup::Throttled) && failed * 2 < total
+}
 
 #[derive(Debug, thiserror::Error)]
 pub enum ConnectorsError {
@@ -78,6 +117,13 @@ pub enum ConnectorsError {
     #[error("invalid settings")]
     Invalid(Vec<ConfigFieldError>),
 
+    #[error(
+        "the request interval must be between {} and {} ms",
+        claveso_connector::MIN_REQUEST_INTERVAL_MS,
+        claveso_connector::MAX_REQUEST_INTERVAL_MS
+    )]
+    IntervalOutOfRange,
+
     #[error(transparent)]
     Secrets(#[from] SecretsError),
 }
@@ -103,6 +149,11 @@ impl From<ConnectorsError> for HttpError {
             | ConnectorsError::NoPublicUrl => {
                 Self::new(StatusCode::CONFLICT, "connector_conflict", err.to_string())
             }
+            ConnectorsError::IntervalOutOfRange => Self::validation(vec![field_error(
+                "min_interval_ms",
+                "invalid",
+                &err.to_string(),
+            )]),
             ConnectorsError::Rejected(_) => Self::new(
                 StatusCode::UNPROCESSABLE_ENTITY,
                 "connector_rejected",
@@ -120,12 +171,26 @@ pub struct Entry {
     config: Value,
     secret_error: bool,
     secrets: Arc<HashMap<String, String>>,
+    interval_override: Option<u32>,
 }
 
 impl Entry {
     /// The connector's manifest.
     pub fn manifest(&self) -> &Manifest {
         self.connector.manifest()
+    }
+
+    /// The admin's spacing between requests, when it replaces the manifest's.
+    pub fn interval_override(&self) -> Option<u32> {
+        self.interval_override
+    }
+
+    /// The spacing the gate keeps between this connector's requests.
+    pub fn request_interval(&self) -> Duration {
+        let millis = self
+            .interval_override
+            .unwrap_or(self.manifest().network.min_interval_ms);
+        Duration::from_millis(u64::from(millis))
     }
 
     /// Whether the contract version matches this server.
@@ -250,6 +315,7 @@ impl ConnectorsService {
                     config: Value::Object(Map::new()),
                     secret_error: false,
                     secrets: Arc::new(HashMap::new()),
+                    interval_override: None,
                 })
                 .collect(),
             order: BTreeMap::new(),
@@ -339,19 +405,29 @@ impl ConnectorsService {
             .await?;
         }
 
-        let rows = sqlx::query!("SELECT id, enabled, config, secrets FROM connectors ORDER BY id")
-            .with_operation("SELECT", "connectors")
-            .fetch_all(self.0.db.pool())
-            .await?;
+        let rows = sqlx::query!(
+            "SELECT id, enabled, config, secrets, min_interval_ms FROM connectors ORDER BY id"
+        )
+        .with_operation("SELECT", "connectors")
+        .fetch_all(self.0.db.pool())
+        .await?;
         let stored: HashMap<_, _> = rows
             .into_iter()
-            .map(|row| (row.id, (row.enabled != 0, row.config, row.secrets)))
+            .map(|row| {
+                let interval = row
+                    .min_interval_ms
+                    .and_then(|millis| u32::try_from(millis).ok());
+                (
+                    row.id,
+                    (row.enabled != 0, row.config, row.secrets, interval),
+                )
+            })
             .collect();
 
         let mut entries = Vec::new();
         for entry in self.snapshot().entries() {
             let id = entry.manifest().id.clone();
-            let Some((enabled, config, secrets)) = stored.get(&id) else {
+            let Some((enabled, config, secrets, interval_override)) = stored.get(&id) else {
                 continue;
             };
             let config = serde_json::from_str(config).unwrap_or_else(|_| Value::Object(Map::new()));
@@ -379,6 +455,7 @@ impl ConnectorsService {
                 config,
                 secret_error,
                 secrets,
+                interval_override: *interval_override,
             });
         }
 
@@ -548,6 +625,32 @@ impl ConnectorsService {
             now_ms(),
         )
         .with_operation("UPSERT", "connectors")
+        .execute(self.0.db.pool())
+        .await?;
+        self.reload().await?;
+        Ok(())
+    }
+
+    /// Replaces the manifest's spacing between requests; `None` restores it.
+    #[tracing::instrument(skip_all, fields(connector = id))]
+    pub async fn set_request_interval(
+        &self,
+        id: &str,
+        millis: Option<u32>,
+    ) -> Result<(), ConnectorsError> {
+        self.entry(id)?;
+        let range =
+            claveso_connector::MIN_REQUEST_INTERVAL_MS..=claveso_connector::MAX_REQUEST_INTERVAL_MS;
+        if millis.is_some_and(|millis| !range.contains(&millis)) {
+            return Err(ConnectorsError::IntervalOutOfRange);
+        }
+        sqlx::query!(
+            "UPDATE connectors SET min_interval_ms = ?2, updated_at = ?3 WHERE id = ?1",
+            id,
+            millis,
+            now_ms(),
+        )
+        .with_operation("UPDATE", "connectors")
         .execute(self.0.db.pool())
         .await?;
         self.reload().await?;
@@ -1158,6 +1261,7 @@ impl ConnectorsService {
             .request(
                 connector_id,
                 &entry.manifest().network.allowed_hosts,
+                entry.request_interval(),
                 entry.enabled(),
                 HttpRequest::get(url),
             )
@@ -1400,6 +1504,7 @@ impl Host for ConnectorHost {
             .request(
                 &self.connector_id,
                 &entry.manifest().network.allowed_hosts,
+                entry.request_interval(),
                 entry.enabled(),
                 request,
             )
@@ -1749,6 +1854,49 @@ mod tests {
             state.connectors().snapshot().get("fake").unwrap().enabled(),
             "the choice survives a reload"
         );
+    }
+
+    #[tokio::test]
+    async fn an_admin_overrides_and_restores_the_request_interval() {
+        let (app, state, _dir, cookie) = signed_in_state().await;
+        let interval = |state: &AppState| {
+            let snapshot = state.connectors().snapshot();
+            let entry = snapshot.get("fake").unwrap();
+            (entry.interval_override(), entry.request_interval())
+        };
+        let post =
+            |body: &'static str| post_form("/admin/connectors/fake/interval", body, Some(&cookie));
+        assert_eq!(interval(&state), (None, Duration::from_millis(200)));
+
+        let (status, _, _) = send(&app, post("min_interval_ms=1500")).await;
+        assert_eq!(status, StatusCode::SEE_OTHER);
+        state.connectors().reload().await.unwrap();
+        assert_eq!(
+            interval(&state),
+            (Some(1500), Duration::from_millis(1500)),
+            "the override survives a reload"
+        );
+        let (_, _, page) = send(&app, get_with("/admin/connectors", Some(&cookie))).await;
+        assert!(page.contains("value=\"1500\""), "{page}");
+
+        for body in [
+            "min_interval_ms=100",
+            "min_interval_ms=10001",
+            "min_interval_ms=fast",
+        ] {
+            let (status, _, page) = send(&app, post(body)).await;
+            assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+            assert!(page.contains("between 200 and 10000 ms"), "{page}");
+        }
+        assert_eq!(
+            interval(&state).0,
+            Some(1500),
+            "a refused value changes nothing"
+        );
+
+        let (status, _, _) = send(&app, post("min_interval_ms=")).await;
+        assert_eq!(status, StatusCode::SEE_OTHER);
+        assert_eq!(interval(&state), (None, Duration::from_millis(200)));
     }
 
     #[tokio::test]
@@ -2200,6 +2348,35 @@ mod tests {
 }
 
 #[cfg(test)]
+mod lookup_tests {
+    use super::*;
+
+    async fn verdict(results: &[Lookup]) -> bool {
+        lookup_all(results.to_vec(), std::future::ready).await
+    }
+
+    #[tokio::test]
+    async fn a_pass_survives_stray_failures_but_not_throttling_or_a_broken_connector() {
+        let mut batch = vec![Lookup::Clean; 20];
+        assert!(verdict(&batch).await);
+        batch[3] = Lookup::Failed;
+        assert!(verdict(&batch).await, "one timeout keeps the pass going");
+        batch[7] = Lookup::Throttled;
+        assert!(!verdict(&batch).await, "a cooldown ends the run");
+        let broken: Vec<Lookup> = (0..20)
+            .map(|i| {
+                if i < 10 {
+                    Lookup::Failed
+                } else {
+                    Lookup::Clean
+                }
+            })
+            .collect();
+        assert!(!verdict(&broken).await, "half failing ends the run");
+    }
+}
+
+#[cfg(test)]
 mod stored_config_tests {
     use std::sync::Arc;
 
@@ -2229,6 +2406,7 @@ mod stored_config_tests {
             capabilities: Vec::new(),
             network: NetworkPolicy {
                 allowed_hosts: Vec::new(),
+                min_interval_ms: claveso_connector::MIN_REQUEST_INTERVAL_MS,
             },
             server_config: ConfigSchema {
                 fields: vec![
@@ -2268,6 +2446,7 @@ mod stored_config_tests {
             config,
             secret_error: false,
             secrets: Arc::new(secrets),
+            interval_override: None,
         }
     }
 

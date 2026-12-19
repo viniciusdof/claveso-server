@@ -13,8 +13,6 @@ use crate::db::now_ms;
 const USER_AGENT: &str = concat!("Claveso/", env!("CARGO_PKG_VERSION"));
 const TIMEOUT: Duration = Duration::from_secs(15);
 const MAX_BODY_BYTES: usize = 2 * 1024 * 1024;
-/// Minimum spacing between requests to one connector.
-const MIN_INTERVAL: Duration = Duration::from_millis(200);
 /// Failures in a row that open the circuit.
 const FAILURES_TO_OPEN: u32 = 5;
 const OPEN_FOR: Duration = Duration::from_secs(60);
@@ -122,6 +120,7 @@ impl NetworkGate {
         &self,
         connector_id: &str,
         allowed_hosts: &[String],
+        min_interval: Duration,
         enabled: bool,
         request: HttpRequest,
     ) -> Outcome<HttpResponse> {
@@ -163,7 +162,7 @@ impl NetworkGate {
                         after_secs: delta_secs(until - now),
                     };
                 }
-                if let Some(wait) = spacing_wait(state.last_request, now) {
+                if let Some(wait) = spacing_wait(state.last_request, now, min_interval) {
                     Some(wait)
                 } else {
                     state.last_request = Some(now);
@@ -263,9 +262,9 @@ fn refused(reason: &str) -> Outcome<HttpResponse> {
     }
 }
 
-fn spacing_wait(last: Option<Instant>, now: Instant) -> Option<Duration> {
-    last.filter(|last| now.duration_since(*last) < MIN_INTERVAL)
-        .map(|last| MIN_INTERVAL.saturating_sub(now.duration_since(last)))
+fn spacing_wait(last: Option<Instant>, now: Instant, interval: Duration) -> Option<Duration> {
+    last.filter(|last| now.duration_since(*last) < interval)
+        .map(|last| interval.saturating_sub(now.duration_since(last)))
 }
 
 fn delta_ms(duration: Duration) -> i64 {
@@ -448,17 +447,28 @@ mod tests {
         assert!(validate_url("file:///etc/passwd", &hosts()).is_err());
     }
 
+    const SPACING: Duration = Duration::from_millis(200);
+
     #[test]
-    fn requests_to_one_connector_wait_for_the_spacing() {
+    fn requests_to_one_connector_wait_for_its_own_spacing() {
         let now = Instant::now();
-        assert_eq!(spacing_wait(None, now), None);
+        assert_eq!(spacing_wait(None, now, SPACING), None);
         assert_eq!(
-            spacing_wait(Some(now), now + Duration::from_millis(50)),
+            spacing_wait(Some(now), now + Duration::from_millis(50), SPACING),
             Some(Duration::from_millis(150))
         );
         assert_eq!(
-            spacing_wait(Some(now), now + Duration::from_millis(200)),
+            spacing_wait(Some(now), now + Duration::from_millis(200), SPACING),
             None
+        );
+        assert_eq!(
+            spacing_wait(
+                Some(now),
+                now + Duration::from_millis(200),
+                Duration::from_secs(1)
+            ),
+            Some(Duration::from_millis(800)),
+            "a slower connector waits longer"
         );
     }
 
@@ -485,14 +495,18 @@ mod tests {
     #[tokio::test]
     async fn refuses_everything_when_the_operator_switch_is_off() {
         let gate = NetworkGate::new(false);
-        let outcome = gate.request("fake", &hosts(), true, request()).await;
+        let outcome = gate
+            .request("fake", &hosts(), SPACING, true, request())
+            .await;
         assert!(matches!(outcome, Outcome::Failed { .. }));
     }
 
     #[tokio::test]
     async fn refuses_a_disabled_connector() {
         let gate = NetworkGate::new(true);
-        let outcome = gate.request("fake", &hosts(), false, request()).await;
+        let outcome = gate
+            .request("fake", &hosts(), SPACING, false, request())
+            .await;
         assert!(matches!(outcome, Outcome::Failed { .. }));
     }
 
@@ -503,6 +517,7 @@ mod tests {
             .request(
                 "fake",
                 &hosts(),
+                SPACING,
                 true,
                 HttpRequest::get("https://evil.example/v1"),
             )
@@ -517,6 +532,7 @@ mod tests {
             .request(
                 "fake",
                 &hosts(),
+                SPACING,
                 true,
                 HttpRequest::get("http://api.example.com/v1"),
             )
@@ -715,7 +731,8 @@ mod tests {
         assert_eq!(health.failures, FAILURES_TO_OPEN);
         assert!(health.cooldown_until_ms.is_some());
         assert!(matches!(
-            gate.request("fake", &hosts(), true, request()).await,
+            gate.request("fake", &hosts(), SPACING, true, request())
+                .await,
             Outcome::RetryLater { .. }
         ));
 
@@ -730,8 +747,9 @@ mod tests {
     async fn a_cooldown_refuses_requests_until_it_ends() {
         let gate = NetworkGate::new(true);
         gate.cool_down("fake", 30);
-        let Outcome::RetryLater { after_secs } =
-            gate.request("fake", &hosts(), true, request()).await
+        let Outcome::RetryLater { after_secs } = gate
+            .request("fake", &hosts(), SPACING, true, request())
+            .await
         else {
             panic!("expected the cooldown to refuse the request");
         };

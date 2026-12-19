@@ -9,7 +9,7 @@ use claveso_connector::Capability;
 use serde::Deserialize;
 
 use super::{AdminSignIn, Shell, format_utc, render};
-use crate::connectors::{ConfigFieldView, config_field_views, config_form_values};
+use crate::connectors::{ConfigFieldView, ConnectorsError, config_field_views, config_form_values};
 use crate::db::now_ms;
 use crate::http::error::HttpError;
 use crate::state::AppState;
@@ -38,6 +38,8 @@ struct ConnectorView {
     cooldown_until: Option<String>,
     queued: i64,
     fields: Vec<ConfigFieldView>,
+    interval_override: String,
+    interval_default: u32,
 }
 
 struct OrderEntry {
@@ -65,6 +67,8 @@ struct ConnectorsPage {
     orders: Vec<OrderView>,
     saved: bool,
     error: Option<String>,
+    interval_min: u32,
+    interval_max: u32,
 }
 
 async fn view(
@@ -127,6 +131,10 @@ async fn view(
                     .map(format_utc),
                 queued: depths.get(&manifest.id).copied().unwrap_or(0),
                 fields,
+                interval_override: entry
+                    .interval_override()
+                    .map_or_else(String::new, |millis| millis.to_string()),
+                interval_default: manifest.network.min_interval_ms,
             }
         })
         .collect();
@@ -164,6 +172,8 @@ async fn view(
         orders,
         saved,
         error,
+        interval_min: claveso_connector::MIN_REQUEST_INTERVAL_MS,
+        interval_max: claveso_connector::MAX_REQUEST_INTERVAL_MS,
     }
 }
 
@@ -216,6 +226,47 @@ pub(super) async fn save_config(
     };
     let values = config_form_values(&entry.manifest().server_config, &fields);
     match state.connectors().set_server_config(&id, &values).await {
+        Ok(()) => Redirect::to("/admin/connectors?saved=true").into_response(),
+        Err(err) => render(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            &view(
+                &state,
+                &admin,
+                false,
+                Some(connector_error(admin.i18n, &err)),
+            )
+            .await,
+        ),
+    }
+}
+
+#[derive(Deserialize)]
+pub(super) struct IntervalForm {
+    #[serde(default)]
+    min_interval_ms: String,
+}
+
+pub(super) async fn save_interval(
+    State(state): State<AppState>,
+    admin: AdminSignIn,
+    axum::extract::Path(id): axum::extract::Path<String>,
+    Form(form): Form<IntervalForm>,
+) -> Response {
+    let text = form.min_interval_ms.trim();
+    let result = if text.is_empty() {
+        state.connectors().set_request_interval(&id, None).await
+    } else {
+        match text.parse::<u32>() {
+            Ok(millis) => {
+                state
+                    .connectors()
+                    .set_request_interval(&id, Some(millis))
+                    .await
+            }
+            Err(_) => Err(ConnectorsError::IntervalOutOfRange),
+        }
+    };
+    match result {
         Ok(()) => Redirect::to("/admin/connectors?saved=true").into_response(),
         Err(err) => render(
             StatusCode::UNPROCESSABLE_ENTITY,

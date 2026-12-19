@@ -120,6 +120,7 @@ not_token_account = "O conector não aceita vinculação por token"
 not_oauth_account = "O conector não aceita vinculação por OAuth"
 rejected = "O serviço recusou a solicitação: %{reason}"
 no_public_url = "O servidor não tem URL pública; defina `server.public_url` para usar conectores OAuth"
+interval_out_of_range = "O intervalo entre requisições deve ficar entre %{min} e %{max} ms"
 
 [client]
 show = "Mostrar"

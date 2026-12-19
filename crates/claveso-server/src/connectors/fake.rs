@@ -44,6 +44,7 @@ impl FakeConnector {
                 ],
                 network: NetworkPolicy {
                     allowed_hosts: vec!["example.invalid".to_owned()],
+                    min_interval_ms: claveso_connector::MIN_REQUEST_INTERVAL_MS,
                 },
                 server_config: ConfigSchema {
                     fields: vec![
@@ -375,6 +376,7 @@ impl OAuthFakeConnector {
                 capabilities: Vec::new(),
                 network: NetworkPolicy {
                     allowed_hosts: Vec::new(),
+                    min_interval_ms: claveso_connector::MIN_REQUEST_INTERVAL_MS,
                 },
                 server_config: ConfigSchema { fields: Vec::new() },
                 user_config: ConfigSchema { fields: Vec::new() },

@@ -36,6 +36,7 @@ impl ListenBrainzConnector {
                 capabilities: vec![Capability::Listens],
                 network: NetworkPolicy {
                     allowed_hosts: vec!["api.listenbrainz.org".to_owned()],
+                    min_interval_ms: 200,
                 },
                 server_config: ConfigSchema { fields: Vec::new() },
                 user_config: ConfigSchema { fields: Vec::new() },

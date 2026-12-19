@@ -12,7 +12,7 @@ use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
 
 use crate::catalog::{ArtworkService, VARIOUS_ARTISTS_MBID};
-use crate::connectors::ConnectorsService;
+use crate::connectors::{ConnectorsService, Lookup, lookup_all};
 use crate::db::{Database, now_ms};
 use crate::metrics::Metrics;
 
@@ -137,7 +137,12 @@ impl MetadataService {
             ticks.set_missed_tick_behavior(MissedTickBehavior::Delay);
             loop {
                 tokio::select! {
-                    _ = ticks.tick() => service.run_once().await,
+                    _ = ticks.tick() => {
+                        let run = service.0.cancel.run_until_cancelled(service.run_once());
+                        if run.await.is_none() {
+                            return;
+                        }
+                    }
                     () = service.0.cancel.cancelled() => return,
                 }
             }
@@ -150,23 +155,32 @@ impl MetadataService {
         let _ = tokio::time::timeout(SHUTDOWN_WAIT, self.0.tasks.wait()).await;
     }
 
-    #[tracing::instrument(name = "metadata.refresh", skip(self))]
+    /// Walks every kind until its pass ends or `lookup_all` stops it.
     pub async fn run_once(&self) {
-        if !self.0.connectors.outbound() {
-            return;
+        let (mut artists, mut albums, mut artwork) = (true, true, true);
+        while artists || albums || artwork {
+            (artists, albums, artwork) = self.round(artists, albums, artwork).await;
         }
-        self.artists().await;
-        self.albums().await;
-        self.artwork().await;
     }
 
-    async fn artists(&self) {
+    #[tracing::instrument(name = "metadata.refresh", skip(self))]
+    async fn round(&self, artists: bool, albums: bool, artwork: bool) -> (bool, bool, bool) {
+        if !self.0.connectors.outbound() {
+            return (false, false, false);
+        }
+        let artists = artists && self.artists().await;
+        let albums = albums && self.albums().await;
+        let artwork = artwork && self.artwork().await;
+        (artists, albums, artwork)
+    }
+
+    async fn artists(&self) -> bool {
         let sources = self
             .0
             .connectors
             .metadata_sources(Capability::ArtistMetadata);
         if sources.is_empty() {
-            return;
+            return false;
         }
         let cutoff = now_ms().saturating_sub(TTL_MS);
         let cursor = self.0.artist_cursor.load(Ordering::Relaxed);
@@ -190,7 +204,7 @@ impl MetadataService {
             Ok(rows) => rows,
             Err(err) => {
                 tracing::warn!(error = %err, "cannot list artists to enrich");
-                return;
+                return false;
             }
         };
         let rows: Vec<ArtistRow> = rows
@@ -203,17 +217,15 @@ impl MetadataService {
                 url: row.url,
             })
             .collect();
-        advance(
+        let full = advance(
             &self.0.artist_cursor,
             rows.len(),
             rows.last().map(|row| row.id),
         );
-        for row in rows {
-            self.artist(&sources, row).await;
-        }
+        lookup_all(rows, |row| self.artist(&sources, row)).await && full
     }
 
-    async fn artist(&self, sources: &[String], row: ArtistRow) {
+    async fn artist(&self, sources: &[String], row: ArtistRow) -> Lookup {
         let current = ArtistFields {
             musicbrainz_id: row.musicbrainz_id,
             bio: row.bio,
@@ -224,6 +236,7 @@ impl MetadataService {
         let mut next_mbid = current.musicbrainz_id.clone();
         let mut found = false;
         let mut transient = false;
+        let mut throttled = false;
         for source in sources {
             let query = ArtistQuery {
                 name: row.name.clone(),
@@ -247,13 +260,13 @@ impl MetadataService {
                         .metadata_lookup("artist", source, "not_found");
                 }
                 Ok(Outcome::RetryLater { .. }) => {
-                    transient = true;
+                    (transient, throttled) = (true, true);
                     self.0
                         .metrics
                         .metadata_lookup("artist", source, "retry_later");
                 }
                 Ok(Outcome::Unauthorized) => {
-                    transient = true;
+                    (transient, throttled) = (true, true);
                     self.0
                         .metrics
                         .metadata_lookup("artist", source, "unauthorized");
@@ -265,7 +278,7 @@ impl MetadataService {
             }
         }
         if !found && transient {
-            return;
+            return Lookup::of(throttled, transient);
         }
         let stored = ArtistFields {
             musicbrainz_id: current.musicbrainz_id.or(fields.musicbrainz_id),
@@ -279,6 +292,7 @@ impl MetadataService {
         {
             tracing::warn!(error = %err, artist_id = row.id, "cannot store artist metadata");
         }
+        Lookup::of(throttled, transient)
     }
 
     async fn store_artist(
@@ -335,13 +349,13 @@ impl MetadataService {
         tx.commit().await
     }
 
-    async fn albums(&self) {
+    async fn albums(&self) -> bool {
         let sources = self
             .0
             .connectors
             .metadata_sources(Capability::AlbumMetadata);
         if sources.is_empty() {
-            return;
+            return false;
         }
         let cutoff = now_ms().saturating_sub(TTL_MS);
         let cursor = self.0.album_cursor.load(Ordering::Relaxed);
@@ -367,7 +381,7 @@ impl MetadataService {
             Ok(rows) => rows,
             Err(err) => {
                 tracing::warn!(error = %err, "cannot list albums to enrich");
-                return;
+                return false;
             }
         };
         let rows: Vec<AlbumRow> = rows
@@ -382,17 +396,15 @@ impl MetadataService {
                 artist: row.artist,
             })
             .collect();
-        advance(
+        let full = advance(
             &self.0.album_cursor,
             rows.len(),
             rows.last().map(|row| row.id),
         );
-        for row in rows {
-            self.album(&sources, row).await;
-        }
+        lookup_all(rows, |row| self.album(&sources, row)).await && full
     }
 
-    async fn album(&self, sources: &[String], row: AlbumRow) {
+    async fn album(&self, sources: &[String], row: AlbumRow) -> Lookup {
         let current = AlbumFields {
             musicbrainz_release_id: row.musicbrainz_release_id,
             musicbrainz_release_group_id: row.musicbrainz_release_group_id,
@@ -405,6 +417,7 @@ impl MetadataService {
         let mut next_group = current.musicbrainz_release_group_id.clone();
         let mut found = false;
         let mut transient = false;
+        let mut throttled = false;
         for source in sources {
             let query = AlbumQuery {
                 artist: row.artist.clone().unwrap_or_default(),
@@ -431,13 +444,13 @@ impl MetadataService {
                     self.0.metrics.metadata_lookup("album", source, "not_found");
                 }
                 Ok(Outcome::RetryLater { .. }) => {
-                    transient = true;
+                    (transient, throttled) = (true, true);
                     self.0
                         .metrics
                         .metadata_lookup("album", source, "retry_later");
                 }
                 Ok(Outcome::Unauthorized) => {
-                    transient = true;
+                    (transient, throttled) = (true, true);
                     self.0
                         .metrics
                         .metadata_lookup("album", source, "unauthorized");
@@ -449,7 +462,7 @@ impl MetadataService {
             }
         }
         if !found && transient {
-            return;
+            return Lookup::of(throttled, transient);
         }
         let stored = AlbumFields {
             musicbrainz_release_id: current
@@ -468,6 +481,7 @@ impl MetadataService {
         {
             tracing::warn!(error = %err, album_id = row.id, "cannot store album metadata");
         }
+        Lookup::of(throttled, transient)
     }
 
     async fn store_album(
@@ -527,10 +541,10 @@ impl MetadataService {
         tx.commit().await
     }
 
-    async fn artwork(&self) {
+    async fn artwork(&self) -> bool {
         let sources = self.0.connectors.metadata_sources(Capability::Artwork);
         if sources.is_empty() {
-            return;
+            return false;
         }
         let cutoff = now_ms().saturating_sub(TTL_MS);
         let cursor = self.0.artwork_cursor.load(Ordering::Relaxed);
@@ -556,7 +570,7 @@ impl MetadataService {
             Ok(rows) => rows,
             Err(err) => {
                 tracing::warn!(error = %err, "cannot list albums without artwork");
-                return;
+                return false;
             }
         };
         let rows: Vec<ArtworkRow> = rows
@@ -569,19 +583,18 @@ impl MetadataService {
                 artist: row.artist,
             })
             .collect();
-        advance(
+        let full = advance(
             &self.0.artwork_cursor,
             rows.len(),
             rows.last().map(|row| row.id),
         );
-        for row in rows {
-            self.album_artwork(&sources, row).await;
-        }
+        lookup_all(rows, |row| self.album_artwork(&sources, row)).await && full
     }
 
-    async fn album_artwork(&self, sources: &[String], row: ArtworkRow) {
+    async fn album_artwork(&self, sources: &[String], row: ArtworkRow) -> Lookup {
         let mut found = false;
         let mut transient = false;
+        let mut throttled = false;
         for source in sources {
             let query = ArtworkQuery {
                 artist: row.artist.clone().unwrap_or_default(),
@@ -602,13 +615,11 @@ impl MetadataService {
                         let response = match downloaded {
                             Ok(Outcome::Found(response)) if response.status == 200 => response,
                             Ok(Outcome::Found(response)) if response.status == 404 => continue,
-                            Ok(
-                                Outcome::RetryLater { .. }
-                                | Outcome::Unauthorized
-                                | Outcome::Failed { .. }
-                                | Outcome::Found(_),
-                            )
-                            | Err(_) => {
+                            Ok(Outcome::RetryLater { .. } | Outcome::Unauthorized) => {
+                                (transient, throttled) = (true, true);
+                                continue;
+                            }
+                            Ok(Outcome::Failed { .. } | Outcome::Found(_)) | Err(_) => {
                                 transient = true;
                                 continue;
                             }
@@ -633,18 +644,21 @@ impl MetadataService {
                     }
                 }
                 Ok(Outcome::NotFound) => {}
-                Ok(Outcome::RetryLater { .. } | Outcome::Unauthorized | Outcome::Failed { .. })
-                | Err(_) => {
+                Ok(Outcome::RetryLater { .. } | Outcome::Unauthorized) => {
+                    (transient, throttled) = (true, true);
+                }
+                Ok(Outcome::Failed { .. }) | Err(_) => {
                     transient = true;
                 }
             }
         }
-        if found {
-            return;
-        }
-        if !transient && let Err(err) = self.store_artwork(row.id, None, now_ms()).await {
+        if !found
+            && !transient
+            && let Err(err) = self.store_artwork(row.id, None, now_ms()).await
+        {
             tracing::warn!(error = %err, album_id = row.id, "cannot store an artwork miss");
         }
+        Lookup::of(throttled, transient && !found)
     }
 
     async fn store_artwork(
@@ -667,12 +681,16 @@ impl MetadataService {
     }
 }
 
-fn advance(cursor: &AtomicI64, rows: usize, last: Option<i64>) {
+/// Whether the batch was full, so the pass goes on.
+fn advance(cursor: &AtomicI64, rows: usize, last: Option<i64>) -> bool {
     if i64::try_from(rows).unwrap_or(i64::MAX) < BATCH {
         cursor.store(0, Ordering::Relaxed);
-    } else if let Some(id) = last {
+        return false;
+    }
+    if let Some(id) = last {
         cursor.store(id, Ordering::Relaxed);
     }
+    true
 }
 
 struct ArtistRow {
@@ -909,6 +927,75 @@ mod tests {
             .unwrap();
         assert_eq!(album.description.as_deref(), Some("Fake description"));
         assert_eq!(album.url.as_deref(), Some("https://example.invalid/album"));
+    }
+
+    async fn add_artists(state: &AppState, count: i64) {
+        let pool = state.db().pool();
+        sqlx::query(
+            "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < ?1)
+             INSERT INTO artists (id, name, created_at, updated_at)
+             SELECT 1000 + i, 'Extra ' || i, 0, 0 FROM n",
+        )
+        .bind(count)
+        .execute(pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO library_artists (library_id, artist_id, role)
+             SELECT (SELECT id FROM libraries), id, 'artist' FROM artists
+             WHERE id BETWEEN 1001 AND 1000 + ?1",
+        )
+        .bind(count)
+        .execute(pool)
+        .await
+        .unwrap();
+    }
+
+    async fn set_artist_meta(state: &AppState, outcome: &str) {
+        let mut config = serde_json::Map::new();
+        config.insert("artist_meta".to_owned(), serde_json::json!(outcome));
+        config.insert("album_meta".to_owned(), serde_json::json!("found"));
+        config.insert("artwork".to_owned(), serde_json::json!("not_found"));
+        state
+            .connectors()
+            .set_server_config("fake", &config)
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_run_walks_every_batch_of_a_pass() {
+        let (fixture, _dir) = fixture("not_found").await;
+        add_artists(&fixture.state, BATCH + 10).await;
+        fixture.state.metadata().run_once().await;
+
+        let fetched: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM artist_info")
+            .fetch_one(fixture.state.db().pool())
+            .await
+            .unwrap();
+        assert_eq!(fetched, BATCH + 11);
+        let metadata = fixture.state.metadata();
+        assert_eq!(metadata.0.artist_cursor.load(Ordering::Relaxed), 0);
+    }
+
+    #[tokio::test]
+    async fn a_lookup_that_is_not_clean_ends_the_run() {
+        let (fixture, _dir) = fixture("not_found").await;
+        add_artists(&fixture.state, BATCH + 10).await;
+        set_artist_meta(&fixture.state, "retry").await;
+        fixture.state.metadata().run_once().await;
+
+        let metadata = fixture.state.metadata();
+        assert_eq!(
+            metadata.0.artist_cursor.load(Ordering::Relaxed),
+            1000 + BATCH,
+            "stopped after the first batch"
+        );
+        let album: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM album_info")
+            .fetch_one(fixture.state.db().pool())
+            .await
+            .unwrap();
+        assert_eq!(album, 1, "other kinds keep going");
     }
 
     #[tokio::test]

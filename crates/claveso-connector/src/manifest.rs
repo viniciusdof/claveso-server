@@ -88,6 +88,11 @@ impl Manifest {
         if self.name.is_empty() {
             return Err("connector name must not be empty");
         }
+        if !(MIN_REQUEST_INTERVAL_MS..=MAX_REQUEST_INTERVAL_MS)
+            .contains(&self.network.min_interval_ms)
+        {
+            return Err("min_interval_ms is out of range");
+        }
         Ok(())
     }
 
@@ -97,11 +102,18 @@ impl Manifest {
     }
 }
 
-/// The hosts a connector may call through the network gate.
+/// Shortest spacing a connector or an admin may ask for.
+pub const MIN_REQUEST_INTERVAL_MS: u32 = 200;
+/// Longest spacing a connector or an admin may ask for.
+pub const MAX_REQUEST_INTERVAL_MS: u32 = 10_000;
+
+/// What a connector may do through the network gate.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NetworkPolicy {
     /// Exact hosts or `*.suffix` wildcards, e.g. `["api.listenbrainz.org"]`.
     pub allowed_hosts: Vec<String>,
+    /// Default spacing between requests, honoring the service's rules; admins may change it.
+    pub min_interval_ms: u32,
 }
 
 /// How a user links an account.
@@ -170,10 +182,25 @@ mod tests {
             capabilities: Vec::new(),
             network: NetworkPolicy {
                 allowed_hosts: Vec::new(),
+                min_interval_ms: MIN_REQUEST_INTERVAL_MS,
             },
             server_config: ConfigSchema { fields: Vec::new() },
             user_config: ConfigSchema { fields: Vec::new() },
             account: AccountKind::None,
+        }
+    }
+
+    #[test]
+    fn the_request_interval_stays_in_range() {
+        for (interval, valid) in [
+            (MIN_REQUEST_INTERVAL_MS - 1, false),
+            (MIN_REQUEST_INTERVAL_MS, true),
+            (MAX_REQUEST_INTERVAL_MS, true),
+            (MAX_REQUEST_INTERVAL_MS + 1, false),
+        ] {
+            let mut manifest = manifest(crate::CONNECTOR_API_VERSION);
+            manifest.network.min_interval_ms = interval;
+            assert_eq!(manifest.validate().is_ok(), valid, "{interval}");
         }
     }
 

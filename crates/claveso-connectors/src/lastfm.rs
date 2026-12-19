@@ -53,6 +53,7 @@ impl LastFmConnector {
                         "www.last.fm".to_owned(),
                         "lastfm-img.freetls.fastly.net".to_owned(),
                     ],
+                    min_interval_ms: 200,
                 },
                 server_config: ConfigSchema {
                     fields: vec![

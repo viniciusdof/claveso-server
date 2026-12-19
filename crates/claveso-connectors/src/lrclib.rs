@@ -37,6 +37,7 @@ impl LrclibConnector {
                 capabilities: vec![Capability::Lyrics],
                 network: NetworkPolicy {
                     allowed_hosts: vec!["lrclib.net".to_owned()],
+                    min_interval_ms: 1_000,
                 },
                 server_config: ConfigSchema { fields: Vec::new() },
                 user_config: ConfigSchema { fields: Vec::new() },

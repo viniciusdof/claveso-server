@@ -28,6 +28,7 @@ base64 = "0.23.1"
 bytes = "1.12.2"
 getrandom = "0.4.3"
 futures-util = { version = "0.3.34", default-features = false, features = [
+    "alloc",
     "sink",
 ] }
 ferroid = { version = "3.1.1", default-features = false, features = [

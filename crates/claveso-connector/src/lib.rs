@@ -22,7 +22,10 @@ pub use config::{
 };
 pub use context::{Host, LogLevel};
 pub use http::{HttpMethod, HttpRequest, HttpResponse};
-pub use manifest::{AccountKind, Capability, Connector, Manifest, NetworkPolicy};
+pub use manifest::{
+    AccountKind, Capability, Connector, MAX_REQUEST_INTERVAL_MS, MIN_REQUEST_INTERVAL_MS, Manifest,
+    NetworkPolicy,
+};
 pub use outcome::Outcome;
 pub use types::{
     Account, AlbumMetadata, AlbumQuery, ArtistMetadata, ArtistQuery, ArtworkCandidate,
@@ -31,4 +34,4 @@ pub use types::{
 };
 
 /// Contract version; the host loads only connectors that report it.
-pub const CONNECTOR_API_VERSION: u32 = 1;
+pub const CONNECTOR_API_VERSION: u32 = 2;

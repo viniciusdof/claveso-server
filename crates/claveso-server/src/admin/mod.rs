@@ -80,6 +80,10 @@ pub fn router(state: AppState) -> Router {
             "/admin/connectors/{id}/config",
             post(connectors::save_config),
         )
+        .route(
+            "/admin/connectors/{id}/interval",
+            post(connectors::save_interval),
+        )
         .route("/admin/connectors/order", post(connectors::move_connector))
         .layer(from_fn(web::require_admin))
         .layer(from_fn(web::require_sign_in))

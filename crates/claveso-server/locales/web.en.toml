@@ -120,6 +120,7 @@ not_token_account = "Connector does not accept token linking"
 not_oauth_account = "Connector does not accept OAuth linking"
 rejected = "The service rejected the request: %{reason}"
 no_public_url = "The server has no public URL; set `server.public_url` to use OAuth connectors"
+interval_out_of_range = "The request interval must be between %{min} and %{max} ms"
 
 [client]
 show = "Show"

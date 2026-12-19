@@ -17,7 +17,7 @@ use tokio_util::task::TaskTracker;
 use tracing::Instrument as _;
 
 use crate::catalog::embedded_lyrics;
-use crate::connectors::{ConnectorsService, LyricsClaims, SecretsError};
+use crate::connectors::{ConnectorsService, Lookup, LyricsClaims, SecretsError, lookup_all};
 use crate::db::{Database, now_ms};
 use crate::library::resolve_inside;
 use crate::metrics::Metrics;
@@ -107,7 +107,12 @@ impl LyricsService {
             ticks.set_missed_tick_behavior(MissedTickBehavior::Delay);
             loop {
                 tokio::select! {
-                    _ = ticks.tick() => service.run_once().await,
+                    _ = ticks.tick() => {
+                        let run = service.0.cancel.run_until_cancelled(service.run_once());
+                        if run.await.is_none() {
+                            return;
+                        }
+                    }
                     () = service.0.cancel.cancelled() => return,
                 }
             }
@@ -239,15 +244,19 @@ impl LyricsService {
         }
     }
 
-    /// One background pass over tracks without local lyrics.
-    #[tracing::instrument(name = "lyrics.fetch", skip(self))]
+    /// Walks tracks without local lyrics until the pass ends or `lookup_all` stops it.
     pub async fn run_once(&self) {
+        while self.batch().await {}
+    }
+
+    #[tracing::instrument(name = "lyrics.fetch", skip(self))]
+    async fn batch(&self) -> bool {
         if !self.0.connectors.outbound() {
-            return;
+            return false;
         }
         let sources = self.0.connectors.lyrics_sources();
         if sources.is_empty() {
-            return;
+            return false;
         }
         let cutoff = self.0.settings.current().lyrics.miss_cutoff(now_ms());
         let sources_json = serde_json::Value::from(sources.clone()).to_string();
@@ -283,26 +292,37 @@ impl LyricsService {
             Ok(rows) => rows,
             Err(err) => {
                 tracing::warn!(error = %err, "cannot look up tracks without lyrics");
-                return;
+                return false;
             }
         };
-        if i64::try_from(rows.len()).unwrap_or(i64::MAX) < REMOTE_BATCH {
+        let full = i64::try_from(rows.len()).unwrap_or(i64::MAX) >= REMOTE_BATCH;
+        if !full {
             self.0.cursor.store(0, Ordering::Relaxed);
         } else if let Some(last) = rows.last() {
             self.0.cursor.store(last.id, Ordering::Relaxed);
         }
-        for row in rows {
+        let sources = &sources;
+        lookup_all(rows, |row| async move {
             let query = LyricsQuery {
                 title: row.title,
                 artist: row.artist.unwrap_or_default(),
                 album: row.album,
                 duration_ms: row.duration_ms,
             };
-            self.lookup(&sources, row.id, &query, cutoff).await;
-        }
+            self.lookup(sources, row.id, &query, cutoff).await
+        })
+        .await
+            && full
     }
 
-    async fn lookup(&self, sources: &[String], track_id: i64, query: &LyricsQuery, cutoff: i64) {
+    async fn lookup(
+        &self,
+        sources: &[String],
+        track_id: i64,
+        query: &LyricsQuery,
+        cutoff: i64,
+    ) -> Lookup {
+        let (mut throttled, mut failed) = (false, false);
         let existing = self.existing(track_id, sources).await;
         for connector_id in sources {
             if existing
@@ -324,14 +344,17 @@ impl LyricsService {
                     self.0
                         .metrics
                         .lyrics_remote(connector_id, outcome_label(&outcome));
-                    if matches!(outcome, Outcome::NotFound) {
-                        self.store_miss(track_id, connector_id).await;
+                    match outcome {
+                        Outcome::NotFound => self.store_miss(track_id, connector_id).await,
+                        Outcome::RetryLater { .. } | Outcome::Unauthorized => throttled = true,
+                        _ => failed = true,
                     }
                     continue;
                 }
                 Err(err) => {
                     tracing::debug!(connector = connector_id, error = %err, "lyrics search failed");
                     self.0.metrics.lyrics_remote(connector_id, "failed");
+                    failed = true;
                     continue;
                 }
             };
@@ -369,22 +392,26 @@ impl LyricsService {
                     self.0.metrics.lyrics_remote(connector_id, "found");
                     self.store_found(track_id, connector_id, &lyrics, None)
                         .await;
-                    return;
+                    return Lookup::of(throttled, false);
                 }
                 Ok(outcome) => {
                     self.0
                         .metrics
                         .lyrics_remote(connector_id, outcome_label(&outcome));
-                    if matches!(outcome, Outcome::NotFound) {
-                        self.store_miss(track_id, connector_id).await;
+                    match outcome {
+                        Outcome::NotFound => self.store_miss(track_id, connector_id).await,
+                        Outcome::RetryLater { .. } | Outcome::Unauthorized => throttled = true,
+                        _ => failed = true,
                     }
                 }
                 Err(err) => {
                     tracing::debug!(connector = connector_id, error = %err, "lyrics fetch failed");
                     self.0.metrics.lyrics_remote(connector_id, "failed");
+                    failed = true;
                 }
             }
         }
+        Lookup::of(throttled, failed)
     }
 
     async fn find(
@@ -746,6 +773,52 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(first.1, second, "a fresh miss is not searched again");
+    }
+
+    async fn add_tracks(state: &AppState, count: i64) {
+        sqlx::query(
+            "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < ?1)
+             INSERT INTO tracks (id, library_id, relative_path, title, duration_ms, format,
+                                 file_size_bytes, file_modified_at, pid, created_at, updated_at)
+             SELECT 1000000 + i, (SELECT id FROM libraries), 'extra/' || i || '.flac',
+                    'Extra ' || i, 200000, 'flac', 1, 0, 'extra-' || i, 0, 0
+             FROM n",
+        )
+        .bind(count)
+        .execute(state.db().pool())
+        .await
+        .unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_run_walks_every_batch_of_a_pass() {
+        let fixture = fixture().await;
+        add_tracks(&fixture.state, 2 * REMOTE_BATCH + 5).await;
+        set_lyrics(&fixture.state, "found").await;
+        fixture.state.lyrics().run_once().await;
+
+        let found: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM remote_lyrics")
+            .fetch_one(fixture.state.db().pool())
+            .await
+            .unwrap();
+        assert_eq!(found, 2 * REMOTE_BATCH + 6);
+        assert_eq!(fixture.state.lyrics().0.cursor.load(Ordering::Relaxed), 0);
+    }
+
+    #[tokio::test]
+    async fn a_throttled_or_broken_connector_ends_the_run() {
+        for outcome in ["retry", "failed"] {
+            let fixture = fixture().await;
+            add_tracks(&fixture.state, 2 * REMOTE_BATCH + 5).await;
+            set_lyrics(&fixture.state, outcome).await;
+            fixture.state.lyrics().run_once().await;
+
+            assert_eq!(
+                fixture.state.lyrics().0.cursor.load(Ordering::Relaxed),
+                1_000_000 + REMOTE_BATCH,
+                "{outcome}: stopped after the first batch"
+            );
+        }
     }
 
     #[tokio::test]

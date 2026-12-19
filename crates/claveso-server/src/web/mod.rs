@@ -714,6 +714,10 @@ pub(crate) fn connector_error(i18n: I18n, err: &ConnectorsError) -> String {
             i18n.t("errors.connector.rejected").arg("reason", reason)
         }
         ConnectorsError::NoPublicUrl => i18n.t("errors.connector.no_public_url"),
+        ConnectorsError::IntervalOutOfRange => i18n
+            .t("errors.connector.interval_out_of_range")
+            .arg("min", claveso_connector::MIN_REQUEST_INTERVAL_MS)
+            .arg("max", claveso_connector::MAX_REQUEST_INTERVAL_MS),
         other => return capitalize(&other.to_string()),
     };
     text.into()

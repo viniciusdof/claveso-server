@@ -371,6 +371,7 @@ CREATE TABLE connectors (
     enabled    INTEGER NOT NULL DEFAULT 0 CHECK (enabled IN (0, 1)),
     config     TEXT    NOT NULL DEFAULT '{}' CHECK (json_valid(config)),
     secrets    BLOB,
+    min_interval_ms INTEGER,
     updated_at INTEGER NOT NULL
 ) STRICT;
 

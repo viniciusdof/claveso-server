@@ -81,6 +81,18 @@
       </form>
     </details>
     {% endif %}
+
+    <details class="mt-4">
+      <summary class="mono cursor-pointer text-sm text-soft">{{ i18n.t("admin.connectors.request_rate") }}</summary>
+      <form method="post" action="/admin/connectors/{{ connector.id }}/interval" class="mt-4 max-w-xl space-y-4">
+        <div>
+          <label class="label-f" for="i-{{ connector.id }}">{{ i18n.t("admin.connectors.request_interval") }}</label>
+          <input class="field mono" id="i-{{ connector.id }}" name="min_interval_ms" type="number" inputmode="numeric" step="1" min="{{ interval_min }}" max="{{ interval_max }}" value="{{ connector.interval_override }}" placeholder="{{ connector.interval_default }}" aria-describedby="ih-{{ connector.id }}">
+          <p class="hint" id="ih-{{ connector.id }}">{{ i18n.t("admin.connectors.request_interval_hint").arg("default", connector.interval_default) }}</p>
+        </div>
+        <button type="submit" class="btn btn-sm btn-primary">{{ i18n.t("connectors.save_settings") }}</button>
+      </form>
+    </details>
   </section>
   {% endfor %}
 </div>
