@@ -1,16 +1,16 @@
 {
   "db_name": "SQLite",
-  "query": "SELECT t.album_id AS \"album_id!\", t.relative_path, t.has_cover AS \"has_cover: bool\",\n                  al.cover_path\n           FROM tracks t JOIN albums al ON al.id = t.album_id\n           WHERE t.library_id = ? AND t.missing_at IS NULL\n           ORDER BY t.album_id, t.disc_number, t.track_number, t.relative_path",
+  "query": "SELECT id AS \"id!\", relative_path, lyrics_path,\n                      has_embedded_lyrics AS \"embedded: bool\"\n               FROM tracks WHERE library_id = ?1 AND missing_at IS NULL AND id > ?2\n               ORDER BY id LIMIT ?3",
   "describe": {
     "columns": [
       {
-        "name": "album_id!",
+        "name": "id!",
         "ordinal": 0,
         "type_info": "Integer",
         "origin": {
           "Table": {
             "table": "tracks",
-            "name": "album_id"
+            "name": "id"
           }
         }
       },
@@ -26,37 +26,37 @@
         }
       },
       {
-        "name": "has_cover: bool",
+        "name": "lyrics_path",
         "ordinal": 2,
-        "type_info": "Integer",
+        "type_info": "Text",
         "origin": {
           "Table": {
             "table": "tracks",
-            "name": "has_cover"
+            "name": "lyrics_path"
           }
         }
       },
       {
-        "name": "cover_path",
+        "name": "embedded: bool",
         "ordinal": 3,
-        "type_info": "Text",
+        "type_info": "Integer",
         "origin": {
           "Table": {
-            "table": "albums",
-            "name": "cover_path"
+            "table": "tracks",
+            "name": "has_embedded_lyrics"
           }
         }
       }
     ],
     "parameters": {
-      "Right": 1
+      "Right": 3
     },
     "nullable": [
+      false,
+      false,
       true,
-      false,
-      false,
-      true
+      false
     ]
   },
-  "hash": "8d97cb846c4bd85cdc59d067013125047add4f791e8043f1bb48d2568b30c1bb"
+  "hash": "2014decbd92a7734fea6c26e4c4c5493d0c58f934e3e1facf30c05350c91a977"
 }

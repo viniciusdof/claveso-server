@@ -1,0 +1,33 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT folder, COUNT(*) AS \"count!\" FROM tracks\n           WHERE library_id = ?1 AND missing_at IS NULL\n             AND folder IN (SELECT value FROM json_each(?2))\n           GROUP BY folder",
+  "describe": {
+    "columns": [
+      {
+        "name": "folder",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "tracks",
+            "name": "folder"
+          }
+        }
+      },
+      {
+        "name": "count!",
+        "ordinal": 1,
+        "type_info": "Integer",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": [
+      false,
+      false
+    ]
+  },
+  "hash": "e98244834454d001f33ea9420e844847bca45cd505b8b924207771415440dd92"
+}

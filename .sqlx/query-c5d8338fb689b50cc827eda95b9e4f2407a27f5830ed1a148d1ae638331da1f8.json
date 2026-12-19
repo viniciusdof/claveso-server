@@ -1,0 +1,98 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT relative_path, mtime_ns, deep_at, cover, cover_rank, sidecars, present_tracks\n         FROM scan_folders WHERE library_id = ?",
+  "describe": {
+    "columns": [
+      {
+        "name": "relative_path",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "scan_folders",
+            "name": "relative_path"
+          }
+        }
+      },
+      {
+        "name": "mtime_ns",
+        "ordinal": 1,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "scan_folders",
+            "name": "mtime_ns"
+          }
+        }
+      },
+      {
+        "name": "deep_at",
+        "ordinal": 2,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "scan_folders",
+            "name": "deep_at"
+          }
+        }
+      },
+      {
+        "name": "cover",
+        "ordinal": 3,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "scan_folders",
+            "name": "cover"
+          }
+        }
+      },
+      {
+        "name": "cover_rank",
+        "ordinal": 4,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "scan_folders",
+            "name": "cover_rank"
+          }
+        }
+      },
+      {
+        "name": "sidecars",
+        "ordinal": 5,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "scan_folders",
+            "name": "sidecars"
+          }
+        }
+      },
+      {
+        "name": "present_tracks",
+        "ordinal": 6,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "scan_folders",
+            "name": "present_tracks"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      true,
+      true,
+      false,
+      false
+    ]
+  },
+  "hash": "c5d8338fb689b50cc827eda95b9e4f2407a27f5830ed1a148d1ae638331da1f8"
+}

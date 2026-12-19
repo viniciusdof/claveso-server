@@ -75,10 +75,16 @@ impl Scanner {
     /// Returns `false` when this library is already being scanned; `force` skips the missing guard.
     #[must_use]
     pub fn start(&self, library_id: i64, force: bool) -> bool {
-        self.start_or_queue(library_id, force, false)
+        self.start_or_queue(library_id, force, false, true)
     }
 
-    fn start_or_queue(&self, library_id: i64, force: bool, queue_if_running: bool) -> bool {
+    fn start_or_queue(
+        &self,
+        library_id: i64,
+        force: bool,
+        queue_if_running: bool,
+        deep: bool,
+    ) -> bool {
         {
             let mut state = self.state();
             if matches!(
@@ -99,7 +105,7 @@ impl Scanner {
             );
         }
         let scanner = self.clone();
-        let scan = async move { scanner.run(library_id, force).await };
+        let scan = async move { scanner.run(library_id, force, deep).await };
         self.0
             .tasks
             .spawn(scan.instrument(tracing::Span::current()));
@@ -190,8 +196,12 @@ impl Scanner {
             {
                 continue;
             }
-            let _started =
-                self.start_or_queue(library.id, false, trigger == ScanTrigger::RulesChanged);
+            let _started = self.start_or_queue(
+                library.id,
+                false,
+                trigger == ScanTrigger::RulesChanged,
+                !matches!(trigger, ScanTrigger::Interval),
+            );
         }
     }
 
@@ -263,7 +273,7 @@ impl Scanner {
     }
 
     #[tracing::instrument(name = "scan", skip(self))]
-    async fn run(&self, library_id: i64, force: bool) {
+    async fn run(&self, library_id: i64, force: bool, deep: bool) {
         let started = Instant::now();
         let settings = Arc::clone(&self.0.settings.current());
         let result = match self.0.libraries.get(library_id).await {
@@ -282,6 +292,7 @@ impl Scanner {
                             *current = report;
                         }
                     },
+                    deep,
                 )
                 .await
             }
@@ -543,7 +554,7 @@ mod tests {
         scanner.scan_all(ScanTrigger::RulesChanged).await;
         assert!(scanner.state().rescan.contains(&id));
 
-        scanner.run(id, false).await;
+        scanner.run(id, false, true).await;
         assert!(scanner.state().rescan.is_empty());
         assert!(
             matches!(scanner.status(id), Some(ScanStatus::Running { .. })),

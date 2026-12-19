@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "DELETE FROM scan_folders WHERE library_id = ?1\n           AND relative_path NOT IN (SELECT value FROM json_each(?2))",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": []
+  },
+  "hash": "d2e2f721bc091427fcb12a9d51202b7498badfd1e6069f15276ef0fdb0b3cf03"
+}

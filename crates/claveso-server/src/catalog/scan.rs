@@ -1,15 +1,16 @@
 use std::collections::{HashMap, HashSet};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 use std::time::UNIX_EPOCH;
 
 use claveso_protocol::{Role, ScanReport};
 use ignore::WalkBuilder;
+use ignore::gitignore::GitignoreBuilder;
 use sqlx_otel::QueryAnnotateExt as _;
 use thiserror::Error;
+use tokio::sync::mpsc;
 use tokio::task::JoinSet;
 use tokio_util::sync::CancellationToken;
-use tracing::Instrument as _;
 
 use super::album::{self, AlbumArtists, AlbumTrack};
 use super::search;
@@ -23,6 +24,11 @@ use crate::settings::TagRules;
 const BATCH: usize = 32;
 const IGNORE_FILE: &str = ".clavesoignore";
 const NO_MEDIA_FILE: &str = ".nomedia";
+/// An unchanged folder's cached listing is trusted for this long, then deep-checked again.
+const FOLDER_DEEP_INTERVAL_MS: i64 = 24 * 60 * 60 * 1000;
+const FOLDER_BATCH: usize = 500;
+const SYNC_BATCH: i64 = 1_000;
+const ALBUM_SYNC_BATCH: i64 = 200;
 
 #[derive(Debug, Error)]
 pub enum ScanError {
@@ -50,14 +56,6 @@ pub enum ScanError {
     Task(#[from] tokio::task::JoinError),
 }
 
-#[derive(Debug, Default)]
-struct Walk {
-    files: Vec<FoundFile>,
-    unreadable: Vec<PathBuf>,
-    covers: HashMap<PathBuf, (usize, String)>,
-    sidecars_by_stem: HashMap<String, String>,
-}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct FoundFile {
     relative_path: String,
@@ -77,15 +75,42 @@ struct Existing {
     missing: bool,
 }
 
-#[derive(Debug, Default)]
-struct Plan {
-    unchanged: u64,
-    restore: Vec<Existing>,
-    /// Files to read, with the row at the same path, if any.
-    read: Vec<(FoundFile, Option<Existing>)>,
-    vanished: Vec<Existing>,
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+struct FolderRow {
+    mtime_ns: i64,
+    deep_at: i64,
+    cover: Option<(usize, String)>,
+    sidecars: Vec<String>,
+    present_tracks: i64,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct FolderEntry {
+    row: FolderRow,
+    skipped: bool,
+}
+
+#[derive(Debug, Default)]
+struct WalkSummary {
+    files: u64,
+    folders: HashMap<String, FolderEntry>,
+    unreadable: Vec<PathBuf>,
+}
+
+enum WalkEvent {
+    File(FoundFile),
+}
+
+struct Walked {
+    covers: HashMap<PathBuf, (usize, String)>,
+    sidecars_by_stem: HashMap<String, String>,
+    unreadable: Vec<PathBuf>,
+}
+
+#[allow(
+    clippy::too_many_lines,
+    reason = "one scan flow: stream the walk, apply batches, then reconcile"
+)]
 #[tracing::instrument(skip_all, fields(library_id = %library.id), err(level = "info"))]
 pub async fn scan_library(
     db: &Database,
@@ -94,36 +119,46 @@ pub async fn scan_library(
     missing_guard: Option<u32>,
     cancel: &CancellationToken,
     progress: impl Fn(ScanReport),
+    deep: bool,
 ) -> Result<ScanReport, ScanError> {
     let fingerprint = tags::fingerprint(rules);
     let reread_all = stored_fingerprint(db, library.id).await? != Some(fingerprint.clone());
     let rules = Arc::new(rules.clone());
-    let walked = walk_in_background(PathBuf::from(&library.root_path), cancel.clone()).await?;
-    if cancel.is_cancelled() {
-        return Err(ScanError::Cancelled);
-    }
+    let root = PathBuf::from(&library.root_path);
+    let present: i64 = sqlx::query_scalar!(
+        "SELECT COUNT(*) FROM tracks WHERE library_id = ? AND missing_at IS NULL",
+        library.id
+    )
+    .with_operation("SELECT", "tracks")
+    .fetch_one(db.pool())
+    .await?;
+    let present = u64::try_from(present).unwrap_or(u64::MAX);
+    clear_scan_seen(db, library.id).await?;
+    let cached = load_folders(db, library.id).await?;
+    let (tx, mut rx) = mpsc::channel::<WalkEvent>(64);
+    let walk_root = root.clone();
+    let walk_cancel = cancel.clone();
+    let walk_span = tracing::info_span!("scan.walk", files = tracing::field::Empty);
+    let span_in_walk = walk_span.clone();
+    let walker = tokio::task::spawn_blocking(move || {
+        span_in_walk.in_scope(|| {
+            let mut emit = |event| tx.blocking_send(event).is_ok();
+            let result = walk_sync(
+                &walk_root,
+                &cached,
+                deep,
+                reread_all,
+                &walk_cancel,
+                &mut emit,
+            );
+            if let Ok(summary) = &result {
+                tracing::Span::current().record("files", summary.files);
+            }
+            result
+        })
+    });
 
-    let count = |n: usize| u64::try_from(n).unwrap_or(u64::MAX);
-    let total = count(walked.files.len());
-    let unreadable_dirs = count(walked.unreadable.len());
-    let mut walked = walked;
-    let files = std::mem::take(&mut walked.files);
-    let existing = existing(db, library.id).await?;
-    let present = count(existing.iter().filter(|row| !row.missing).count());
-    let plan = plan(files, &walked.unreadable, existing, reread_all);
-    let mut report = ScanReport {
-        found: total,
-        unchanged: plan.unchanged,
-        unreadable_dirs,
-        pending: count(plan.read.len()),
-        ..ScanReport::default()
-    };
-    progress(report);
-
-    let mut vanished: HashMap<String, Vec<Existing>> = HashMap::new();
-    for row in plan.vanished {
-        vanished.entry(row.pid.clone()).or_default().push(row);
-    }
+    let mut report = ScanReport::default();
     let mut failures = Vec::new();
     let mut cache = Cache {
         db: db.clone(),
@@ -133,43 +168,109 @@ pub async fn scan_library(
         touched_albums: HashSet::new(),
         touched_artists: HashSet::new(),
     };
+    let mut batch = Vec::with_capacity(BATCH);
+    let mut aborted: Option<ScanError> = None;
+    while let Some(event) = rx.recv().await {
+        match event {
+            WalkEvent::File(file) => batch.push(file),
+        }
+        if batch.len() >= BATCH {
+            if let Err(err) = process_batch(
+                db,
+                library.id,
+                &root,
+                &rules,
+                reread_all,
+                cancel,
+                &mut std::mem::take(&mut batch),
+                &mut cache,
+                &mut report,
+                &mut failures,
+            )
+            .await
+            {
+                aborted = Some(err);
+                break;
+            }
+            progress(report);
+        }
+    }
+    if let Some(err) = aborted {
+        drop(rx);
+        let _ = walker.await;
+        return Err(err);
+    }
+    if !batch.is_empty()
+        && let Err(err) = process_batch(
+            db,
+            library.id,
+            &root,
+            &rules,
+            reread_all,
+            cancel,
+            &mut batch,
+            &mut cache,
+            &mut report,
+            &mut failures,
+        )
+        .await
+    {
+        let _ = walker.await;
+        return Err(err);
+    }
+    let summary = walker.await??;
+    if cancel.is_cancelled() {
+        return Err(ScanError::Cancelled);
+    }
+    report.unreadable_dirs = u64::try_from(summary.unreadable.len()).unwrap_or(u64::MAX);
 
-    read_batches(
-        db,
+    let mut skipped = Vec::new();
+    let mut skipped_unchanged = 0_u64;
+    for (folder, entry) in &summary.folders {
+        if entry.skipped {
+            skipped.push(folder.clone());
+            skipped_unchanged += u64::try_from(entry.row.present_tracks).unwrap_or(0);
+        }
+    }
+    for dir in &summary.unreadable {
+        mark_unreadable_seen(db, library.id, dir).await?;
+    }
+    report.found = summary.files + skipped_unchanged;
+    report.unchanged += skipped_unchanged;
+    let skipped_json = id_list_str(&skipped);
+
+    let missing_row = sqlx::query!(
+        r#"SELECT COUNT(*) AS "missing!" FROM tracks t
+           WHERE t.library_id = ?1 AND t.missing_at IS NULL
+             AND t.folder NOT IN (SELECT value FROM json_each(?2))
+             AND NOT EXISTS (SELECT 1 FROM scan_seen s
+                             WHERE s.library_id = t.library_id AND s.track_id = t.id)"#,
         library.id,
-        &rules,
-        cancel,
-        plan.read,
-        &mut vanished,
-        &mut cache,
-        &mut report,
-        &mut failures,
-        &progress,
+        skipped_json,
     )
+    .with_operation("SELECT", "tracks")
+    .fetch_one(db.pool())
     .await?;
-
-    let missing = count(
-        vanished
-            .values()
-            .flatten()
-            .filter(|row| !row.missing)
-            .count(),
-    );
+    let missing = u64::try_from(missing_row.missing).unwrap_or(u64::MAX);
     if missing_guard.is_some_and(|percent| too_many_missing(missing, present, percent)) {
+        clear_scan_seen(db, library.id).await?;
         return Err(ScanError::TooManyMissing { missing, present });
     }
 
-    reconcile(
-        &mut cache,
+    let view = Walked::from_folders(&summary);
+    unfiltered_restores(db, library.id, &mut cache, &mut report).await?;
+    mark_vanished(
+        db,
         library.id,
-        &plan.restore,
-        vanished,
-        &walked,
-        &failures,
+        now_ms(),
+        &skipped_json,
+        &mut cache,
         &mut report,
     )
     .await?;
-
+    reconcile(&mut cache, library.id, &view, &failures).await?;
+    save_folders(db, library.id, &summary.folders).await?;
+    clear_scan_seen(db, library.id).await?;
     save_fingerprint(db, library.id, &fingerprint).await?;
 
     progress(report);
@@ -180,83 +281,456 @@ fn too_many_missing(missing: u64, present: u64, percent: u32) -> bool {
     missing.saturating_mul(100) > present.saturating_mul(u64::from(percent))
 }
 
+async fn clear_scan_seen(db: &Database, library_id: i64) -> Result<(), sqlx::Error> {
+    sqlx::query!("DELETE FROM scan_seen WHERE library_id = ?", library_id)
+        .with_operation("DELETE", "scan_seen")
+        .execute(db.pool())
+        .await?;
+    Ok(())
+}
+
+async fn load_folders(
+    db: &Database,
+    library_id: i64,
+) -> Result<HashMap<String, FolderRow>, sqlx::Error> {
+    let rows = sqlx::query!(
+        "SELECT relative_path, mtime_ns, deep_at, cover, cover_rank, sidecars, present_tracks
+         FROM scan_folders WHERE library_id = ?",
+        library_id
+    )
+    .with_operation("SELECT", "scan_folders")
+    .fetch_all(db.pool())
+    .await?;
+    Ok(rows
+        .into_iter()
+        .map(|row| {
+            (
+                row.relative_path,
+                FolderRow {
+                    mtime_ns: row.mtime_ns,
+                    deep_at: row.deep_at,
+                    cover: row
+                        .cover
+                        .zip(row.cover_rank)
+                        .map(|(path, rank)| (usize::try_from(rank).unwrap_or(usize::MAX), path)),
+                    sidecars: serde_json::from_str(&row.sidecars).unwrap_or_default(),
+                    present_tracks: row.present_tracks,
+                },
+            )
+        })
+        .collect())
+}
+
+async fn save_folders(
+    db: &Database,
+    library_id: i64,
+    folders: &HashMap<String, FolderEntry>,
+) -> Result<(), sqlx::Error> {
+    let visited = id_list_str(&folders.keys().cloned().collect::<Vec<_>>());
+    sqlx::query!(
+        "DELETE FROM scan_folders WHERE library_id = ?1
+           AND relative_path NOT IN (SELECT value FROM json_each(?2))",
+        library_id,
+        visited,
+    )
+    .with_operation("DELETE", "scan_folders")
+    .execute(db.pool())
+    .await?;
+    let changed: Vec<(&String, &FolderEntry)> =
+        folders.iter().filter(|(_, entry)| !entry.skipped).collect();
+    if changed.is_empty() {
+        return Ok(());
+    }
+    let changed_json = id_list_str(
+        &changed
+            .iter()
+            .map(|(folder, _)| (*folder).clone())
+            .collect::<Vec<_>>(),
+    );
+    let counts: HashMap<String, i64> = sqlx::query!(
+        r#"SELECT folder, COUNT(*) AS "count!" FROM tracks
+           WHERE library_id = ?1 AND missing_at IS NULL
+             AND folder IN (SELECT value FROM json_each(?2))
+           GROUP BY folder"#,
+        library_id,
+        changed_json,
+    )
+    .with_operation("SELECT", "tracks")
+    .fetch_all(db.pool())
+    .await?
+    .into_iter()
+    .map(|row| (row.folder, row.count))
+    .collect();
+    for chunk in changed.chunks(FOLDER_BATCH) {
+        let mut tx = db.begin_write().await?;
+        for (folder, entry) in chunk {
+            let row = &entry.row;
+            let (cover, rank) = match &row.cover {
+                Some((rank, path)) => (
+                    Some(path.as_str()),
+                    i64::try_from(*rank).ok().or(Some(i64::MAX)),
+                ),
+                None => (None, None),
+            };
+            let sidecars = serde_json::to_string(&row.sidecars).unwrap_or_else(|_| "[]".to_owned());
+            let present = counts.get(*folder).copied().unwrap_or(0);
+            sqlx::query!(
+                "INSERT INTO scan_folders
+                   (library_id, relative_path, mtime_ns, deep_at, cover, cover_rank, sidecars,
+                    present_tracks)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+                 ON CONFLICT (library_id, relative_path) DO UPDATE SET
+                   mtime_ns = excluded.mtime_ns, deep_at = excluded.deep_at,
+                   cover = excluded.cover, cover_rank = excluded.cover_rank,
+                   sidecars = excluded.sidecars, present_tracks = excluded.present_tracks",
+                library_id,
+                folder,
+                row.mtime_ns,
+                row.deep_at,
+                cover,
+                rank,
+                sidecars,
+                present,
+            )
+            .with_operation("INSERT", "scan_folders")
+            .execute(&mut tx)
+            .await?;
+        }
+        tx.commit().await?;
+        tokio::task::yield_now().await;
+    }
+    Ok(())
+}
+
+fn id_list_str(values: &[String]) -> String {
+    serde_json::Value::from(values.to_vec()).to_string()
+}
+
+async fn mark_unreadable_seen(
+    db: &Database,
+    library_id: i64,
+    dir: &Path,
+) -> Result<(), sqlx::Error> {
+    let Some(relative) = dir.to_str() else {
+        return Ok(());
+    };
+    let lower = format!("{relative}/");
+    let mut upper = lower.clone();
+    upper.pop();
+    upper.push('0');
+    sqlx::query!(
+        "INSERT OR IGNORE INTO scan_seen (library_id, track_id)
+         SELECT library_id, id FROM tracks
+         WHERE library_id = ?1 AND missing_at IS NULL
+           AND relative_path >= ?2 AND relative_path < ?3",
+        library_id,
+        lower,
+        upper,
+    )
+    .with_operation("INSERT", "scan_seen")
+    .execute(db.pool())
+    .await?;
+    Ok(())
+}
+
+#[allow(
+    clippy::too_many_lines,
+    reason = "one batch: classify, read, move rows and commit together"
+)]
 #[expect(
     clippy::too_many_arguments,
     reason = "splitting the scan pass would only trade one signature for a context struct"
 )]
-async fn read_batches(
+async fn process_batch(
     db: &Database,
     library_id: i64,
+    root: &Path,
     rules: &Arc<TagRules>,
+    reread_all: bool,
     cancel: &CancellationToken,
-    files: Vec<(FoundFile, Option<Existing>)>,
-    vanished: &mut HashMap<String, Vec<Existing>>,
+    files: &mut Vec<FoundFile>,
     cache: &mut Cache,
     report: &mut ScanReport,
     failures: &mut Vec<(String, String)>,
-    progress: &impl Fn(ScanReport),
 ) -> Result<(), ScanError> {
-    for batch in files.chunks(BATCH) {
-        if cancel.is_cancelled() {
-            return Err(ScanError::Cancelled);
-        }
-        let batch_span = tracing::info_span!("scan.batch", files = batch.len());
-        async {
-            let read = read_batch(batch, rules).await?;
-            let mut tx = db.begin_write().await?;
-            for ((file, same_path), tags) in batch.iter().zip(read) {
-                report.pending -= 1;
-                let tags = match tags {
-                    Ok(tags) => tags,
-                    Err(err) => {
-                        report.failed += 1;
-                        failures.push((file.relative_path.clone(), err.to_string()));
-                        continue;
-                    }
-                };
-                let moved_from = same_path
-                    .is_none()
-                    .then(|| take_vanished(vanished, &tags.pid()))
-                    .flatten();
-                let target = same_path.as_ref().or(moved_from.as_ref());
-                if let Some(row) = target {
-                    cache.touched_albums.extend(row.album_id);
-                }
-                let target = target.map(|row| row.id);
-                write_track(&mut tx, cache, library_id, file, &tags, target).await?;
-                match (same_path, &moved_from) {
-                    (Some(_), _) => report.updated += 1,
-                    (None, Some(_)) => report.moved += 1,
-                    (None, None) => report.added += 1,
-                }
-            }
-            if !cache.touched_artists.is_empty() {
-                let touched = id_list(cache.touched_artists.drain());
-                sync_artist_sort_names(&mut tx, touched).await?;
-            }
-            tx.commit().await?;
-            Ok::<_, ScanError>(())
-        }
-        .instrument(batch_span)
-        .await?;
-        progress(*report);
+    if cancel.is_cancelled() {
+        return Err(ScanError::Cancelled);
     }
-
+    report.found += u64::try_from(files.len()).unwrap_or(u64::MAX);
+    let paths = id_list_str(
+        &files
+            .iter()
+            .map(|file| file.relative_path.clone())
+            .collect::<Vec<_>>(),
+    );
+    let rows = sqlx::query!(
+        r#"SELECT id AS "id!", relative_path, file_size_bytes, file_modified_at, pid, album_id,
+                  missing_at IS NOT NULL AS "missing!: bool"
+           FROM tracks WHERE library_id = ?1
+             AND relative_path IN (SELECT value FROM json_each(?2))"#,
+        library_id,
+        paths,
+    )
+    .with_operation("SELECT", "tracks")
+    .fetch_all(db.pool())
+    .await?;
+    let mut by_path: HashMap<String, Existing> = rows
+        .into_iter()
+        .map(|row| {
+            (
+                row.relative_path.clone(),
+                Existing {
+                    id: row.id,
+                    relative_path: row.relative_path,
+                    size: row.file_size_bytes,
+                    modified_ms: row.file_modified_at,
+                    pid: row.pid,
+                    album_id: row.album_id,
+                    missing: row.missing,
+                },
+            )
+        })
+        .collect();
+    let mut unchanged = Vec::new();
+    let mut restore = Vec::new();
+    let mut to_read = Vec::with_capacity(files.len());
+    for file in files.drain(..) {
+        match by_path.remove(&file.relative_path) {
+            Some(row)
+                if !reread_all && row.size == file.size && row.modified_ms == file.modified_ms =>
+            {
+                if row.missing {
+                    cache.touched_albums.extend(row.album_id);
+                    restore.push(row.id);
+                } else {
+                    report.unchanged += 1;
+                    unchanged.push(row.id);
+                }
+            }
+            Some(row) => to_read.push((file, Some(row))),
+            None => to_read.push((file, None)),
+        }
+    }
+    let span = tracing::info_span!("scan.batch", files = files.len());
+    let _guard = span.enter();
+    let read = read_batch(&to_read, rules).await?;
+    report.pending = u64::try_from(to_read.len()).unwrap_or(u64::MAX);
+    let mut tx = db.begin_write().await?;
+    mark_seen(&mut tx, library_id, &unchanged, false).await?;
+    if !restore.is_empty() {
+        mark_seen(&mut tx, library_id, &restore, true).await?;
+    }
+    let mut written = Vec::new();
+    for ((file, same_path), tags) in to_read.iter().zip(read) {
+        report.pending = report.pending.saturating_sub(1);
+        let tags = match tags {
+            Ok(tags) => tags,
+            Err(err) => {
+                report.failed += 1;
+                failures.push((file.relative_path.clone(), err.to_string()));
+                if let Some(row) = same_path {
+                    written.push(row.id);
+                }
+                continue;
+            }
+        };
+        let (target, moved) = match same_path {
+            Some(row) => {
+                cache.touched_albums.extend(row.album_id);
+                (Some(row.id), false)
+            }
+            None => match moved_candidate(&mut tx, library_id, &tags.pid(), root).await? {
+                Some((id, album_id)) => {
+                    cache.touched_albums.extend(album_id);
+                    (Some(id), true)
+                }
+                None => (None, false),
+            },
+        };
+        let written_id = write_track(&mut tx, cache, library_id, file, &tags, target).await?;
+        written.push(written_id);
+        if same_path.is_some() {
+            report.updated += 1;
+        } else if moved {
+            report.moved += 1;
+        } else {
+            report.added += 1;
+        }
+    }
+    mark_seen(&mut tx, library_id, &written, false).await?;
+    if !cache.touched_artists.is_empty() {
+        let touched = id_list(cache.touched_artists.drain());
+        sync_artist_sort_names(&mut tx, touched).await?;
+    }
+    tx.commit().await?;
     Ok(())
 }
 
-async fn walk_in_background(root: PathBuf, cancel: CancellationToken) -> Result<Walk, ScanError> {
-    let span = tracing::info_span!("scan.walk", files = tracing::field::Empty);
-    tokio::task::spawn_blocking(move || {
-        span.in_scope(|| {
-            let walked = walk(&root, &cancel);
-            if let Ok(walked) = &walked {
-                tracing::Span::current().record("files", walked.files.len());
-            }
-            walked
-        })
-    })
-    .await?
+async fn mark_seen(
+    tx: &mut Tx,
+    library_id: i64,
+    ids: &[i64],
+    restore: bool,
+) -> Result<(), sqlx::Error> {
+    if ids.is_empty() {
+        return Ok(());
+    }
+    let ids = id_list(ids.iter().copied());
+    sqlx::query!(
+        "INSERT OR IGNORE INTO scan_seen (library_id, track_id, restore)
+         SELECT ?1, value, ?3 FROM json_each(?2)",
+        library_id,
+        ids,
+        restore,
+    )
+    .with_operation("INSERT", "scan_seen")
+    .execute(&mut *tx)
+    .await?;
+    if restore {
+        sqlx::query!(
+            "UPDATE scan_seen SET restore = 1
+             WHERE library_id = ?1 AND track_id IN (SELECT value FROM json_each(?2))",
+            library_id,
+            ids,
+        )
+        .with_operation("UPDATE", "scan_seen")
+        .execute(&mut *tx)
+        .await?;
+    }
+    Ok(())
+}
+
+async fn moved_candidate(
+    tx: &mut Tx,
+    library_id: i64,
+    pid: &str,
+    root: &Path,
+) -> Result<Option<(i64, Option<i64>)>, sqlx::Error> {
+    let rows = sqlx::query!(
+        r#"SELECT t.id AS "id!", t.relative_path, t.album_id
+           FROM tracks t
+           WHERE t.library_id = ?1 AND t.pid = ?2
+             AND NOT EXISTS (SELECT 1 FROM scan_seen s
+                             WHERE s.library_id = t.library_id AND s.track_id = t.id)
+           ORDER BY t.id"#,
+        library_id,
+        pid,
+    )
+    .with_operation("SELECT", "tracks")
+    .fetch_all(&mut *tx)
+    .await?;
+    for row in rows {
+        if !tokio::fs::try_exists(root.join(&row.relative_path))
+            .await
+            .unwrap_or(true)
+        {
+            return Ok(Some((row.id, row.album_id)));
+        }
+    }
+    Ok(None)
+}
+
+async fn unfiltered_restores(
+    db: &Database,
+    library_id: i64,
+    cache: &mut Cache,
+    report: &mut ScanReport,
+) -> Result<(), ScanError> {
+    let mut after = i64::MIN;
+    loop {
+        let rows = sqlx::query!(
+            r#"SELECT t.id AS "id!", t.album_id FROM tracks t
+               JOIN scan_seen s ON s.library_id = t.library_id AND s.track_id = t.id
+               WHERE t.library_id = ?1 AND s.restore = 1 AND t.id > ?2
+               ORDER BY t.id LIMIT 500"#,
+            library_id,
+            after,
+        )
+        .with_operation("SELECT", "tracks")
+        .fetch_all(db.pool())
+        .await?;
+        let Some(last) = rows.last() else {
+            break;
+        };
+        after = last.id;
+        let ids: Vec<i64> = rows.iter().map(|row| row.id).collect();
+        for row in &rows {
+            cache.touched_albums.extend(row.album_id);
+        }
+        let now = now_ms();
+        let mut tx = db.begin_write().await?;
+        sqlx::query!(
+            "UPDATE tracks SET missing_at = NULL, updated_at = ?1
+             WHERE id IN (SELECT value FROM json_each(?2))",
+            now,
+            id_list(ids.iter().copied()),
+        )
+        .with_operation("UPDATE", "tracks")
+        .execute(&mut tx)
+        .await?;
+        sqlx::query!(
+            "UPDATE scan_seen SET restore = 0
+             WHERE library_id = ?1 AND track_id IN (SELECT value FROM json_each(?2))",
+            library_id,
+            id_list(ids.iter().copied()),
+        )
+        .with_operation("UPDATE", "scan_seen")
+        .execute(&mut tx)
+        .await?;
+        tx.commit().await?;
+        report.restored += u64::try_from(ids.len()).unwrap_or(u64::MAX);
+        tokio::task::yield_now().await;
+    }
+    Ok(())
+}
+
+async fn mark_vanished(
+    db: &Database,
+    library_id: i64,
+    now: i64,
+    skipped_json: &str,
+    cache: &mut Cache,
+    report: &mut ScanReport,
+) -> Result<(), ScanError> {
+    let mut after = i64::MIN;
+    loop {
+        let rows = sqlx::query!(
+            r#"SELECT t.id AS "id!", t.album_id FROM tracks t
+               WHERE t.library_id = ?1 AND t.missing_at IS NULL AND t.id > ?3
+                 AND t.folder NOT IN (SELECT value FROM json_each(?2))
+                 AND NOT EXISTS (SELECT 1 FROM scan_seen s
+                                 WHERE s.library_id = t.library_id AND s.track_id = t.id)
+               ORDER BY t.id LIMIT 500"#,
+            library_id,
+            skipped_json,
+            after,
+        )
+        .with_operation("SELECT", "tracks")
+        .fetch_all(db.pool())
+        .await?;
+        let Some(last) = rows.last() else {
+            break;
+        };
+        after = last.id;
+        let ids: Vec<i64> = rows.iter().map(|row| row.id).collect();
+        for row in &rows {
+            cache.touched_albums.extend(row.album_id);
+        }
+        let mut tx = db.begin_write().await?;
+        sqlx::query!(
+            "UPDATE tracks SET missing_at = ?1
+             WHERE id IN (SELECT value FROM json_each(?2))",
+            now,
+            id_list(ids.iter().copied()),
+        )
+        .with_operation("UPDATE", "tracks")
+        .execute(&mut tx)
+        .await?;
+        tx.commit().await?;
+        report.missing += u64::try_from(ids.len()).unwrap_or(u64::MAX);
+        tokio::task::yield_now().await;
+    }
+    Ok(())
 }
 
 async fn stored_fingerprint(db: &Database, library_id: i64) -> Result<Option<String>, sqlx::Error> {
@@ -287,7 +761,6 @@ async fn save_fingerprint(
     Ok(())
 }
 
-const RECONCILE_BATCH: usize = 500;
 const ALBUM_BATCH: usize = 200;
 const ARTIST_BATCH: i64 = 5_000;
 
@@ -298,57 +771,10 @@ pub(crate) fn id_list(ids: impl IntoIterator<Item = i64>) -> String {
 async fn reconcile(
     cache: &mut Cache,
     library_id: i64,
-    restore: &[Existing],
-    vanished: HashMap<String, Vec<Existing>>,
-    walked: &Walk,
+    walked: &Walked,
     failures: &[(String, String)],
-    report: &mut ScanReport,
 ) -> Result<(), ScanError> {
     let now = now_ms();
-    for chunk in restore.chunks(RECONCILE_BATCH) {
-        for row in chunk {
-            cache.touched_albums.extend(row.album_id);
-        }
-        let ids = id_list(chunk.iter().map(|row| row.id));
-        let mut tx = cache.db.begin_write().await?;
-        sqlx::query!(
-            "UPDATE tracks SET missing_at = NULL, updated_at = ?1
-             WHERE id IN (SELECT value FROM json_each(?2))",
-            now,
-            ids,
-        )
-        .with_operation("UPDATE", "tracks")
-        .execute(&mut tx)
-        .await?;
-        tx.commit().await?;
-        report.restored += u64::try_from(chunk.len()).unwrap_or(u64::MAX);
-        tokio::task::yield_now().await;
-    }
-
-    let missing: Vec<Existing> = vanished
-        .into_values()
-        .flatten()
-        .filter(|row| !row.missing)
-        .collect();
-    for chunk in missing.chunks(RECONCILE_BATCH) {
-        for row in chunk {
-            cache.touched_albums.extend(row.album_id);
-        }
-        let ids = id_list(chunk.iter().map(|row| row.id));
-        let mut tx = cache.db.begin_write().await?;
-        sqlx::query!(
-            "UPDATE tracks SET missing_at = ?1 WHERE id IN (SELECT value FROM json_each(?2))",
-            now,
-            ids,
-        )
-        .with_operation("UPDATE", "tracks")
-        .execute(&mut tx)
-        .await?;
-        tx.commit().await?;
-        report.missing += u64::try_from(chunk.len()).unwrap_or(u64::MAX);
-        tokio::task::yield_now().await;
-    }
-
     let mut tx = cache.db.begin_write().await?;
     sync_album_presence(&mut tx, library_id, now).await?;
     tx.commit().await?;
@@ -379,16 +805,96 @@ async fn reconcile(
     Ok(())
 }
 
-fn walk(root: &Path, cancel: &CancellationToken) -> Result<Walk, ScanError> {
+impl Walked {
+    fn from_folders(summary: &WalkSummary) -> Self {
+        let mut covers = HashMap::new();
+        let mut sidecars_by_stem = HashMap::new();
+        for (folder, entry) in &summary.folders {
+            if let Some((rank, cover)) = &entry.row.cover {
+                covers.insert(PathBuf::from(folder), (*rank, cover.clone()));
+            }
+            for sidecar in &entry.row.sidecars {
+                sidecars_by_stem.insert(without_extension(sidecar), sidecar.clone());
+            }
+        }
+        Self {
+            covers,
+            sidecars_by_stem,
+            unreadable: summary.unreadable.clone(),
+        }
+    }
+}
+
+fn folder_skippable(
+    cached: &HashMap<String, FolderRow>,
+    folder: &str,
+    mtime_ns: i64,
+    deep: bool,
+    reread_all: bool,
+    now: i64,
+) -> Option<FolderRow> {
+    if deep || reread_all {
+        return None;
+    }
+    cached
+        .get(folder)
+        .filter(|row| {
+            row.mtime_ns == mtime_ns && now.saturating_sub(row.deep_at) < FOLDER_DEEP_INTERVAL_MS
+        })
+        .cloned()
+}
+
+#[allow(
+    clippy::too_many_lines,
+    reason = "one directory traversal with its folder cache decisions"
+)]
+fn walk_sync(
+    root: &Path,
+    cached: &HashMap<String, FolderRow>,
+    deep: bool,
+    reread_all: bool,
+    cancel: &CancellationToken,
+    emit: &mut dyn FnMut(WalkEvent) -> bool,
+) -> Result<WalkSummary, ScanError> {
     if let Err(source) = std::fs::read_dir(root) {
         return Err(ScanError::Unreadable {
             path: root.display().to_string(),
             source,
         });
     }
-    let mut walked = Walk::default();
+    let now = now_ms();
+    let root_meta = match std::fs::metadata(root) {
+        Ok(meta) => meta,
+        Err(source) => {
+            return Err(ScanError::Unreadable {
+                path: root.display().to_string(),
+                source,
+            });
+        }
+    };
+    let mut summary = WalkSummary::default();
+    let mut skipped_dirs: HashSet<PathBuf> = HashSet::new();
+    let root_mtime = modified_ns(&root_meta);
+    if let Some(row) = folder_skippable(cached, "", root_mtime, deep, reread_all, now) {
+        skipped_dirs.insert(root.to_path_buf());
+        summary
+            .folders
+            .insert(String::new(), FolderEntry { row, skipped: true });
+    } else {
+        summary.folders.insert(
+            String::new(),
+            FolderEntry {
+                row: FolderRow {
+                    mtime_ns: root_mtime,
+                    deep_at: now,
+                    ..FolderRow::default()
+                },
+                skipped: false,
+            },
+        );
+    }
     let mut linked_dirs: Vec<PathBuf> = Vec::new();
-    let mut seen: HashMap<PathBuf, usize> = HashMap::new();
+    let mut linked_files: HashMap<PathBuf, FoundFile> = HashMap::new();
     let link_root = root.to_path_buf();
     let entries = WalkBuilder::new(root)
         .standard_filters(false)
@@ -397,10 +903,15 @@ fn walk(root: &Path, cancel: &CancellationToken) -> Result<Walk, ScanError> {
         .add_custom_ignore_filename(IGNORE_FILE)
         .filter_entry(move |entry| {
             let is_dir = entry.file_type().is_some_and(|kind| kind.is_dir());
-            if is_dir && entry.path_is_symlink() && link_target(&link_root, entry.path()).is_none()
-            {
-                tracing::debug!(path = %entry.path().display(), "skipping link outside the library");
-                return false;
+            if is_dir && entry.path_is_symlink() {
+                match link_target(&link_root, entry.path()) {
+                    None => {
+                        tracing::debug!(path = %entry.path().display(), "skipping link outside the library");
+                        return false;
+                    }
+                    Some(target) if walkable_target(&link_root, &target, true) => return false,
+                    _ => {}
+                }
             }
             !(is_dir && entry.path().join(NO_MEDIA_FILE).exists())
         })
@@ -416,7 +927,7 @@ fn walk(root: &Path, cancel: &CancellationToken) -> Result<Walk, ScanError> {
                 if let Some(path) = error_path(&err).filter(|path| path.exists())
                     && let Ok(relative) = path.strip_prefix(root)
                 {
-                    walked.unreadable.push(relative.to_path_buf());
+                    summary.unreadable.push(relative.to_path_buf());
                 }
                 continue;
             }
@@ -432,74 +943,185 @@ fn walk(root: &Path, cancel: &CancellationToken) -> Result<Walk, ScanError> {
             if entry.path_is_symlink() {
                 linked_dirs.push(path.to_path_buf());
             }
+            if path == root {
+                continue;
+            }
+            let Ok(relative) = path.strip_prefix(root) else {
+                continue;
+            };
+            let folder = relative.to_string_lossy().into_owned();
+            let Ok(meta) = std::fs::metadata(path) else {
+                continue;
+            };
+            let mtime_ns = modified_ns(&meta);
+            if let Some(row) = folder_skippable(cached, &folder, mtime_ns, deep, reread_all, now) {
+                skipped_dirs.insert(path.to_path_buf());
+                summary
+                    .folders
+                    .insert(folder, FolderEntry { row, skipped: true });
+            } else {
+                summary.folders.insert(
+                    folder,
+                    FolderEntry {
+                        row: FolderRow {
+                            mtime_ns,
+                            deep_at: now,
+                            ..FolderRow::default()
+                        },
+                        skipped: false,
+                    },
+                );
+            }
             continue;
         }
         if !entry.file_type().is_some_and(|kind| kind.is_file()) {
             continue;
         }
-        let (Some(folder), Some(relative)) = (
+        let (Some(parent), Some(folder_key), Some(relative)) = (
+            path.parent(),
             path.parent()
-                .and_then(|parent| parent.strip_prefix(root).ok()),
+                .and_then(|parent| parent.strip_prefix(root).ok())
+                .and_then(Path::to_str),
             path.strip_prefix(root).ok().and_then(Path::to_str),
         ) else {
             continue;
         };
         let linked = entry.path_is_symlink() || !linked_dirs.is_empty();
-        let real = if linked {
-            let Some(real) = link_target(root, path) else {
+        let linked_target = if linked {
+            let Some(target) = link_target(root, path) else {
                 tracing::debug!(path = %path.display(), "skipping link outside the library");
                 continue;
             };
-            real
+            if entry.path_is_symlink() && walkable_target(root, &target, false) {
+                continue;
+            }
+            Some(target)
         } else {
-            path.to_path_buf()
+            None
+        };
+        if skipped_dirs.contains(parent) {
+            continue;
+        }
+        let Some(entry_state) = summary.folders.get_mut(folder_key) else {
+            continue;
         };
         if let Some(rank) = tags::cover_rank(path) {
-            let best = walked
-                .covers
-                .entry(folder.to_path_buf())
-                .or_insert((rank, relative.to_owned()));
-            if rank < best.0 {
-                *best = (rank, relative.to_owned());
+            let replace = entry_state
+                .row
+                .cover
+                .as_ref()
+                .is_none_or(|(best, _)| rank < *best);
+            if replace {
+                entry_state.row.cover = Some((rank, relative.to_owned()));
             }
         } else if lyrics::is_sidecar(path) {
-            walked
-                .sidecars_by_stem
-                .insert(without_extension(relative), relative.to_owned());
+            entry_state.row.sidecars.push(relative.to_owned());
         } else if tags::is_audio(path)
             && let Ok(meta) = entry.metadata()
         {
-            walked.add_file(&mut seen, real, found_file(relative, path, &meta));
+            let file = found_file(relative, path, &meta);
+            if let Some(target) = linked_target {
+                let replace = linked_files.get(&target).is_none_or(|current| {
+                    (file.relative_path.len(), &file.relative_path)
+                        < (current.relative_path.len(), &current.relative_path)
+                });
+                if replace {
+                    linked_files.insert(target, file);
+                }
+            } else {
+                summary.files += 1;
+                if !emit(WalkEvent::File(file)) {
+                    return Ok(WalkSummary::default());
+                }
+            }
         }
     }
-    Ok(walked)
+    let mut aliases: Vec<FoundFile> = linked_files.into_values().collect();
+    aliases.sort_unstable_by(|a, b| a.relative_path.cmp(&b.relative_path));
+    for file in aliases {
+        summary.files += 1;
+        if !emit(WalkEvent::File(file)) {
+            return Ok(WalkSummary::default());
+        }
+    }
+    Ok(summary)
+}
+
+fn walkable_target(root: &Path, target: &Path, is_dir: bool) -> bool {
+    let Ok(relative) = target.strip_prefix(root) else {
+        return false;
+    };
+    if relative.as_os_str().is_empty() {
+        return true;
+    }
+    if relative.components().any(|component| match component {
+        Component::Normal(name) => name.to_string_lossy().starts_with('.'),
+        _ => true,
+    }) {
+        return false;
+    }
+    let visible = root
+        .join(relative)
+        .ancestors()
+        .skip(1)
+        .take_while(|dir| dir.starts_with(root))
+        .all(|dir| !dir.join(NO_MEDIA_FILE).exists());
+    visible && !ignored_by_rules(root, target, is_dir)
+}
+
+fn ignored_by_rules(root: &Path, target: &Path, is_dir: bool) -> bool {
+    let Some(mut dir) = target.parent() else {
+        return false;
+    };
+    loop {
+        if dir.starts_with(root) {
+            let ignore_file = dir.join(IGNORE_FILE);
+            if ignore_file.is_file() {
+                let mut builder = GitignoreBuilder::new(dir);
+                builder.add(&ignore_file);
+                if let Ok(matcher) = builder.build() {
+                    match matcher.matched_path_or_any_parents(target, is_dir) {
+                        ignore::Match::Ignore(_) => return true,
+                        ignore::Match::Whitelist(_) => return false,
+                        ignore::Match::None => {}
+                    }
+                }
+            }
+        }
+        if dir == root {
+            return false;
+        }
+        let Some(parent) = dir.parent() else {
+            return false;
+        };
+        dir = parent;
+    }
+}
+
+fn modified_ns(meta: &std::fs::Metadata) -> i64 {
+    meta.modified()
+        .ok()
+        .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
+        .map_or(0, |since| {
+            i64::try_from(since.as_nanos()).unwrap_or(i64::MAX)
+        })
+}
+
+fn modified_ms(meta: &std::fs::Metadata) -> i64 {
+    meta.modified()
+        .ok()
+        .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
+        .map_or(0, |since| {
+            i64::try_from(since.as_millis()).unwrap_or(i64::MAX)
+        })
 }
 
 fn found_file(relative: &str, path: &Path, meta: &std::fs::Metadata) -> FoundFile {
     FoundFile {
         relative_path: relative.to_owned(),
         size: i64::try_from(meta.len()).unwrap_or(i64::MAX),
-        modified_ms: meta
-            .modified()
-            .ok()
-            .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
-            .map_or(0, |since| {
-                i64::try_from(since.as_millis()).unwrap_or(i64::MAX)
-            }),
+        modified_ms: modified_ms(meta),
         absolute: path.to_path_buf(),
-    }
-}
-
-impl Walk {
-    fn add_file(&mut self, seen: &mut HashMap<PathBuf, usize>, real: PathBuf, file: FoundFile) {
-        match seen.get(&real) {
-            Some(&index) if prefer(&file, &self.files[index], &real) => self.files[index] = file,
-            Some(_) => {}
-            None => {
-                seen.insert(real, self.files.len());
-                self.files.push(file);
-            }
-        }
     }
 }
 
@@ -507,18 +1129,6 @@ fn link_target(root: &Path, path: &Path) -> Option<PathBuf> {
     std::fs::canonicalize(path)
         .ok()
         .filter(|real| real.starts_with(root))
-}
-
-/// The same file reached twice keeps its real path, else the shortest alias, so ids stay stable.
-fn prefer(candidate: &FoundFile, current: &FoundFile, real: &Path) -> bool {
-    let rank = |file: &FoundFile| {
-        (
-            file.absolute != real,
-            file.relative_path.len(),
-            file.relative_path.clone(),
-        )
-    };
-    rank(candidate) < rank(current)
 }
 
 fn error_path(err: &ignore::Error) -> Option<&Path> {
@@ -531,66 +1141,10 @@ fn error_path(err: &ignore::Error) -> Option<&Path> {
     }
 }
 
-fn plan(
-    files: Vec<FoundFile>,
-    unreadable: &[PathBuf],
-    existing: Vec<Existing>,
-    reread_all: bool,
-) -> Plan {
-    let mut by_path: HashMap<String, Existing> = existing
-        .into_iter()
-        .filter(|row| {
-            let path = Path::new(&row.relative_path);
-            !unreadable.iter().any(|dir| path.starts_with(dir))
-        })
-        .map(|row| (row.relative_path.clone(), row))
-        .collect();
-    let mut plan = Plan::default();
-    for file in files {
-        match by_path.remove(&file.relative_path) {
-            Some(row)
-                if !reread_all && row.size == file.size && row.modified_ms == file.modified_ms =>
-            {
-                if row.missing {
-                    plan.restore.push(row);
-                } else {
-                    plan.unchanged += 1;
-                }
-            }
-            Some(row) => plan.read.push((file, Some(row))),
-            None => plan.read.push((file, None)),
-        }
-    }
-    plan.vanished = by_path.into_values().collect();
-    plan
-}
-
-fn take_vanished(vanished: &mut HashMap<String, Vec<Existing>>, pid: &str) -> Option<Existing> {
-    vanished.get_mut(pid).and_then(Vec::pop)
-}
-
-async fn existing(db: &Database, library_id: i64) -> Result<Vec<Existing>, sqlx::Error> {
-    let rows = sqlx::query!(
-        r#"SELECT id AS "id", relative_path, file_size_bytes, file_modified_at, pid, album_id,
-                  missing_at IS NOT NULL AS "missing!: bool"
-           FROM tracks WHERE library_id = ?"#,
-        library_id
-    )
-    .with_operation("SELECT", "tracks")
-    .fetch_all(db.pool())
-    .await?;
-    Ok(rows
-        .into_iter()
-        .map(|row| Existing {
-            id: row.id,
-            relative_path: row.relative_path,
-            size: row.file_size_bytes,
-            modified_ms: row.file_modified_at,
-            pid: row.pid,
-            album_id: row.album_id,
-            missing: row.missing,
-        })
-        .collect())
+fn folder_of(relative_path: &str) -> &str {
+    relative_path
+        .rfind(std::path::MAIN_SEPARATOR)
+        .map_or("", |separator| &relative_path[..separator])
 }
 
 async fn read_batch(
@@ -628,7 +1182,7 @@ async fn write_track(
     file: &FoundFile,
     tags: &TrackTags,
     existing_id: Option<i64>,
-) -> Result<(), ScanError> {
+) -> Result<i64, ScanError> {
     let mut album_artist_ids = Vec::with_capacity(tags.album_artists.len());
     let mut sorts = Vec::new();
     for name in &tags.album_artists {
@@ -657,7 +1211,7 @@ async fn write_track(
     save_sort_names(tx, cache, track_id, &sorts, replace).await?;
     link_genres(tx, cache, track_id, tags, replace).await?;
     search::index_track(tx, track_id).await?;
-    Ok(())
+    Ok(track_id)
 }
 
 struct TrackRow {
@@ -689,7 +1243,7 @@ async fn save_track_row(
         None => db.new_id()?,
     };
     sqlx::query!(
-        "INSERT INTO tracks (id, library_id, album_id, relative_path, title, artist_tag,
+        "INSERT INTO tracks (id, library_id, album_id, relative_path, folder, title, artist_tag,
                     track_number, track_total, disc_number, disc_total, disc_subtitle, duration_ms, format, bitrate_kbps, sample_rate_hz,
                     bit_depth, channels, file_size_bytes, file_modified_at, isrc,
                     musicbrainz_recording_id, musicbrainz_track_id, has_cover, has_embedded_lyrics,
@@ -697,9 +1251,10 @@ async fn save_track_row(
                     is_compilation, musicbrainz_release_group_id, tag_track_gain_db, tag_track_peak,
                     tag_album_gain_db, tag_album_peak, created_at, updated_at)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
-                 ?, ?, ?, ?, ?, ?, ?)
+                 ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT (id) DO UPDATE SET
             album_id = excluded.album_id, relative_path = excluded.relative_path,
+            folder = excluded.folder,
             title = excluded.title, artist_tag = excluded.artist_tag,
             track_number = excluded.track_number, track_total = excluded.track_total,
             disc_number = excluded.disc_number, disc_total = excluded.disc_total,
@@ -726,6 +1281,7 @@ async fn save_track_row(
         library_id,
         album_id,
         file.relative_path,
+        folder_of(&file.relative_path),
         tags.title,
         tags.artist_tag,
         tags.track_number,
@@ -1366,50 +1922,72 @@ pub(super) async fn sync_artist_sort_names(tx: &mut Tx, ids: String) -> Result<(
 async fn sync_album_covers(
     db: &Database,
     library_id: i64,
-    walked: &Walk,
+    walked: &Walked,
 ) -> Result<(), sqlx::Error> {
-    let rows = sqlx::query!(
-        r#"SELECT t.album_id AS "album_id!", t.relative_path, t.has_cover AS "has_cover: bool",
-                  al.cover_path
-           FROM tracks t JOIN albums al ON al.id = t.album_id
-           WHERE t.library_id = ? AND t.missing_at IS NULL
-           ORDER BY t.album_id, t.disc_number, t.track_number, t.relative_path"#,
-        library_id,
-    )
-    .with_operation("SELECT", "tracks")
-    .fetch_all(db.pool())
-    .await?;
-    let mut changes: Vec<(i64, Option<String>)> = Vec::new();
-    for album in rows.chunk_by(|a, b| a.album_id == b.album_id) {
-        let tracks: Vec<(&str, bool)> = album
-            .iter()
-            .map(|row| (row.relative_path.as_str(), row.has_cover))
-            .collect();
-        let unreadable = tracks.iter().any(|(path, _)| {
-            walked
-                .unreadable
+    let mut after = i64::MIN;
+    loop {
+        let album_ids: Vec<i64> = sqlx::query_scalar!(
+            r#"SELECT DISTINCT t.album_id AS "album_id!"
+               FROM tracks t JOIN albums al ON al.id = t.album_id
+               WHERE t.library_id = ?1 AND t.missing_at IS NULL
+                 AND t.album_id IS NOT NULL AND t.album_id > ?2
+               ORDER BY t.album_id LIMIT ?3"#,
+            library_id,
+            after,
+            ALBUM_SYNC_BATCH,
+        )
+        .with_operation("SELECT", "tracks")
+        .fetch_all(db.pool())
+        .await?;
+        let Some(&last) = album_ids.last() else {
+            break;
+        };
+        after = last;
+        let rows = sqlx::query!(
+            r#"SELECT t.album_id AS "album_id!", t.relative_path,
+                      t.has_cover AS "has_cover: bool", al.cover_path
+               FROM tracks t JOIN albums al ON al.id = t.album_id
+               WHERE t.library_id = ?1 AND t.missing_at IS NULL
+                 AND t.album_id IN (SELECT value FROM json_each(?2))
+               ORDER BY t.album_id, t.disc_number, t.track_number, t.relative_path"#,
+            library_id,
+            id_list(album_ids.iter().copied()),
+        )
+        .with_operation("SELECT", "tracks")
+        .fetch_all(db.pool())
+        .await?;
+        let mut changes: Vec<(i64, Option<String>)> = Vec::new();
+        for album in rows.chunk_by(|a, b| a.album_id == b.album_id) {
+            let tracks: Vec<(&str, bool)> = album
                 .iter()
-                .any(|dir| Path::new(path).starts_with(dir))
-        });
-        let cover = pick_cover(&tracks, &walked.covers);
-        if unreadable || cover.as_deref() == album[0].cover_path.as_deref() {
-            continue;
+                .map(|row| (row.relative_path.as_str(), row.has_cover))
+                .collect();
+            let unreadable = tracks.iter().any(|(path, _)| {
+                walked
+                    .unreadable
+                    .iter()
+                    .any(|dir| Path::new(path).starts_with(dir))
+            });
+            let cover = pick_cover(&tracks, &walked.covers);
+            if unreadable || cover.as_deref() == album[0].cover_path.as_deref() {
+                continue;
+            }
+            changes.push((album[0].album_id, cover));
         }
-        changes.push((album[0].album_id, cover));
-    }
-    for chunk in changes.chunks(RECONCILE_BATCH) {
-        let mut tx = db.begin_write().await?;
-        for (album_id, cover) in chunk {
-            sqlx::query!(
-                "UPDATE albums SET cover_path = ? WHERE id = ?",
-                cover,
-                album_id,
-            )
-            .with_operation("UPDATE", "albums")
-            .execute(&mut tx)
-            .await?;
+        if !changes.is_empty() {
+            let mut tx = db.begin_write().await?;
+            for (album_id, cover) in &changes {
+                sqlx::query!(
+                    "UPDATE albums SET cover_path = ? WHERE id = ?",
+                    cover,
+                    album_id,
+                )
+                .with_operation("UPDATE", "albums")
+                .execute(&mut tx)
+                .await?;
+            }
+            tx.commit().await?;
         }
-        tx.commit().await?;
         tokio::task::yield_now().await;
     }
     Ok(())
@@ -1418,42 +1996,52 @@ async fn sync_album_covers(
 async fn sync_track_lyrics(
     db: &Database,
     library_id: i64,
-    walked: &Walk,
+    walked: &Walked,
 ) -> Result<(), sqlx::Error> {
-    let rows = sqlx::query!(
-        r#"SELECT id AS "id!", relative_path, lyrics_path,
-                  has_embedded_lyrics AS "embedded: bool"
-           FROM tracks WHERE library_id = ? AND missing_at IS NULL"#,
-        library_id,
-    )
-    .with_operation("SELECT", "tracks")
-    .fetch_all(db.pool())
-    .await?;
-    let mut changes: Vec<(i64, Option<String>)> = Vec::new();
-    for row in rows {
-        let path = Path::new(&row.relative_path);
-        if walked.unreadable.iter().any(|dir| path.starts_with(dir)) {
-            continue;
+    let mut after = i64::MIN;
+    loop {
+        let rows = sqlx::query!(
+            r#"SELECT id AS "id!", relative_path, lyrics_path,
+                      has_embedded_lyrics AS "embedded: bool"
+               FROM tracks WHERE library_id = ?1 AND missing_at IS NULL AND id > ?2
+               ORDER BY id LIMIT ?3"#,
+            library_id,
+            after,
+            SYNC_BATCH,
+        )
+        .with_operation("SELECT", "tracks")
+        .fetch_all(db.pool())
+        .await?;
+        let Some(last) = rows.last() else {
+            break;
+        };
+        after = last.id;
+        let mut changes: Vec<(i64, Option<String>)> = Vec::new();
+        for row in &rows {
+            let path = Path::new(&row.relative_path);
+            if walked.unreadable.iter().any(|dir| path.starts_with(dir)) {
+                continue;
+            }
+            let lyrics = pick_lyrics(&row.relative_path, row.embedded, &walked.sidecars_by_stem);
+            if lyrics.as_deref() == row.lyrics_path.as_deref() {
+                continue;
+            }
+            changes.push((row.id, lyrics));
         }
-        let lyrics = pick_lyrics(&row.relative_path, row.embedded, &walked.sidecars_by_stem);
-        if lyrics.as_deref() == row.lyrics_path.as_deref() {
-            continue;
+        if !changes.is_empty() {
+            let mut tx = db.begin_write().await?;
+            for (track_id, lyrics) in &changes {
+                sqlx::query!(
+                    "UPDATE tracks SET lyrics_path = ? WHERE id = ?",
+                    lyrics,
+                    track_id,
+                )
+                .with_operation("UPDATE", "tracks")
+                .execute(&mut tx)
+                .await?;
+            }
+            tx.commit().await?;
         }
-        changes.push((row.id, lyrics));
-    }
-    for chunk in changes.chunks(RECONCILE_BATCH) {
-        let mut tx = db.begin_write().await?;
-        for (track_id, lyrics) in chunk {
-            sqlx::query!(
-                "UPDATE tracks SET lyrics_path = ? WHERE id = ?",
-                lyrics,
-                track_id,
-            )
-            .with_operation("UPDATE", "tracks")
-            .execute(&mut tx)
-            .await?;
-        }
-        tx.commit().await?;
         tokio::task::yield_now().await;
     }
     Ok(())
@@ -1549,6 +2137,24 @@ mod tests {
 
     async fn count(db: &Database, sql: &'static str) -> i64 {
         sqlx::query_scalar(sql).fetch_one(db.pool()).await.unwrap()
+    }
+
+    fn collect_walk(root: &Path) -> (Vec<FoundFile>, WalkSummary) {
+        let mut files = Vec::new();
+        let summary = walk_sync(
+            root,
+            &HashMap::new(),
+            true,
+            false,
+            &CancellationToken::new(),
+            &mut |event| {
+                let WalkEvent::File(file) = event;
+                files.push(file);
+                true
+            },
+        )
+        .unwrap();
+        (files, summary)
     }
 
     async fn track_id(db: &Database, relative_path: &str) -> i64 {
@@ -1721,6 +2327,7 @@ mod tests {
             None,
             &CancellationToken::new(),
             |_| {},
+            true,
         )
         .await
         .unwrap_err();
@@ -1743,6 +2350,7 @@ mod tests {
             Some(percent),
             &CancellationToken::new(),
             |_| {},
+            true,
         )
         .await
     }
@@ -1951,6 +2559,89 @@ mod tests {
         );
     }
 
+    async fn scan_mode(db: &Database, library: &Library, deep: bool) -> ScanReport {
+        scan_library(
+            db,
+            library,
+            &TagRules::default(),
+            None,
+            &CancellationToken::new(),
+            |_| {},
+            deep,
+        )
+        .await
+        .unwrap()
+    }
+
+    #[tokio::test]
+    async fn unchanged_folders_are_skipped_until_their_mtime_or_deep_check_changes() {
+        let dir = TempDir::new();
+        let root = PathBuf::from(dir.child("music"));
+        put(&root, "a/01.flac", "silence.flac", ONE);
+        std::fs::write(root.join("a/cover.jpg"), jpeg(4, 4)).unwrap();
+        std::fs::write(root.join("a/01.lrc"), "[00:01.00]Line").unwrap();
+        let (db, library) = library(&root).await;
+        let title = || async {
+            sqlx::query_scalar::<_, String>(
+                "SELECT title FROM tracks WHERE relative_path = 'a/01.flac'",
+            )
+            .fetch_one(db.pool())
+            .await
+            .unwrap()
+        };
+        scan_mode(&db, &library, true).await;
+
+        retag(&root.join("a/01.flac"), &[(ItemKey::TrackTitle, "Edited")]);
+        let skipped = scan_mode(&db, &library, false).await;
+        assert_eq!(
+            (skipped.found, skipped.unchanged, skipped.updated),
+            (1, 1, 0),
+            "{skipped:?}: an unchanged listing is trusted"
+        );
+        assert_eq!(title().await, "One");
+        let cover: Option<String> = sqlx::query_scalar("SELECT cover_path FROM albums")
+            .fetch_one(db.pool())
+            .await
+            .unwrap();
+        assert_eq!(
+            cover.as_deref(),
+            Some("a/cover.jpg"),
+            "cached covers survive"
+        );
+        let lyrics: Option<String> =
+            sqlx::query_scalar("SELECT lyrics_path FROM tracks WHERE relative_path = 'a/01.flac'")
+                .fetch_one(db.pool())
+                .await
+                .unwrap();
+        assert_eq!(
+            lyrics.as_deref(),
+            Some("a/01.lrc"),
+            "cached sidecars survive"
+        );
+
+        sqlx::query("UPDATE scan_folders SET deep_at = 0 WHERE relative_path = 'a'")
+            .execute(db.pool())
+            .await
+            .unwrap();
+        let deep = scan_mode(&db, &library, false).await;
+        assert_eq!((deep.updated, deep.unchanged), (1, 0), "{deep:?}");
+        assert_eq!(title().await, "Edited");
+
+        retag(
+            &root.join("a/01.flac"),
+            &[(ItemKey::TrackTitle, "Edited again")],
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        put(&root, "b/02.flac", "silence.flac", TWO);
+        let changed = scan_mode(&db, &library, false).await;
+        assert_eq!(
+            (changed.added, changed.unchanged, changed.updated),
+            (1, 1, 0),
+            "{changed:?}: only the folder whose listing changed is read"
+        );
+        assert_eq!(title().await, "Edited");
+    }
+
     #[tokio::test]
     async fn cancelled_scans_stop() {
         let dir = TempDir::new();
@@ -1964,9 +2655,17 @@ mod tests {
         let cancel = CancellationToken::new();
         cancel.cancel();
 
-        let err = scan_library(&db, &library, &TagRules::default(), None, &cancel, |_| {})
-            .await
-            .unwrap_err();
+        let err = scan_library(
+            &db,
+            &library,
+            &TagRules::default(),
+            None,
+            &cancel,
+            |_| {},
+            true,
+        )
+        .await
+        .unwrap_err();
         assert!(matches!(err, ScanError::Cancelled), "{err}");
     }
 
@@ -2185,6 +2884,7 @@ mod tests {
                     None,
                     &CancellationToken::new(),
                     |_| {},
+                    true,
                 )
                 .await
                 .unwrap()
@@ -2242,12 +2942,8 @@ mod tests {
         .unwrap();
         std::fs::write(root.join("podcasts").join(NO_MEDIA_FILE), "").unwrap();
 
-        let walked = walk(&root, &CancellationToken::new()).unwrap();
-        let mut found: Vec<_> = walked
-            .files
-            .iter()
-            .map(|f| f.relative_path.as_str())
-            .collect();
+        let (files, _summary) = collect_walk(&root);
+        let mut found: Vec<_> = files.iter().map(|f| f.relative_path.as_str()).collect();
         found.sort_unstable();
         assert_eq!(
             found,
@@ -2282,15 +2978,27 @@ mod tests {
         symlink(root.join("nowhere.flac"), root.join("broken.flac")).unwrap();
         symlink(&root, root.join("real/loop")).unwrap();
 
-        let walked = walk(&root, &CancellationToken::new()).unwrap();
-        let mut found: Vec<_> = walked
-            .files
-            .iter()
-            .map(|f| f.relative_path.as_str())
-            .collect();
+        let (files, summary) = collect_walk(&root);
+        let mut found: Vec<_> = files.iter().map(|f| f.relative_path.as_str()).collect();
         found.sort_unstable();
         assert_eq!(found, ["c.flac", "real/a.flac"]);
-        assert!(walked.unreadable.is_empty(), "{:?}", walked.unreadable);
+        assert!(summary.unreadable.is_empty(), "{:?}", summary.unreadable);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_symlink_to_an_ignored_folder_is_still_walked() {
+        use std::os::unix::fs::symlink;
+
+        let dir = TempDir::new();
+        let root = PathBuf::from(dir.child("music"));
+        put(&root, "ignored/a.flac", "silence.flac", &[]);
+        std::fs::write(root.join(IGNORE_FILE), "ignored/\n").unwrap();
+        symlink(root.join("ignored"), root.join("alias")).unwrap();
+
+        let (files, _summary) = collect_walk(&root);
+        let found: Vec<_> = files.iter().map(|f| f.relative_path.as_str()).collect();
+        assert_eq!(found, ["alias/a.flac"]);
     }
 
     #[tokio::test]
@@ -2496,6 +3204,7 @@ mod tests {
                     cancel.cancel();
                 }
             },
+            true,
         )
         .await
         .unwrap_err();
@@ -2896,27 +3605,6 @@ mod tests {
         assert_eq!(count(&db, "SELECT COUNT(*) FROM albums_fts").await, 0);
     }
 
-    fn found(path: &str, size: i64, modified_ms: i64) -> FoundFile {
-        FoundFile {
-            relative_path: path.to_owned(),
-            absolute: PathBuf::from(path),
-            size,
-            modified_ms,
-        }
-    }
-
-    fn row(id: i64, path: &str, size: i64, missing: bool) -> Existing {
-        Existing {
-            id,
-            relative_path: path.to_owned(),
-            size,
-            modified_ms: 1,
-            pid: format!("pid-{id}"),
-            album_id: None,
-            missing,
-        }
-    }
-
     #[test]
     fn folder_covers_win_over_embedded_pictures() {
         let covers = HashMap::from([(PathBuf::from("b"), (0, "b/cover.jpg".to_owned()))]);
@@ -2940,45 +3628,6 @@ mod tests {
             None,
             "only disc folders reach the parent"
         );
-    }
-
-    #[test]
-    fn plan_sorts_files_into_unchanged_restored_changed_new_and_vanished() {
-        let plan = plan(
-            vec![
-                found("same.flac", 10, 1),
-                found("back.flac", 10, 1),
-                found("edited.flac", 99, 1),
-                found("new.flac", 5, 1),
-            ],
-            &[PathBuf::from("locked")],
-            vec![
-                row(1, "same.flac", 10, false),
-                row(2, "back.flac", 10, true),
-                row(3, "edited.flac", 10, false),
-                row(4, "gone.flac", 10, false),
-                row(5, "locked/song.flac", 10, false),
-            ],
-            false,
-        );
-
-        assert_eq!(plan.unchanged, 1);
-        assert_eq!(
-            plan.restore.iter().map(|row| row.id).collect::<Vec<_>>(),
-            [2]
-        );
-        let read: Vec<_> = plan
-            .read
-            .iter()
-            .map(|(file, row)| (file.relative_path.as_str(), row.as_ref().map(|row| row.id)))
-            .collect();
-        assert_eq!(read, [("edited.flac", Some(3)), ("new.flac", None)]);
-        assert_eq!(
-            plan.vanished.len(),
-            1,
-            "tracks in unreadable folders are not vanished"
-        );
-        assert_eq!(plan.vanished[0].id, 4);
     }
 
     #[test]

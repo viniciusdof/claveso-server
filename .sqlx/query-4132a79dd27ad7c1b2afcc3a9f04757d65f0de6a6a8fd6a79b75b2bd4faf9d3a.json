@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT OR IGNORE INTO scan_seen (library_id, track_id, restore)\n         SELECT ?1, value, ?3 FROM json_each(?2)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": []
+  },
+  "hash": "4132a79dd27ad7c1b2afcc3a9f04757d65f0de6a6a8fd6a79b75b2bd4faf9d3a"
+}

@@ -1,0 +1,38 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT t.id AS \"id!\", t.album_id FROM tracks t\n               JOIN scan_seen s ON s.library_id = t.library_id AND s.track_id = t.id\n               WHERE t.library_id = ?1 AND s.restore = 1 AND t.id > ?2\n               ORDER BY t.id LIMIT 500",
+  "describe": {
+    "columns": [
+      {
+        "name": "id!",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "tracks",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "name": "album_id",
+        "ordinal": 1,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "tracks",
+            "name": "album_id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": [
+      false,
+      true
+    ]
+  },
+  "hash": "8ce9f95a486f6a7290c7b97fdb928dbb66da3085fc23fcbfb7f94e5beab7614a"
+}

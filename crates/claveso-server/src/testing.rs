@@ -132,6 +132,7 @@ pub async fn scan(db: &Database, library: &Library) -> ScanReport {
         None,
         &CancellationToken::new(),
         |_| {},
+        true,
     )
     .await
     .unwrap()

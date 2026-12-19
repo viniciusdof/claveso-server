@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE scan_seen SET restore = 1\n             WHERE library_id = ?1 AND track_id IN (SELECT value FROM json_each(?2))",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": []
+  },
+  "hash": "8ed7b84faf3deaa3c89d4629785d5d84c577f60f1b5a800a16b786ab7552840c"
+}

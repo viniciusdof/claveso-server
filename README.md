@@ -36,7 +36,8 @@ server admin (`/admin`) and your own account (`/account`).
   and disc totals, ReplayGain/R128, MusicBrainz IDs and ISRC from tags. Search uses SQLite FTS5.
   Album identity stays stable across rescans.
 - **Scanning that stays safe on network storage.** Scheduled and manual scans work over NFS, SMB and
-  Docker mounts. A scan that would suddenly mark most of a library as missing, as happens with an
+  Docker mounts. Scheduled scans skip folders whose listing has not changed; manual scans re-check
+  every folder. A scan that would suddenly mark most of a library as missing, as happens with an
   unmounted drive, stops and asks first.
 - **Streaming and transcoding.** Original files are served with HTTP `Range` support. FFmpeg
   transcodes on demand (`opus-128`, `aac-256`) with seeking, a disk cache, and limits per server and

@@ -81,6 +81,25 @@ CREATE TABLE scan_state (
     last_scan        TEXT
 ) STRICT;
 
+CREATE TABLE scan_folders (
+    library_id     INTEGER NOT NULL REFERENCES libraries (id) ON DELETE CASCADE,
+    relative_path  TEXT    NOT NULL,
+    mtime_ns       INTEGER NOT NULL,
+    deep_at        INTEGER NOT NULL,
+    cover          TEXT,
+    cover_rank     INTEGER,
+    sidecars       TEXT    NOT NULL DEFAULT '[]' CHECK (json_valid(sidecars)),
+    present_tracks INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (library_id, relative_path)
+) STRICT, WITHOUT ROWID;
+
+CREATE TABLE scan_seen (
+    library_id INTEGER NOT NULL,
+    track_id   INTEGER NOT NULL,
+    restore    INTEGER NOT NULL DEFAULT 0 CHECK (restore IN (0, 1)),
+    PRIMARY KEY (library_id, track_id)
+) STRICT, WITHOUT ROWID;
+
 CREATE INDEX library_artists_artist_id_idx ON library_artists (artist_id);
 
 CREATE TABLE albums (
@@ -152,6 +171,7 @@ CREATE TABLE tracks (
     library_id               INTEGER NOT NULL REFERENCES libraries (id) ON DELETE CASCADE,
     album_id                 INTEGER REFERENCES albums (id) ON DELETE SET NULL,
     relative_path            TEXT    NOT NULL,
+    folder                   TEXT    NOT NULL DEFAULT '',
     title                    TEXT    NOT NULL,
     artist_tag               TEXT,
     track_number             INTEGER,
@@ -207,6 +227,7 @@ CREATE TABLE unreadable_files (
 CREATE INDEX tracks_album_id_idx ON tracks (album_id);
 CREATE INDEX tracks_title_idx ON tracks (title COLLATE NOCASE, id);
 CREATE INDEX tracks_missing_idx ON tracks (library_id, missing_at) WHERE missing_at IS NOT NULL;
+CREATE INDEX tracks_folder_idx ON tracks (library_id, folder, missing_at);
 
 CREATE TABLE track_artists (
     track_id   INTEGER NOT NULL REFERENCES tracks (id) ON DELETE CASCADE,

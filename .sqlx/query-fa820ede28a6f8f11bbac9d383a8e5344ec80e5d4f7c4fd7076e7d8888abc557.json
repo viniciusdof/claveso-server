@@ -1,0 +1,21 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT COUNT(*) AS \"missing!\" FROM tracks t\n           WHERE t.library_id = ?1 AND t.missing_at IS NULL\n             AND t.folder NOT IN (SELECT value FROM json_each(?2))\n             AND NOT EXISTS (SELECT 1 FROM scan_seen s\n                             WHERE s.library_id = t.library_id AND s.track_id = t.id)",
+  "describe": {
+    "columns": [
+      {
+        "name": "missing!",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "fa820ede28a6f8f11bbac9d383a8e5344ec80e5d4f7c4fd7076e7d8888abc557"
+}

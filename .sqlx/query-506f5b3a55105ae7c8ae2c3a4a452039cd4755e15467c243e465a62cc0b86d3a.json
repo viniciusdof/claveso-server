@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT OR IGNORE INTO scan_seen (library_id, track_id)\n         SELECT library_id, id FROM tracks\n         WHERE library_id = ?1 AND missing_at IS NULL\n           AND relative_path >= ?2 AND relative_path < ?3",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": []
+  },
+  "hash": "506f5b3a55105ae7c8ae2c3a4a452039cd4755e15467c243e465a62cc0b86d3a"
+}

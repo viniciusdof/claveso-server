@@ -1,0 +1,38 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT t.id AS \"id!\", t.album_id FROM tracks t\n               WHERE t.library_id = ?1 AND t.missing_at IS NULL AND t.id > ?3\n                 AND t.folder NOT IN (SELECT value FROM json_each(?2))\n                 AND NOT EXISTS (SELECT 1 FROM scan_seen s\n                                 WHERE s.library_id = t.library_id AND s.track_id = t.id)\n               ORDER BY t.id LIMIT 500",
+  "describe": {
+    "columns": [
+      {
+        "name": "id!",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "tracks",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "name": "album_id",
+        "ordinal": 1,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "tracks",
+            "name": "album_id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": [
+      false,
+      true
+    ]
+  },
+  "hash": "86d67a97a4451009d2b534a75c8e1b8ccb1c2ed182aa6e792b589f4783d5e3d2"
+}

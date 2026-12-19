@@ -1,10 +1,10 @@
 {
   "db_name": "SQLite",
-  "query": "SELECT id AS \"id\", relative_path, file_size_bytes, file_modified_at, pid, album_id,\n                  missing_at IS NOT NULL AS \"missing!: bool\"\n           FROM tracks WHERE library_id = ?",
+  "query": "SELECT id AS \"id!\", relative_path, file_size_bytes, file_modified_at, pid, album_id,\n                  missing_at IS NOT NULL AS \"missing!: bool\"\n           FROM tracks WHERE library_id = ?1\n             AND relative_path IN (SELECT value FROM json_each(?2))",
   "describe": {
     "columns": [
       {
-        "name": "id",
+        "name": "id!",
         "ordinal": 0,
         "type_info": "Integer",
         "origin": {
@@ -77,7 +77,7 @@
       }
     ],
     "parameters": {
-      "Right": 1
+      "Right": 2
     },
     "nullable": [
       false,
@@ -89,5 +89,5 @@
       false
     ]
   },
-  "hash": "f88754f77facea38a83c6c7bc0fdda510fd0ec5f13cf25affefc9f7a1b8f96e7"
+  "hash": "d810edd39ef159ffee26b304c10a7e59716ba84ef9ec0b424f0de867f498ec85"
 }
