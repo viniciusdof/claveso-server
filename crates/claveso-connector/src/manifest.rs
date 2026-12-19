@@ -18,17 +18,20 @@ pub enum Capability {
     Artwork,
     /// Artist image candidates.
     ArtistArtwork,
+    /// Similar artists, similar tracks and top tracks.
+    Similarity,
 }
 
 impl Capability {
     /// Every capability, in display order.
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 7] = [
         Self::Listens,
         Self::Lyrics,
         Self::ArtistMetadata,
         Self::AlbumMetadata,
         Self::Artwork,
         Self::ArtistArtwork,
+        Self::Similarity,
     ];
 
     /// The stable identifier stored in the database and sent over the API.
@@ -40,6 +43,7 @@ impl Capability {
             Self::AlbumMetadata => "album_metadata",
             Self::Artwork => "artwork",
             Self::ArtistArtwork => "artist_artwork",
+            Self::Similarity => "similarity",
         }
     }
 
@@ -166,6 +170,11 @@ pub trait Connector: Send + Sync {
         None
     }
 
+    /// Similar artists and tracks, when advertised.
+    fn similarity(&self) -> Option<&dyn SimilaritySource> {
+        None
+    }
+
     /// Account linking, when advertised.
     fn account(&self) -> Option<&dyn AccountLinker> {
         None
@@ -173,7 +182,9 @@ pub trait Connector: Send + Sync {
 }
 
 use crate::account::AccountLinker;
-use crate::types::{ArtistArtworkSource, ArtworkSource, ListenSink, LyricsSource, MetadataSource};
+use crate::types::{
+    ArtistArtworkSource, ArtworkSource, ListenSink, LyricsSource, MetadataSource, SimilaritySource,
+};
 
 #[cfg(test)]
 mod tests {

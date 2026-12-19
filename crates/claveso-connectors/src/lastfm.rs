@@ -1,13 +1,14 @@
-//! `Last.fm`: scrobbles and now playing.
+//! `Last.fm`: scrobbles, now playing, metadata, similar artists and tracks.
 
 use std::collections::BTreeMap;
 
 use claveso_connector::{
-    Account, AccountKind, AccountLinker, AlbumMetadata, AlbumQuery, ArtistMetadata, ArtistQuery,
-    ArtworkCandidate, ArtworkQuery, ArtworkSource, CONNECTOR_API_VERSION, Capability, ConfigField,
-    ConfigFieldKind, ConfigSchema, Connector, ExternalId, Host, HttpRequest, LinkedAccount, Listen,
-    ListenReport, ListenSink, LogLevel, Manifest, MetadataSource, NetworkPolicy, NowPlaying,
-    Outcome, async_trait,
+    Account, AccountKind, AccountLinker, AlbumMetadata, AlbumQuery, ArtistLookup, ArtistMetadata,
+    ArtistQuery, ArtworkCandidate, ArtworkQuery, ArtworkSource, CONNECTOR_API_VERSION, Capability,
+    ConfigField, ConfigFieldKind, ConfigSchema, Connector, ExternalId, Host, HttpRequest,
+    LinkedAccount, Listen, ListenReport, ListenSink, LogLevel, Manifest, MetadataSource,
+    NetworkPolicy, NowPlaying, Outcome, RelatedTrack, SimilarArtist, SimilaritySource, TrackRef,
+    async_trait,
 };
 use md5::{Digest, Md5};
 
@@ -17,6 +18,8 @@ const API: &str = "https://ws.audioscrobbler.com/2.0/";
 const AUTH: &str = "https://www.last.fm/api/auth/";
 const MAX_SCROBBLES: usize = 50;
 const SERVER_KEY_RETRY_SECS: u64 = 3600;
+const SIMILAR_LIMIT: u8 = 100;
+const TOP_LIMIT: u8 = 50;
 
 /// Sends scrobbles and now playing to `Last.fm`.
 pub struct LastFmConnector {
@@ -39,13 +42,14 @@ impl LastFmConnector {
                 name: "Last.fm".to_owned(),
                 version: "0.1.0".to_owned(),
                 api_version: CONNECTOR_API_VERSION,
-                description: "Sends your scrobbles and now playing to Last.fm.".to_owned(),
+                description: "Sends your scrobbles and now playing to Last.fm; finds metadata, similar artists and similar tracks.".to_owned(),
                 homepage: Some("https://www.last.fm".to_owned()),
                 capabilities: vec![
                     Capability::Listens,
                     Capability::ArtistMetadata,
                     Capability::AlbumMetadata,
                     Capability::Artwork,
+                    Capability::Similarity,
                 ],
                 network: NetworkPolicy {
                     allowed_hosts: vec![
@@ -103,6 +107,10 @@ impl Connector for LastFmConnector {
     }
 
     fn artwork(&self) -> Option<&dyn ArtworkSource> {
+        Some(self)
+    }
+
+    fn similarity(&self) -> Option<&dyn SimilaritySource> {
         Some(self)
     }
 }
@@ -451,6 +459,79 @@ impl ArtworkSource for LastFmConnector {
             }
             other => passthrough(other),
         }
+    }
+}
+
+fn lookup_params(limit: u8, fields: &[(&str, &str)]) -> BTreeMap<String, String> {
+    let mut params = BTreeMap::from([
+        ("autocorrect".to_owned(), "1".to_owned()),
+        ("limit".to_owned(), limit.to_string()),
+    ]);
+    for &(key, value) in fields {
+        params.insert(key.to_owned(), value.to_owned());
+    }
+    params
+}
+
+fn items<T>(
+    outcome: Outcome<serde_json::Value>,
+    path: &str,
+    item: impl Fn(&serde_json::Value) -> Option<T>,
+) -> Outcome<Vec<T>> {
+    let json = match outcome {
+        Outcome::Found(json) => json,
+        other => return passthrough(other),
+    };
+    let found: Vec<T> = match json.pointer(path) {
+        Some(serde_json::Value::Array(values)) => values.iter().filter_map(item).collect(),
+        Some(single) => item(single).into_iter().collect(),
+        None => return message("Last.fm returned no list"),
+    };
+    if found.is_empty() {
+        Outcome::NotFound
+    } else {
+        Outcome::Found(found)
+    }
+}
+
+fn related_track(track: &serde_json::Value) -> Option<RelatedTrack> {
+    Some(RelatedTrack {
+        title: present(track["name"].as_str())?,
+        artist: present(track["artist"]["name"].as_str())?,
+        musicbrainz_recording_id: present(track["mbid"].as_str()),
+    })
+}
+
+#[async_trait]
+impl SimilaritySource for LastFmConnector {
+    async fn similar_artists(
+        &self,
+        cx: &dyn Host,
+        artist: ArtistLookup,
+    ) -> Outcome<Vec<SimilarArtist>> {
+        let params = lookup_params(SIMILAR_LIMIT, &[("artist", &artist.name)]);
+        let outcome = call_lookup(cx, "artist.getSimilar", params).await;
+        items(outcome, "/similarartists/artist", |artist| {
+            Some(SimilarArtist {
+                name: present(artist["name"].as_str())?,
+                musicbrainz_id: present(artist["mbid"].as_str()),
+            })
+        })
+    }
+
+    async fn top_tracks(&self, cx: &dyn Host, artist: ArtistLookup) -> Outcome<Vec<RelatedTrack>> {
+        let params = lookup_params(TOP_LIMIT, &[("artist", &artist.name)]);
+        let outcome = call_lookup(cx, "artist.getTopTracks", params).await;
+        items(outcome, "/toptracks/track", related_track)
+    }
+
+    async fn similar_tracks(&self, cx: &dyn Host, track: TrackRef) -> Outcome<Vec<RelatedTrack>> {
+        let params = lookup_params(
+            SIMILAR_LIMIT,
+            &[("artist", &track.artist), ("track", &track.title)],
+        );
+        let outcome = call_lookup(cx, "track.getSimilar", params).await;
+        items(outcome, "/similartracks/track", related_track)
     }
 }
 
@@ -865,5 +946,71 @@ mod tests {
                 .await,
             Outcome::NotFound
         );
+    }
+
+    #[tokio::test]
+    async fn similar_lists_are_read_in_order() {
+        let connector = LastFmConnector::new();
+        let host = host(vec![
+            json(
+                200,
+                r#"{"similarartists":{"artist":[
+                    {"name":"Sonny & Cher","mbid":"3d6e4b6d","match":"1"},
+                    {"name":"Madonna","match":"0.4"}]}}"#,
+            ),
+            json(
+                200,
+                r#"{"similartracks":{"track":[
+                    {"name":"Ray of Light","match":1.0,"mbid":"rec","artist":{"name":"Madonna"}},
+                    {"name":"No artist"}]}}"#,
+            ),
+            json(
+                200,
+                r#"{"toptracks":{"track":{"name":"Believe","mbid":"","artist":{"name":"Cher"}}}}"#,
+            ),
+            json(200, r#"{"toptracks":{"track":[]}}"#),
+            json(200, r#"{"error":6,"message":"Track not found"}"#),
+        ]);
+        let cher = ArtistLookup {
+            name: "Cher".to_owned(),
+            musicbrainz_id: Some("stale".to_owned()),
+            isrcs: Vec::new(),
+        };
+        let Outcome::Found(artists) = connector.similar_artists(&host, cher.clone()).await else {
+            panic!("expected similar artists");
+        };
+        let found: Vec<_> = artists
+            .iter()
+            .map(|artist| (artist.name.as_str(), artist.musicbrainz_id.as_deref()))
+            .collect();
+        assert_eq!(
+            found,
+            [("Sonny & Cher", Some("3d6e4b6d")), ("Madonna", None)]
+        );
+        let track = |title: &str, artist: &str, mbid: Option<&str>| RelatedTrack {
+            title: title.to_owned(),
+            artist: artist.to_owned(),
+            musicbrainz_recording_id: mbid.map(ToOwned::to_owned),
+        };
+        assert_eq!(
+            connector.similar_tracks(&host, listen().track).await,
+            Outcome::Found(vec![track("Ray of Light", "Madonna", Some("rec"))])
+        );
+        assert_eq!(
+            connector.top_tracks(&host, cher.clone()).await,
+            Outcome::Found(vec![track("Believe", "Cher", None)])
+        );
+        assert_eq!(connector.top_tracks(&host, cher).await, Outcome::NotFound);
+        assert_eq!(
+            connector.similar_tracks(&host, listen().track).await,
+            Outcome::NotFound
+        );
+
+        let requests = host.take_requests();
+        let first = body(&requests[0]);
+        assert!(first.contains("artist=Cher") && first.contains("method=artist.getSimilar"));
+        assert!(!first.contains("mbid"), "{first}");
+        let second = body(&requests[1]);
+        assert!(second.contains("artist=Artist") && second.contains("track=Song"));
     }
 }

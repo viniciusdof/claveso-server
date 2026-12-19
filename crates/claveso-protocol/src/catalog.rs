@@ -348,6 +348,30 @@ pub struct PageQuery {
     pub limit: Option<i64>,
 }
 
+/// Catalog items related to an artist or track, best first.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct Related<T> {
+    /// Items the user can play; the rest of what the sources returned is left out.
+    pub items: Vec<T>,
+    /// Ids of the connectors behind the items.
+    pub sources: Vec<String>,
+    /// Whether an enabled source has not answered yet, so asking again later may return more.
+    pub pending: bool,
+}
+
+/// How many related items to return.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(
+    feature = "openapi",
+    derive(utoipa::IntoParams),
+    into_params(parameter_in = Query)
+)]
+pub struct RelatedQuery {
+    /// Maximum number of items, 1 to 500; defaults to 50.
+    pub limit: Option<i64>,
+}
+
 /// Best matches for a search query, per kind.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]

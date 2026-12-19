@@ -8,9 +8,9 @@ use claveso_protocol::{
     CoverQuery, CreatePlaylistRequest, CurrentUser, Favorite, FavoriteKind, HistoryEntry,
     HistoryReceipt, Id, Invitation, Invitations, InviteRequest, Library, ListQuery, ListenRule,
     Lyrics, MemberRole, NewHistoryEntry, Page, PageQuery, Playlist, PlaylistDetail, PlaylistOp,
-    PlaylistPatch, RecordHistoryRequest, ScanStatus, SearchQuery, SearchResults, ServerInfo,
-    SetListenRule, SetRoleRequest, SignInRequest, SignInResponse, SmartRules, StartScanQuery,
-    Track, TrackBatchRequest, TrackListQuery, UserListenRule, Waveform,
+    PlaylistPatch, RecordHistoryRequest, Related, RelatedQuery, ScanStatus, SearchQuery,
+    SearchResults, ServerInfo, SetListenRule, SetRoleRequest, SignInRequest, SignInResponse,
+    SmartRules, StartScanQuery, Track, TrackBatchRequest, TrackListQuery, UserListenRule, Waveform,
 };
 use reqwest::{Method, RequestBuilder, Response, StatusCode, Url, header};
 use serde::de::DeserializeOwned;
@@ -417,6 +417,57 @@ impl Client {
     pub async fn artist(&self, id: Id) -> Result<ArtistDetail, SdkError> {
         self.data(self.request(Method::GET, &format!("/artists/{id}")))
             .await
+    }
+
+    /// Artists similar to an artist, best first.
+    ///
+    /// # Errors
+    ///
+    /// See [`SdkError`].
+    pub async fn similar_artists(
+        &self,
+        id: Id,
+        query: &RelatedQuery,
+    ) -> Result<Related<Artist>, SdkError> {
+        self.data(
+            self.request(Method::GET, &format!("/artists/{id}/similar"))
+                .query(query),
+        )
+        .await
+    }
+
+    /// An artist's most popular tracks.
+    ///
+    /// # Errors
+    ///
+    /// See [`SdkError`].
+    pub async fn top_tracks(
+        &self,
+        id: Id,
+        query: &RelatedQuery,
+    ) -> Result<Related<Track>, SdkError> {
+        self.data(
+            self.request(Method::GET, &format!("/artists/{id}/top-tracks"))
+                .query(query),
+        )
+        .await
+    }
+
+    /// Tracks similar to a track, best first; ask again later while `pending`.
+    ///
+    /// # Errors
+    ///
+    /// See [`SdkError`].
+    pub async fn similar_tracks(
+        &self,
+        id: Id,
+        query: &RelatedQuery,
+    ) -> Result<Related<Track>, SdkError> {
+        self.data(
+            self.request(Method::GET, &format!("/tracks/{id}/similar"))
+                .query(query),
+        )
+        .await
     }
 
     /// One page of albums.

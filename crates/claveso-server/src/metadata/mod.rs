@@ -1,10 +1,10 @@
-use std::collections::BTreeMap;
-use std::sync::Arc;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::atomic::{AtomicI64, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use claveso_connector::{
-    AlbumMetadata, AlbumQuery, ArtistArtworkQuery, ArtistMetadata, ArtistQuery, ArtworkCandidate,
+    AlbumMetadata, AlbumQuery, ArtistLookup, ArtistMetadata, ArtistQuery, ArtworkCandidate,
     ArtworkQuery, Capability, Outcome,
 };
 use sqlx::types::Json;
@@ -17,6 +17,8 @@ use crate::catalog::{ArtworkError, ArtworkOwner, ArtworkService, VARIOUS_ARTISTS
 use crate::connectors::{ConnectorsService, Lookup, lookup_all};
 use crate::db::{Database, now_ms};
 use crate::metrics::Metrics;
+
+mod related;
 
 const INTERVAL: Duration = Duration::from_mins(10);
 const BATCH: i64 = 100;
@@ -106,6 +108,9 @@ struct Inner {
     album_cursor: AtomicI64,
     artwork_cursor: AtomicI64,
     image_cursor: AtomicI64,
+    related_cursor: AtomicI64,
+    track_lookups: Mutex<HashSet<i64>>,
+    track_failures: Mutex<HashMap<i64, i64>>,
 }
 
 impl std::fmt::Debug for MetadataService {
@@ -133,6 +138,9 @@ impl MetadataService {
             album_cursor: AtomicI64::new(0),
             artwork_cursor: AtomicI64::new(0),
             image_cursor: AtomicI64::new(0),
+            related_cursor: AtomicI64::new(0),
+            track_lookups: Mutex::default(),
+            track_failures: Mutex::default(),
         }))
     }
 
@@ -163,22 +171,23 @@ impl MetadataService {
 
     /// Walks every kind until its pass ends or `lookup_all` stops it.
     pub async fn run_once(&self) {
-        let mut pending = [true; 4];
+        let mut pending = [true; 5];
         while pending.contains(&true) {
             pending = self.round(pending).await;
         }
     }
 
     #[tracing::instrument(name = "metadata.refresh", skip_all)]
-    async fn round(&self, [artists, albums, artwork, images]: [bool; 4]) -> [bool; 4] {
+    async fn round(&self, [artists, albums, artwork, images, related]: [bool; 5]) -> [bool; 5] {
         if !self.0.connectors.outbound() {
-            return [false; 4];
+            return [false; 5];
         }
         [
             artists && self.artists().await,
             albums && self.albums().await,
             artwork && self.artwork().await,
             images && self.images().await,
+            related && self.related_to_artists().await,
         ]
     }
 
@@ -772,7 +781,7 @@ impl MetadataService {
         let mut transient = false;
         let mut throttled = false;
         for source in sources {
-            let query = ArtistArtworkQuery {
+            let query = ArtistLookup {
                 name: row.name.clone(),
                 musicbrainz_id: row.musicbrainz_id.clone(),
                 isrcs: row.isrcs.0.clone(),
@@ -961,14 +970,14 @@ mod tests {
         assert_eq!(fields.url.as_deref(), Some("url"));
     }
 
-    struct Fixture {
-        state: AppState,
-        user: i64,
-        artist: i64,
+    pub(super) struct Fixture {
+        pub(super) state: AppState,
+        pub(super) user: i64,
+        pub(super) artist: i64,
         album: i64,
     }
 
-    async fn fixture(artwork: &str) -> (Fixture, TempDir) {
+    pub(super) async fn fixture(artwork: &str) -> (Fixture, TempDir) {
         let dir = TempDir::new();
         let mut config = Config::default();
         config.storage.data_dir = PathBuf::from(dir.path()).join("data");

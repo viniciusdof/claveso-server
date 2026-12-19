@@ -1,15 +1,14 @@
-//! `Deezer`: artist images.
+//! `Deezer`: artist images, similar artists and top tracks.
 
 use claveso_connector::{
-    AccountKind, ArtistArtworkQuery, ArtistArtworkSource, ArtworkCandidate, CONNECTOR_API_VERSION,
+    AccountKind, ArtistArtworkSource, ArtistLookup, ArtworkCandidate, CONNECTOR_API_VERSION,
     Capability, ConfigSchema, Connector, Host, HttpRequest, Manifest, NetworkPolicy, Outcome,
-    async_trait,
+    RelatedTrack, SimilarArtist, SimilaritySource, async_trait,
 };
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
-use unicode_normalization::UnicodeNormalization as _;
 
-use crate::util::percent_encode;
+use crate::util::{fold, percent_encode};
 
 const API: &str = "https://api.deezer.com";
 const SEARCH_LIMIT: u8 = 25;
@@ -19,9 +18,11 @@ const FAN_LEAD: u64 = 10;
 const ISRC_SCORE: u8 = 100;
 const NAME_SCORE: u8 = 80;
 const RETRY_SECS: u64 = 60;
+const RELATED_LIMIT: u8 = 50;
+const ID_CACHE_SECS: u64 = 60 * 60;
 const EMPTY_MD5: &str = "d41d8cd98f00b204e9800998ecf8427e";
 
-/// Finds artist images on `Deezer`.
+/// Finds artist images, similar artists and top tracks on `Deezer`.
 pub struct DeezerConnector {
     manifest: Manifest,
 }
@@ -42,9 +43,10 @@ impl DeezerConnector {
                 name: "Deezer".to_owned(),
                 version: "0.1.0".to_owned(),
                 api_version: CONNECTOR_API_VERSION,
-                description: "Finds artist images on Deezer.".to_owned(),
+                description: "Finds artist images, similar artists and top tracks on Deezer."
+                    .to_owned(),
                 homepage: Some("https://www.deezer.com".to_owned()),
-                capabilities: vec![Capability::ArtistArtwork],
+                capabilities: vec![Capability::ArtistArtwork, Capability::Similarity],
                 network: NetworkPolicy {
                     allowed_hosts: vec!["api.deezer.com".to_owned(), "*.dzcdn.net".to_owned()],
                     min_interval_ms: 200,
@@ -65,6 +67,10 @@ impl Connector for DeezerConnector {
     fn artist_artwork(&self) -> Option<&dyn ArtistArtworkSource> {
         Some(self)
     }
+
+    fn similarity(&self) -> Option<&dyn SimilaritySource> {
+        Some(self)
+    }
 }
 
 #[derive(Deserialize)]
@@ -81,6 +87,7 @@ struct Failure {
 
 #[derive(Deserialize)]
 struct Artist {
+    id: u64,
     name: String,
     #[serde(default)]
     nb_fan: u64,
@@ -95,8 +102,19 @@ struct Track {
 }
 
 #[derive(Deserialize)]
-struct Search {
-    data: Vec<Artist>,
+struct List<T> {
+    data: Vec<T>,
+}
+
+#[derive(Deserialize)]
+struct Named {
+    name: String,
+}
+
+#[derive(Deserialize)]
+struct TopTrack {
+    title: String,
+    artist: Named,
 }
 
 async fn get<T: DeserializeOwned>(cx: &dyn Host, path: &str) -> Outcome<T> {
@@ -149,24 +167,6 @@ fn normalized_isrc(value: &str) -> Option<String> {
     (isrc.len() == ISRC_LEN).then_some(isrc)
 }
 
-fn fold(name: &str) -> String {
-    let folded: String = name
-        .nfkd()
-        .flat_map(char::to_lowercase)
-        .map(|character| if character == '$' { 's' } else { character })
-        .filter(|character| {
-            !character.is_whitespace()
-                && !character.is_ascii_punctuation()
-                && !matches!(character, '\u{300}'..='\u{36f}' | '\u{2010}'..='\u{205e}')
-        })
-        .collect();
-    if folded.is_empty() {
-        name.trim().to_lowercase()
-    } else {
-        folded
-    }
-}
-
 fn pick(mut namesakes: Vec<Artist>) -> Option<Artist> {
     namesakes.sort_by_key(|artist| std::cmp::Reverse(artist.nb_fan));
     let runner_up = namesakes.get(1).map(|artist| artist.nb_fan);
@@ -176,49 +176,119 @@ fn pick(mut namesakes: Vec<Artist>) -> Option<Artist> {
         .then_some(best)
 }
 
+async fn resolve(cx: &dyn Host, query: &ArtistLookup) -> Outcome<(Artist, u8)> {
+    let name = fold(&query.name);
+    let isrcs = query.isrcs.iter().filter_map(|isrc| normalized_isrc(isrc));
+    for isrc in isrcs.take(MAX_ISRC_LOOKUPS) {
+        match get::<Track>(cx, &format!("/track/isrc:{isrc}")).await {
+            Outcome::Found(track) => {
+                let credited = std::iter::once(track.artist)
+                    .chain(track.contributors)
+                    .find(|artist| fold(&artist.name) == name);
+                if let Some(artist) = credited {
+                    return Outcome::Found((artist, ISRC_SCORE));
+                }
+            }
+            Outcome::NotFound => {}
+            Outcome::RetryLater { after_secs } => return Outcome::RetryLater { after_secs },
+            Outcome::Unauthorized => return Outcome::Unauthorized,
+            Outcome::Failed { reason } => return Outcome::Failed { reason },
+        }
+    }
+    let path = format!(
+        "/search/artist?q={}&limit={SEARCH_LIMIT}",
+        percent_encode(&query.name)
+    );
+    match get::<List<Artist>>(cx, &path).await {
+        Outcome::Found(search) => {
+            let namesakes = search
+                .data
+                .into_iter()
+                .filter(|artist| fold(&artist.name) == name)
+                .collect();
+            pick(namesakes).map_or(Outcome::NotFound, |artist| {
+                Outcome::Found((artist, NAME_SCORE))
+            })
+        }
+        Outcome::NotFound => Outcome::NotFound,
+        Outcome::RetryLater { after_secs } => Outcome::RetryLater { after_secs },
+        Outcome::Unauthorized => Outcome::Unauthorized,
+        Outcome::Failed { reason } => Outcome::Failed { reason },
+    }
+}
+
+async fn artist_list<T: DeserializeOwned>(
+    cx: &dyn Host,
+    query: &ArtistLookup,
+    list: &str,
+) -> Outcome<Vec<T>> {
+    let key = format!("artist:{}:{}", query.name, query.isrcs.join(","));
+    let cached = cx.cache_get(&key).await;
+    let id = if let Some(id) = cached.and_then(|id| String::from_utf8(id).ok()) {
+        id
+    } else {
+        let id = match resolve(cx, query).await {
+            Outcome::Found((artist, _)) => artist.id.to_string(),
+            Outcome::NotFound => return Outcome::NotFound,
+            Outcome::RetryLater { after_secs } => return Outcome::RetryLater { after_secs },
+            Outcome::Unauthorized => return Outcome::Unauthorized,
+            Outcome::Failed { reason } => return Outcome::Failed { reason },
+        };
+        cx.cache_put(&key, id.clone().into_bytes(), ID_CACHE_SECS)
+            .await;
+        id
+    };
+    let path = format!("/artist/{id}/{list}?limit={RELATED_LIMIT}");
+    match get::<List<T>>(cx, &path).await {
+        Outcome::Found(found) if found.data.is_empty() => Outcome::NotFound,
+        found => found.map(|found| found.data),
+    }
+}
+
 #[async_trait]
 impl ArtistArtworkSource for DeezerConnector {
     async fn artist_images(
         &self,
         cx: &dyn Host,
-        query: ArtistArtworkQuery,
+        query: ArtistLookup,
     ) -> Outcome<Vec<ArtworkCandidate>> {
-        let name = fold(&query.name);
-        let isrcs = query.isrcs.iter().filter_map(|isrc| normalized_isrc(isrc));
-        for isrc in isrcs.take(MAX_ISRC_LOOKUPS) {
-            match get::<Track>(cx, &format!("/track/isrc:{isrc}")).await {
-                Outcome::Found(track) => {
-                    let credited = std::iter::once(&track.artist)
-                        .chain(&track.contributors)
-                        .find(|artist| fold(&artist.name) == name);
-                    if let Some(artist) = credited {
-                        return candidates(artist, ISRC_SCORE);
-                    }
-                }
-                Outcome::NotFound => {}
-                Outcome::RetryLater { after_secs } => return Outcome::RetryLater { after_secs },
-                Outcome::Unauthorized => return Outcome::Unauthorized,
-                Outcome::Failed { reason } => return Outcome::Failed { reason },
-            }
-        }
-        let path = format!(
-            "/search/artist?q={}&limit={SEARCH_LIMIT}",
-            percent_encode(&query.name)
-        );
-        match get::<Search>(cx, &path).await {
-            Outcome::Found(search) => {
-                let namesakes = search
-                    .data
-                    .into_iter()
-                    .filter(|artist| fold(&artist.name) == name)
-                    .collect();
-                pick(namesakes).map_or(Outcome::NotFound, |artist| candidates(&artist, NAME_SCORE))
-            }
+        match resolve(cx, &query).await {
+            Outcome::Found((artist, score)) => candidates(&artist, score),
             Outcome::NotFound => Outcome::NotFound,
             Outcome::RetryLater { after_secs } => Outcome::RetryLater { after_secs },
             Outcome::Unauthorized => Outcome::Unauthorized,
             Outcome::Failed { reason } => Outcome::Failed { reason },
         }
+    }
+}
+
+#[async_trait]
+impl SimilaritySource for DeezerConnector {
+    async fn similar_artists(
+        &self,
+        cx: &dyn Host,
+        artist: ArtistLookup,
+    ) -> Outcome<Vec<SimilarArtist>> {
+        let related = artist_list::<Named>(cx, &artist, "related").await;
+        related.map(|artists| {
+            let similar = artists.into_iter().map(|artist| SimilarArtist {
+                name: artist.name,
+                musicbrainz_id: None,
+            });
+            similar.collect()
+        })
+    }
+
+    async fn top_tracks(&self, cx: &dyn Host, artist: ArtistLookup) -> Outcome<Vec<RelatedTrack>> {
+        let top = artist_list::<TopTrack>(cx, &artist, "top").await;
+        top.map(|tracks| {
+            let related = tracks.into_iter().map(|track| RelatedTrack {
+                title: track.title,
+                artist: track.artist.name,
+                musicbrainz_recording_id: None,
+            });
+            related.collect()
+        })
     }
 }
 
@@ -237,7 +307,7 @@ mod tests {
     }
 
     fn artist(name: &str, fans: u64, picture: &str) -> serde_json::Value {
-        serde_json::json!({ "name": name, "nb_fan": fans, "picture_xl": picture })
+        serde_json::json!({ "id": fans, "name": name, "nb_fan": fans, "picture_xl": picture })
     }
 
     fn search(artists: &[serde_json::Value]) -> Outcome<HttpResponse> {
@@ -260,7 +330,7 @@ mod tests {
         responses: Vec<Outcome<HttpResponse>>,
     ) -> (Outcome<Vec<ArtworkCandidate>>, Vec<String>) {
         let host = ScriptedHost::new(responses);
-        let query = ArtistArtworkQuery {
+        let query = ArtistLookup {
             name: name.to_owned(),
             musicbrainz_id: None,
             isrcs: isrcs.iter().map(|&isrc| isrc.to_owned()).collect(),
@@ -286,22 +356,6 @@ mod tests {
         let connector = DeezerConnector::new();
         connector.manifest().validate().unwrap();
         assert!(connector.manifest().supports(Capability::ArtistArtwork));
-    }
-
-    #[test]
-    fn names_match_across_case_accents_and_punctuation() {
-        for (left, right) in [
-            ("Beyoncé", "BEYONCE"),
-            ("A$AP Rocky", "ASAP Rocky"),
-            ("AC/DC", "ACDC"),
-            ("Guns N’ Roses", "Guns N' Roses"),
-            ("!!!", "!!!"),
-        ] {
-            assert_eq!(fold(left), fold(right));
-        }
-        for (left, right) in [("Nirvana", "Nirvana UK"), ("!!!", "???"), ("कि", "की")] {
-            assert_ne!(fold(left), fold(right));
-        }
     }
 
     #[tokio::test]
@@ -388,5 +442,70 @@ mod tests {
             let (outcome, _) = lookup("Band", &[], vec![response]).await;
             assert!(matches!(outcome, Outcome::Failed { .. }));
         }
+    }
+
+    fn nirvana(isrcs: &[&str]) -> ArtistLookup {
+        ArtistLookup {
+            name: "Nirvana".to_owned(),
+            musicbrainz_id: None,
+            isrcs: isrcs.iter().map(|&isrc| isrc.to_owned()).collect(),
+        }
+    }
+
+    #[tokio::test]
+    async fn similar_artists_and_top_tracks_resolve_the_artist_once() {
+        let related = serde_json::json!({ "data": [{ "name": "Pixies" }, { "name": "Hole" }] });
+        let top = serde_json::json!({
+            "data": [{ "title": "Lithium", "artist": { "name": "Nirvana" } }]
+        });
+        let host = ScriptedHost::new(vec![
+            track(&artist("Nirvana", 415, &photo("a")), &[]),
+            json(200, &related.to_string()),
+            json(200, &top.to_string()),
+        ]);
+        let query = nirvana(&["GBAYE9200070"]);
+        let connector = DeezerConnector::new();
+        let Outcome::Found(similar) = connector.similar_artists(&host, query.clone()).await else {
+            panic!("expected similar artists");
+        };
+        let names: Vec<&str> = similar.iter().map(|artist| artist.name.as_str()).collect();
+        assert_eq!(names, ["Pixies", "Hole"]);
+        assert_eq!(
+            connector.top_tracks(&host, query).await,
+            Outcome::Found(vec![RelatedTrack {
+                title: "Lithium".to_owned(),
+                artist: "Nirvana".to_owned(),
+                musicbrainz_recording_id: None,
+            }])
+        );
+        let urls: Vec<String> = host
+            .take_requests()
+            .into_iter()
+            .map(|request| request.url)
+            .collect();
+        assert_eq!(
+            urls,
+            [
+                format!("{API}/track/isrc:GBAYE9200070"),
+                format!("{API}/artist/415/related?limit=50"),
+                format!("{API}/artist/415/top?limit=50"),
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn an_ambiguous_artist_or_an_empty_list_has_nothing_related() {
+        let namesakes = [
+            artist("Nirvana", 99, &photo("a")),
+            artist("Nirvana", 10, &photo("b")),
+        ];
+        let host = ScriptedHost::new(vec![search(&namesakes)]);
+        let connector = DeezerConnector::new();
+        let outcome = connector.similar_artists(&host, nirvana(&[])).await;
+        assert_eq!(outcome, Outcome::NotFound);
+
+        let host = ScriptedHost::new(vec![search(&namesakes[..1]), search(&[])]);
+        let outcome = connector.top_tracks(&host, nirvana(&[])).await;
+        assert_eq!(outcome, Outcome::NotFound);
     }
 }

@@ -1,0 +1,74 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT t.title, t.duration_ms, t.musicbrainz_recording_id, t.isrc,\n                      (SELECT ar.name FROM track_artists ta\n                         JOIN artists ar ON ar.id = ta.artist_id\n                        WHERE ta.track_id = t.id AND ta.role = 'artist'\n                        ORDER BY ta.position LIMIT 1) AS \"artist?\"\n               FROM tracks t\n               JOIN library_permissions p ON p.library_id = t.library_id AND p.user_id = ?2\n               WHERE t.id = ?1 AND t.missing_at IS NULL",
+  "describe": {
+    "columns": [
+      {
+        "name": "title",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "tracks",
+            "name": "title"
+          }
+        }
+      },
+      {
+        "name": "duration_ms",
+        "ordinal": 1,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "tracks",
+            "name": "duration_ms"
+          }
+        }
+      },
+      {
+        "name": "musicbrainz_recording_id",
+        "ordinal": 2,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "tracks",
+            "name": "musicbrainz_recording_id"
+          }
+        }
+      },
+      {
+        "name": "isrc",
+        "ordinal": 3,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "tracks",
+            "name": "isrc"
+          }
+        }
+      },
+      {
+        "name": "artist?",
+        "ordinal": 4,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "artists",
+            "name": "name"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": [
+      false,
+      false,
+      true,
+      true,
+      true
+    ]
+  },
+  "hash": "a8b49407f41fc7034e459c2a4c04bea8c1993c2f52bfd3dcb4958bc87906b93d"
+}

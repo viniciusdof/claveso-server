@@ -203,9 +203,9 @@ pub struct ArtworkQuery {
     pub musicbrainz_release_group_id: Option<String>,
 }
 
-/// A remote artist image lookup, canonical IDs first.
+/// An artist to resolve on a service, canonical IDs first.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ArtistArtworkQuery {
+pub struct ArtistLookup {
     /// Artist name.
     pub name: String,
     /// `MusicBrainz` artist id, when known.
@@ -251,6 +251,45 @@ pub trait ArtistArtworkSource: Send + Sync {
     async fn artist_images(
         &self,
         cx: &dyn Host,
-        query: ArtistArtworkQuery,
+        query: ArtistLookup,
     ) -> Outcome<Vec<ArtworkCandidate>>;
+}
+
+/// An artist a service considers similar.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SimilarArtist {
+    /// Artist name.
+    pub name: String,
+    /// `MusicBrainz` artist id, when known.
+    pub musicbrainz_id: Option<String>,
+}
+
+/// A track a service relates to an artist or another track.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RelatedTrack {
+    /// Track title.
+    pub title: String,
+    /// Track artist.
+    pub artist: String,
+    /// `MusicBrainz` recording id, when known.
+    pub musicbrainz_recording_id: Option<String>,
+}
+
+/// A source of similar artists and tracks; every list is best first.
+#[async_trait::async_trait]
+pub trait SimilaritySource: Send + Sync {
+    /// Returns artists similar to an artist.
+    async fn similar_artists(
+        &self,
+        cx: &dyn Host,
+        artist: ArtistLookup,
+    ) -> Outcome<Vec<SimilarArtist>>;
+
+    /// Returns an artist's most popular tracks.
+    async fn top_tracks(&self, cx: &dyn Host, artist: ArtistLookup) -> Outcome<Vec<RelatedTrack>>;
+
+    /// Returns tracks similar to a track; services without them keep the default.
+    async fn similar_tracks(&self, _cx: &dyn Host, _track: TrackRef) -> Outcome<Vec<RelatedTrack>> {
+        Outcome::NotFound
+    }
 }

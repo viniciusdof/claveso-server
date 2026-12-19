@@ -106,6 +106,7 @@ artist_metadata = "Artist metadata"
 album_metadata = "Album metadata"
 artwork = "Album covers"
 artist_artwork = "Artist images"
+similarity = "Similar artists and tracks"
 
 [listen_rule]
 min_track_ms = "Shortest track (ms)"

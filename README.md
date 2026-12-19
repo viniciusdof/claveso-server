@@ -54,7 +54,7 @@ server admin (`/admin`) and your own account (`/account`).
   a fallback.
 - **Audio analysis.** Loudness normalization and waveforms are computed in the background.
 - **Connectors.** ListenBrainz and Last.fm for scrobbling and now playing, LRCLIB for lyrics,
-  Last.fm metadata and artwork, and Deezer artist images. They are opt-in and kept behind a single network gate.
+  Last.fm metadata and artwork, Deezer artist images, and similar artists and top tracks from both. They are opt-in and kept behind a single network gate.
 - **Operations.** A single binary with embedded SQLite, `/healthz` and `/readyz` probes, graceful
   shutdown, automatic backups and OpenTelemetry instrumentation.
 
@@ -201,12 +201,12 @@ a copy of the current database and swaps the backup in.
 Connectors link Claveso to external services. Each is off until an admin enables it in
 `/admin/connectors`. Users then link their own accounts in `/account/connections`.
 
-| Connector    | Provides                                | Setup                                                      |
-| ------------ | --------------------------------------- | ---------------------------------------------------------- |
-| ListenBrainz | Listens, now playing                    | Each user pastes their user token                          |
-| Last.fm      | Listens, now playing, metadata, artwork | Admin adds an API key and secret; users sign in with OAuth |
-| LRCLIB       | Synced and plain lyrics                 | Nothing                                                    |
-| Deezer       | Artist images                           | Nothing                                                    |
+| Connector    | Provides                                                                        | Setup                                                      |
+| ------------ | ------------------------------------------------------------------------------- | ---------------------------------------------------------- |
+| ListenBrainz | Listens, now playing                                                            | Each user pastes their user token                          |
+| Last.fm      | Listens, now playing, metadata, artwork, similar artists and tracks, top tracks | Admin adds an API key and secret; users sign in with OAuth |
+| LRCLIB       | Synced and plain lyrics                                                         | Nothing                                                    |
+| Deezer       | Artist images, similar artists, top tracks                                      | Nothing                                                    |
 
 - **Listens** come only from recorded history. They are checked against the user's listen rule (by
   default the track is at least 30 s long and you played at least half of it, or 4 minutes). Failed

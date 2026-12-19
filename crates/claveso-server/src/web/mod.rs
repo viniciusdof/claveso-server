@@ -731,6 +731,7 @@ pub(crate) fn capability_label(capability: Capability) -> &'static str {
         Capability::AlbumMetadata => "capability.album_metadata",
         Capability::Artwork => "capability.artwork",
         Capability::ArtistArtwork => "capability.artist_artwork",
+        Capability::Similarity => "capability.similarity",
     }
 }
 

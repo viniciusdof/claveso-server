@@ -16,8 +16,9 @@ use claveso_protocol::limits::{
 };
 use claveso_protocol::{
     Album, AlbumDetail, ApiErrorResponse, ApiResponse, Artist, ArtistDetail, ArtistListQuery,
-    CoverQuery, Id, ListQuery, Lyrics, LyricsCandidate, Page, SaveRemoteLyrics, SearchQuery,
-    SearchResults, Track, TrackBatchRequest, TrackListQuery, Waveform,
+    CoverQuery, Id, ListQuery, Lyrics, LyricsCandidate, Page, Related, RelatedQuery,
+    SaveRemoteLyrics, SearchQuery, SearchResults, Track, TrackBatchRequest, TrackListQuery,
+    Waveform,
 };
 use tokio::io::AsyncReadExt as _;
 use tokio_util::io::ReaderStream;
@@ -133,6 +134,138 @@ pub async fn get_artist(
         state.catalog().artist(user.user_id, id?.0.get()).await,
         "Artist",
     )
+}
+
+fn related_limit(params: Result<Query<RelatedQuery>, QueryRejection>) -> Result<usize, HttpError> {
+    let Query(RelatedQuery { limit }) = params?;
+    let page = page_request(None, limit)?;
+    Ok(usize::try_from(page.limit).unwrap_or_default())
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/v1/artists/{id}/similar",
+    operation_id = "listSimilarArtists",
+    summary = "List similar artists",
+    description = "From the enabled connectors, limited to what the user can play.",
+    tag = "catalog",
+    security(("bearer_auth" = [])),
+    params(("id" = Id, Path, description = "Artist id"), RelatedQuery),
+    responses(
+        (status = 200, description = "Similar artists, best first", body = ApiResponse<Related<Artist>>),
+        (status = 400, description = "Malformed id or query string", body = ApiErrorResponse),
+        (status = 401, description = "Missing, invalid or revoked token", body = ApiErrorResponse),
+        (status = 404, description = "No such artist in the user's libraries", body = ApiErrorResponse),
+        (status = 422, description = "Invalid limit", body = ApiErrorResponse)
+    )
+)]
+pub async fn list_similar_artists(
+    State(state): State<AppState>,
+    user: AuthUser,
+    id: Result<Path<Id>, PathRejection>,
+    params: Result<Query<RelatedQuery>, QueryRejection>,
+) -> Result<Json<ApiResponse<Related<Artist>>>, HttpError> {
+    let limit = related_limit(params)?;
+    let found = state
+        .metadata()
+        .similar_artists(user.user_id, id?.0.get(), limit)
+        .await
+        .map_err(|err| HttpError::internal(&err))?
+        .ok_or_else(|| HttpError::not_found("Artist not found"))?;
+    let items = state
+        .catalog()
+        .artists_by_id(user.user_id, &found.ids)
+        .await
+        .map_err(|err| HttpError::internal(&err))?;
+    Ok(Json(ApiResponse::new(Related {
+        items,
+        sources: found.sources,
+        pending: found.pending,
+    })))
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/v1/artists/{id}/top-tracks",
+    operation_id = "listTopTracks",
+    summary = "List an artist's most popular tracks",
+    description = "From the enabled connectors, limited to what the user can play.",
+    tag = "catalog",
+    security(("bearer_auth" = [])),
+    params(("id" = Id, Path, description = "Artist id"), RelatedQuery),
+    responses(
+        (status = 200, description = "Top tracks, most popular first", body = ApiResponse<Related<Track>>),
+        (status = 400, description = "Malformed id or query string", body = ApiErrorResponse),
+        (status = 401, description = "Missing, invalid or revoked token", body = ApiErrorResponse),
+        (status = 404, description = "No such artist in the user's libraries", body = ApiErrorResponse),
+        (status = 422, description = "Invalid limit", body = ApiErrorResponse)
+    )
+)]
+pub async fn list_top_tracks(
+    State(state): State<AppState>,
+    user: AuthUser,
+    id: Result<Path<Id>, PathRejection>,
+    params: Result<Query<RelatedQuery>, QueryRejection>,
+) -> Result<Json<ApiResponse<Related<Track>>>, HttpError> {
+    let limit = related_limit(params)?;
+    let found = state
+        .metadata()
+        .top_tracks(user.user_id, id?.0.get(), limit)
+        .await
+        .map_err(|err| HttpError::internal(&err))?
+        .ok_or_else(|| HttpError::not_found("Artist not found"))?;
+    let items = state
+        .catalog()
+        .tracks(user.user_id, &[], &found.ids)
+        .await
+        .map_err(|err| HttpError::internal(&err))?;
+    Ok(Json(ApiResponse::new(Related {
+        items,
+        sources: found.sources,
+        pending: found.pending,
+    })))
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/v1/tracks/{id}/similar",
+    operation_id = "listSimilarTracks",
+    summary = "List similar tracks",
+    description = "From the enabled connectors, limited to what the user can play. The first request for a track starts the lookup and answers with `pending`.",
+    tag = "catalog",
+    security(("bearer_auth" = [])),
+    params(("id" = Id, Path, description = "Track id"), RelatedQuery),
+    responses(
+        (status = 200, description = "Similar tracks, best first", body = ApiResponse<Related<Track>>),
+        (status = 400, description = "Malformed id or query string", body = ApiErrorResponse),
+        (status = 401, description = "Missing, invalid or revoked token", body = ApiErrorResponse),
+        (status = 404, description = "No such track in the user's libraries", body = ApiErrorResponse),
+        (status = 422, description = "Invalid limit", body = ApiErrorResponse)
+    )
+)]
+pub async fn list_similar_tracks(
+    State(state): State<AppState>,
+    user: AuthUser,
+    id: Result<Path<Id>, PathRejection>,
+    params: Result<Query<RelatedQuery>, QueryRejection>,
+) -> Result<Json<ApiResponse<Related<Track>>>, HttpError> {
+    let limit = related_limit(params)?;
+    let found = state
+        .metadata()
+        .similar_tracks(user.user_id, id?.0.get(), limit)
+        .await
+        .map_err(|err| HttpError::internal(&err))?
+        .ok_or_else(|| HttpError::not_found("Track not found"))?;
+    let items = state
+        .catalog()
+        .tracks(user.user_id, &[], &found.ids)
+        .await
+        .map_err(|err| HttpError::internal(&err))?;
+    Ok(Json(ApiResponse::new(Related {
+        items,
+        sources: found.sources,
+        pending: found.pending,
+    })))
 }
 
 #[utoipa::path(

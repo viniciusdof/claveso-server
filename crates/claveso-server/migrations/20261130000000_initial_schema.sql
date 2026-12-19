@@ -58,11 +58,13 @@ CREATE TABLE artists (
     name           TEXT    NOT NULL,
     sort_name      TEXT,
     musicbrainz_id TEXT    UNIQUE,
+    match_key      TEXT    NOT NULL DEFAULT '',
     created_at     INTEGER NOT NULL,
     updated_at     INTEGER NOT NULL
 ) STRICT;
 
 CREATE INDEX artists_name_idx ON artists (name COLLATE NOCASE);
+CREATE INDEX artists_match_key_idx ON artists (match_key);
 CREATE INDEX artists_sort_idx ON artists (COALESCE(sort_name, name) COLLATE NOCASE, id);
 
 CREATE TABLE library_artists (
@@ -179,6 +181,7 @@ CREATE TABLE tracks (
     relative_path            TEXT    NOT NULL,
     folder                   TEXT    NOT NULL DEFAULT '',
     title                    TEXT    NOT NULL,
+    match_key                TEXT    NOT NULL DEFAULT '',
     artist_tag               TEXT,
     track_number             INTEGER,
     disc_number              INTEGER,
@@ -223,6 +226,23 @@ CREATE TABLE tracks (
     UNIQUE (library_id, relative_path)
 ) STRICT;
 
+CREATE TABLE artist_related (
+    artist_id    INTEGER NOT NULL REFERENCES artists (id) ON DELETE CASCADE,
+    kind         TEXT    NOT NULL CHECK (kind IN ('similar_artists', 'top_tracks')),
+    connector_id TEXT    NOT NULL,
+    items        TEXT    NOT NULL CHECK (json_valid(items)),
+    fetched_at   INTEGER NOT NULL,
+    PRIMARY KEY (artist_id, kind, connector_id)
+) STRICT;
+
+CREATE TABLE track_related (
+    track_id     INTEGER NOT NULL REFERENCES tracks (id) ON DELETE CASCADE,
+    connector_id TEXT    NOT NULL,
+    items        TEXT    NOT NULL CHECK (json_valid(items)),
+    fetched_at   INTEGER NOT NULL,
+    PRIMARY KEY (track_id, connector_id)
+) STRICT;
+
 CREATE TABLE unreadable_files (
     library_id    INTEGER NOT NULL REFERENCES libraries (id) ON DELETE CASCADE,
     relative_path TEXT    NOT NULL,
@@ -232,6 +252,9 @@ CREATE TABLE unreadable_files (
 
 CREATE INDEX tracks_album_id_idx ON tracks (album_id);
 CREATE INDEX tracks_title_idx ON tracks (title COLLATE NOCASE, id);
+CREATE INDEX tracks_match_key_idx ON tracks (match_key);
+CREATE INDEX tracks_musicbrainz_recording_id_idx ON tracks (musicbrainz_recording_id)
+    WHERE musicbrainz_recording_id IS NOT NULL;
 CREATE INDEX tracks_missing_idx ON tracks (library_id, missing_at) WHERE missing_at IS NOT NULL;
 CREATE INDEX tracks_folder_idx ON tracks (library_id, folder, missing_at);
 

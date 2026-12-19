@@ -1,0 +1,50 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT connector_id, items AS \"items!: Json<Vec<Item>>\", fetched_at\n               FROM track_related WHERE track_id = ?1 ORDER BY connector_id",
+  "describe": {
+    "columns": [
+      {
+        "name": "connector_id",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "track_related",
+            "name": "connector_id"
+          }
+        }
+      },
+      {
+        "name": "items!: Json<Vec<Item>>",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "track_related",
+            "name": "items"
+          }
+        }
+      },
+      {
+        "name": "fetched_at",
+        "ordinal": 2,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "track_related",
+            "name": "fetched_at"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "9789eebe8b4c12bc7cfc3d462e6fce19dee519cc2c6e95c355bbe92b8ecfb7d4"
+}

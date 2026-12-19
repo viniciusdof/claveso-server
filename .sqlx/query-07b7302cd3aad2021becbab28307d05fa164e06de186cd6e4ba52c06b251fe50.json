@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO track_related (track_id, connector_id, items, fetched_at)\n                 VALUES (?1, ?2, ?3, ?4)\n                 ON CONFLICT (track_id, connector_id) DO UPDATE SET\n                   items = excluded.items, fetched_at = excluded.fetched_at",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 4
+    },
+    "nullable": []
+  },
+  "hash": "07b7302cd3aad2021becbab28307d05fa164e06de186cd6e4ba52c06b251fe50"
+}

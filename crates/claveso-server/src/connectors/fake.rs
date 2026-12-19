@@ -1,12 +1,12 @@
 //! Offline connector used by tests; it never touches the network unless asked.
 
 use claveso_connector::{
-    Account, AccountKind, AccountLinker, AlbumMetadata, AlbumQuery, ArtistArtworkQuery,
-    ArtistArtworkSource, ArtistMetadata, ArtistQuery, ArtworkCandidate, ArtworkQuery,
-    ArtworkSource, CONNECTOR_API_VERSION, Capability, ConfigField, ConfigFieldKind, ConfigOption,
-    ConfigSchema, Connector, ExternalId, Host, HttpRequest, LinkedAccount, Listen, ListenReport,
-    ListenSink, Lyrics, LyricsCandidate, LyricsQuery, LyricsSource, Manifest, MetadataSource,
-    NetworkPolicy, NowPlaying, Outcome, async_trait,
+    Account, AccountKind, AccountLinker, AlbumMetadata, AlbumQuery, ArtistArtworkSource,
+    ArtistLookup, ArtistMetadata, ArtistQuery, ArtworkCandidate, ArtworkQuery, ArtworkSource,
+    CONNECTOR_API_VERSION, Capability, ConfigField, ConfigFieldKind, ConfigOption, ConfigSchema,
+    Connector, ExternalId, Host, HttpRequest, LinkedAccount, Listen, ListenReport, ListenSink,
+    Lyrics, LyricsCandidate, LyricsQuery, LyricsSource, Manifest, MetadataSource, NetworkPolicy,
+    NowPlaying, Outcome, RelatedTrack, SimilarArtist, SimilaritySource, TrackRef, async_trait,
 };
 
 /// Scripted, offline connector.
@@ -43,6 +43,7 @@ impl FakeConnector {
                     Capability::AlbumMetadata,
                     Capability::Artwork,
                     Capability::ArtistArtwork,
+                    Capability::Similarity,
                 ],
                 network: NetworkPolicy {
                     allowed_hosts: vec!["example.invalid".to_owned()],
@@ -178,6 +179,18 @@ impl FakeConnector {
                             },
                             Some(serde_json::json!("not_found")),
                         ),
+                        field(
+                            "similarity",
+                            "Similar artists and tracks",
+                            ConfigFieldKind::Select {
+                                options: vec![
+                                    option("not_found", "Not found"),
+                                    option("found", "Found"),
+                                    option("retry", "Retry later"),
+                                ],
+                            },
+                            Some(serde_json::json!("not_found")),
+                        ),
                     ],
                 },
                 user_config: ConfigSchema {
@@ -244,8 +257,56 @@ impl Connector for FakeConnector {
         Some(self)
     }
 
+    fn similarity(&self) -> Option<&dyn SimilaritySource> {
+        Some(self)
+    }
+
     fn account(&self) -> Option<&dyn AccountLinker> {
         Some(self)
+    }
+}
+
+fn similarity<T>(cx: &dyn Host, found: impl FnOnce() -> Vec<T>) -> Outcome<Vec<T>> {
+    match cx.server_config()["similarity"].as_str() {
+        Some("retry") => Outcome::RetryLater { after_secs: 30 },
+        Some("found") => Outcome::Found(found()),
+        _ => Outcome::NotFound,
+    }
+}
+
+fn related_tracks() -> Vec<RelatedTrack> {
+    ["Not Owned", "Déjà Vu (feat. Guest)", "Second"]
+        .map(|title| RelatedTrack {
+            title: title.to_owned(),
+            artist: "OTHER ARTIST".to_owned(),
+            musicbrainz_recording_id: None,
+        })
+        .into()
+}
+
+#[async_trait]
+impl SimilaritySource for FakeConnector {
+    async fn similar_artists(
+        &self,
+        cx: &dyn Host,
+        _artist: ArtistLookup,
+    ) -> Outcome<Vec<SimilarArtist>> {
+        similarity(cx, || {
+            ["Not Owned", "Other-Artist"]
+                .map(|name| SimilarArtist {
+                    name: name.to_owned(),
+                    musicbrainz_id: None,
+                })
+                .into()
+        })
+    }
+
+    async fn top_tracks(&self, cx: &dyn Host, _artist: ArtistLookup) -> Outcome<Vec<RelatedTrack>> {
+        similarity(cx, related_tracks)
+    }
+
+    async fn similar_tracks(&self, cx: &dyn Host, _track: TrackRef) -> Outcome<Vec<RelatedTrack>> {
+        similarity(cx, related_tracks)
     }
 }
 
@@ -493,7 +554,7 @@ impl ArtistArtworkSource for FakeConnector {
     async fn artist_images(
         &self,
         cx: &dyn Host,
-        _query: ArtistArtworkQuery,
+        _query: ArtistLookup,
     ) -> Outcome<Vec<ArtworkCandidate>> {
         match cx.server_config()["artist_artwork"].as_str() {
             Some("retry") => Outcome::RetryLater { after_secs: 30 },

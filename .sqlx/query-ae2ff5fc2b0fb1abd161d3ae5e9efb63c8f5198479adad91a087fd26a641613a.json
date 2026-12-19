@@ -1,0 +1,40 @@
+{
+  "db_name": "SQLite",
+  "query": "WITH found AS (\n                 SELECT c.value ->> 'source' AS source, c.value ->> 'rank' AS rank, t.id,\n                        t.library_id, t.missing_at, t.is_compilation, 0 AS by_name\n                 FROM json_each(?1) c\n                 CROSS JOIN tracks t ON t.musicbrainz_recording_id = c.value ->> 'mbid'\n                 UNION ALL\n                 SELECT c.value ->> 'source', c.value ->> 'rank', t.id,\n                        t.library_id, t.missing_at, t.is_compilation, 1\n                 FROM json_each(?1) c\n                 CROSS JOIN tracks t ON t.match_key = c.value ->> 'key'\n                 WHERE EXISTS (SELECT 1 FROM track_artists ta\n                               JOIN artists ar ON ar.id = ta.artist_id\n                               WHERE ta.track_id = t.id AND ta.role = 'artist'\n                                 AND ar.match_key = c.value ->> 'artist')\n               )\n               SELECT source AS \"source!: i64\", rank AS \"rank!: i64\", id AS \"id!: i64\"\n               FROM found\n               WHERE missing_at IS NULL AND id IS NOT ?3\n                 AND EXISTS (SELECT 1 FROM library_permissions p\n                             WHERE p.library_id = found.library_id AND p.user_id = ?2)\n               ORDER BY source, rank, by_name, is_compilation, id",
+  "describe": {
+    "columns": [
+      {
+        "name": "source!: i64",
+        "ordinal": 0,
+        "type_info": "Null",
+        "origin": "Expression"
+      },
+      {
+        "name": "rank!: i64",
+        "ordinal": 1,
+        "type_info": "Null",
+        "origin": "Expression"
+      },
+      {
+        "name": "id!: i64",
+        "ordinal": 2,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "tracks",
+            "name": "id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": [
+      null,
+      null,
+      null
+    ]
+  },
+  "hash": "ae2ff5fc2b0fb1abd161d3ae5e9efb63c8f5198479adad91a087fd26a641613a"
+}

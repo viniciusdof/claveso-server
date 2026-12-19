@@ -16,11 +16,11 @@ use std::time::{Duration, Instant};
 
 use axum::http::StatusCode;
 use claveso_connector::{
-    Account, AccountKind, AlbumMetadata, AlbumQuery, ArtistArtworkQuery, ArtistMetadata,
-    ArtistQuery, ArtworkCandidate, ArtworkQuery, Capability, ConfigFieldError, ConfigFieldKind,
-    Connector, Host, HttpRequest, HttpResponse, LinkedAccount, Listen, ListenReport, LogLevel,
+    Account, AccountKind, AlbumMetadata, AlbumQuery, ArtistLookup, ArtistMetadata, ArtistQuery,
+    ArtworkCandidate, ArtworkQuery, Capability, ConfigFieldError, ConfigFieldKind, Connector, Host,
+    HttpRequest, HttpResponse, LinkedAccount, Listen, ListenReport, LogLevel,
     Lyrics as ConnectorLyrics, LyricsCandidate as ConnectorLyricsCandidate, LyricsQuery, Manifest,
-    NowPlaying, Outcome, async_trait,
+    NowPlaying, Outcome, RelatedTrack, SimilarArtist, TrackRef, async_trait,
 };
 use claveso_protocol::{
     Connection, ConnectionStatus, ConnectorAccountKind, ConnectorCapability as ApiCapability,
@@ -43,6 +43,12 @@ const OAUTH_STATE_TTL_MS: i64 = 10 * 60 * 1000;
 const CACHE_MAX_ENTRIES: usize = 1024;
 const UNDECRYPTABLE: &str = "credentials cannot be decrypted";
 const LOOKUPS_IN_FLIGHT: usize = 2;
+
+#[derive(Debug)]
+pub enum TrackSeed {
+    Artist(ArtistLookup),
+    Track(TrackRef),
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Lookup {
@@ -1252,7 +1258,7 @@ impl ConnectorsService {
     pub async fn artist_artwork(
         &self,
         connector_id: &str,
-        query: ArtistArtworkQuery,
+        query: ArtistLookup,
     ) -> Result<Outcome<Vec<ArtworkCandidate>>, ConnectorsError> {
         let entry = self.enabled_entry(connector_id)?;
         let source = entry
@@ -1266,6 +1272,55 @@ impl ConnectorsService {
             capability = "artist_artwork"
         );
         let outcome = source.artist_images(&cx, query).instrument(span).await;
+        Ok(self.observe(&cx, outcome))
+    }
+
+    #[tracing::instrument(skip_all, fields(connector = connector_id))]
+    pub async fn similar_artists(
+        &self,
+        connector_id: &str,
+        artist: ArtistLookup,
+    ) -> Result<Outcome<Vec<SimilarArtist>>, ConnectorsError> {
+        let entry = self.enabled_entry(connector_id)?;
+        let source = entry
+            .connector
+            .similarity()
+            .ok_or(ConnectorsError::Unsupported("similarity"))?;
+        let cx = self.host(connector_id, "similarity");
+        let span = tracing::info_span!(
+            "connector.call",
+            connector = connector_id,
+            capability = "similarity"
+        );
+        let outcome = source.similar_artists(&cx, artist).instrument(span).await;
+        Ok(self.observe(&cx, outcome))
+    }
+
+    #[tracing::instrument(skip_all, fields(connector = connector_id))]
+    pub async fn related_tracks(
+        &self,
+        connector_id: &str,
+        seed: TrackSeed,
+    ) -> Result<Outcome<Vec<RelatedTrack>>, ConnectorsError> {
+        let entry = self.enabled_entry(connector_id)?;
+        let source = entry
+            .connector
+            .similarity()
+            .ok_or(ConnectorsError::Unsupported("similarity"))?;
+        let cx = self.host(connector_id, "similarity");
+        let span = tracing::info_span!(
+            "connector.call",
+            connector = connector_id,
+            capability = "similarity"
+        );
+        let outcome = async {
+            match seed {
+                TrackSeed::Artist(artist) => source.top_tracks(&cx, artist).await,
+                TrackSeed::Track(track) => source.similar_tracks(&cx, track).await,
+            }
+        }
+        .instrument(span)
+        .await;
         Ok(self.observe(&cx, outcome))
     }
 
@@ -1599,7 +1654,7 @@ fn failed(reason: &str) -> Outcome<HttpResponse> {
     }
 }
 
-fn outcome_label(outcome: &Outcome<HttpResponse>) -> &'static str {
+pub(crate) fn outcome_label<T>(outcome: &Outcome<T>) -> &'static str {
     match outcome {
         Outcome::Found(_) => "found",
         Outcome::NotFound => "not_found",
@@ -1772,6 +1827,7 @@ fn api_capability(capability: Capability) -> ApiCapability {
         Capability::AlbumMetadata => ApiCapability::AlbumMetadata,
         Capability::Artwork => ApiCapability::Artwork,
         Capability::ArtistArtwork => ApiCapability::ArtistArtwork,
+        Capability::Similarity => ApiCapability::Similarity,
     }
 }
 

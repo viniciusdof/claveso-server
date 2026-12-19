@@ -2,6 +2,7 @@ mod album;
 mod artwork;
 mod browse;
 mod favorites;
+pub(crate) mod matching;
 mod overview;
 mod prune;
 pub(crate) mod scan;

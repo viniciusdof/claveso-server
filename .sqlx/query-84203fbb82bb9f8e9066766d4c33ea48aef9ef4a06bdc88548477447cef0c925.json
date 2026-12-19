@@ -1,0 +1,21 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT EXISTS (SELECT 1 FROM library_artists la\n                              JOIN library_permissions p ON p.library_id = la.library_id\n                              WHERE la.artist_id = ?1 AND p.user_id = ?2) AS \"visible!: bool\"",
+  "describe": {
+    "columns": [
+      {
+        "name": "visible!: bool",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "84203fbb82bb9f8e9066766d4c33ea48aef9ef4a06bdc88548477447cef0c925"
+}

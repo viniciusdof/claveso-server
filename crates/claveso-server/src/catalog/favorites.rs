@@ -168,7 +168,10 @@ impl CatalogService {
             .collect();
         let artists: HashMap<i64, Artist> = self
             .artists_by_id(user_id, &ids(FavoriteKind::Artist.as_str()))
-            .await?;
+            .await?
+            .into_iter()
+            .map(|artist| (artist.id.get(), artist))
+            .collect();
 
         let items = rows
             .into_iter()
@@ -191,15 +194,15 @@ impl CatalogService {
         Ok(page.page(items, total))
     }
 
-    async fn artists_by_id(
+    pub(crate) async fn artists_by_id(
         &self,
         user_id: i64,
         ids: &[i64],
-    ) -> Result<HashMap<i64, Artist>, sqlx::Error> {
+    ) -> Result<Vec<Artist>, sqlx::Error> {
         if ids.is_empty() {
-            return Ok(HashMap::new());
+            return Ok(Vec::new());
         }
-        let artists = sqlx::query_as!(
+        sqlx::query_as!(
             Artist,
             r#"SELECT ar.id AS "id!", ar.name, ar.sort_name, ar.musicbrainz_id,
                       EXISTS (SELECT 1 FROM artist_artwork aw
@@ -219,11 +222,7 @@ impl CatalogService {
         )
         .with_operation("SELECT", "artists")
         .fetch_all(self.db.pool())
-        .await?;
-        Ok(artists
-            .into_iter()
-            .map(|artist| (artist.id.get(), artist))
-            .collect())
+        .await
     }
 }
 

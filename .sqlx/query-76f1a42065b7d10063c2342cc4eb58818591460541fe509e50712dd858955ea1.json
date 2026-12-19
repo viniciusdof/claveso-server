@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO artist_related (artist_id, kind, connector_id, items, fetched_at)\n             VALUES (?1, ?2, ?3, ?4, ?5)\n             ON CONFLICT (artist_id, kind, connector_id) DO UPDATE SET\n               items = excluded.items, fetched_at = excluded.fetched_at",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 5
+    },
+    "nullable": []
+  },
+  "hash": "76f1a42065b7d10063c2342cc4eb58818591460541fe509e50712dd858955ea1"
+}

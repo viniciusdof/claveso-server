@@ -9,6 +9,8 @@ mod util;
 #[cfg(test)]
 mod testing;
 
+pub use util::fold;
+
 use std::sync::Arc;
 
 use claveso_connector::Connector;

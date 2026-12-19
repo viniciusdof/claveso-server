@@ -15,10 +15,12 @@ use tokio_util::sync::CancellationToken;
 use super::album::{self, AlbumArtists, AlbumTrack};
 use super::search;
 use super::tags::{self, TrackTags};
+use crate::catalog::matching::title_key;
 use crate::db::{Database, Tx, now_ms};
 use crate::library::Library;
 use crate::lyrics;
 use crate::settings::TagRules;
+use claveso_connectors::fold;
 
 /// Files read in parallel and written in one transaction.
 const BATCH: usize = 32;
@@ -1284,6 +1286,7 @@ async fn save_track_row(
     } = *row;
     let now = now_ms();
     let pid = tags.pid();
+    let match_key = title_key(&tags.title);
     // Sidecars are added once the scan reconciles; a stale path must not outlive a move.
     let lyrics_path = tags.has_lyrics.then_some(file.relative_path.as_str());
     let id = match existing_id {
@@ -1291,7 +1294,7 @@ async fn save_track_row(
         None => db.new_id()?,
     };
     sqlx::query!(
-        "INSERT INTO tracks (id, library_id, album_id, relative_path, folder, title, artist_tag,
+        "INSERT INTO tracks (id, library_id, album_id, relative_path, folder, title, match_key, artist_tag,
                     track_number, track_total, disc_number, disc_total, disc_subtitle, duration_ms, format, bitrate_kbps, sample_rate_hz,
                     bit_depth, channels, file_size_bytes, file_modified_at, isrc,
                     musicbrainz_recording_id, musicbrainz_track_id, has_cover, has_embedded_lyrics,
@@ -1299,11 +1302,11 @@ async fn save_track_row(
                     is_compilation, musicbrainz_release_group_id, tag_track_gain_db, tag_track_peak,
                     tag_album_gain_db, tag_album_peak, created_at, updated_at)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
-                 ?, ?, ?, ?, ?, ?, ?, ?)
+                 ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT (id) DO UPDATE SET
             album_id = excluded.album_id, relative_path = excluded.relative_path,
             folder = excluded.folder,
-            title = excluded.title, artist_tag = excluded.artist_tag,
+            title = excluded.title, match_key = excluded.match_key, artist_tag = excluded.artist_tag,
             track_number = excluded.track_number, track_total = excluded.track_total,
             disc_number = excluded.disc_number, disc_total = excluded.disc_total,
             disc_subtitle = excluded.disc_subtitle,
@@ -1331,6 +1334,7 @@ async fn save_track_row(
         file.relative_path,
         folder_of(&file.relative_path),
         tags.title,
+        match_key,
         tags.artist_tag,
         tags.track_number,
         tags.track_total,
@@ -1525,12 +1529,14 @@ async fn resolve_artist(
     } else {
         let id = cache.db.new_id()?;
         let now = now_ms();
+        let match_key = fold(name);
         sqlx::query!(
-            "INSERT INTO artists (id, name, musicbrainz_id, created_at, updated_at)
-                 VALUES (?, ?, ?, ?, ?)",
+            "INSERT INTO artists (id, name, musicbrainz_id, match_key, created_at, updated_at)
+                 VALUES (?, ?, ?, ?, ?, ?)",
             id,
             name,
             mbid,
+            match_key,
             now,
             now,
         )
@@ -1546,9 +1552,11 @@ async fn resolve_artist(
 
 async fn rename_artist(tx: &mut Tx, id: i64, name: &str) -> Result<(), sqlx::Error> {
     let now = now_ms();
+    let match_key = fold(name);
     sqlx::query!(
-        "UPDATE artists SET name = ?, updated_at = ? WHERE id = ?",
+        "UPDATE artists SET name = ?, match_key = ?, updated_at = ? WHERE id = ?",
         name,
+        match_key,
         now,
         id
     )
@@ -3090,13 +3098,13 @@ mod tests {
             &root,
             "a/1.flac",
             "silence.flac",
-            &tags("One", "Abbey Raod", "Beyonce"),
+            &tags("One", "Abbey Raod", "Queen B"),
         );
         put(
             &root,
             "a/2.flac",
             "silence.flac",
-            &tags("Two", "Abbey Raod", "Beyonce"),
+            &tags("Two", "Abbey Raod", "Queen B"),
         );
         let (db, library) = library(&root).await;
         scan(&db, &library).await;
@@ -3112,11 +3120,11 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(album, "Abbey Road");
-        let artists: Vec<String> = sqlx::query_scalar("SELECT name FROM artists")
+        let artists: Vec<(String, String)> = sqlx::query_as("SELECT name, match_key FROM artists")
             .fetch_all(db.pool())
             .await
             .unwrap();
-        assert_eq!(artists, ["Beyoncé"]);
+        assert_eq!(artists, [("Beyoncé".to_owned(), "beyonce".to_owned())]);
         assert_eq!(
             count(
                 &db,

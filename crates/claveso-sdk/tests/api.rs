@@ -5,8 +5,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use claveso_sdk::protocol::Id;
 use claveso_sdk::protocol::{
     AlbumSort, ArtistListQuery, Condition, Favorite, FavoriteKind, HistoryKind, ListQuery,
-    ListenRule, NewHistoryEntry, NumberMatch, PageQuery, Rule, ScanStatus, SearchQuery, SmartRules,
-    TrackListQuery,
+    ListenRule, NewHistoryEntry, NumberMatch, PageQuery, RelatedQuery, Rule, ScanStatus,
+    SearchQuery, SmartRules, TrackListQuery,
 };
 use claveso_sdk::{Client, SdkError};
 use common::{server, testdata};
@@ -206,6 +206,13 @@ async fn logs_in_browses_and_streams() {
         client.artist_image(artist.artist.id, Some(256), None).await,
         Err(SdkError::NotFound(_))
     ));
+    let query = RelatedQuery { limit: Some(5) };
+    let similar = client.similar_artists(artist.artist.id, &query).await;
+    assert_eq!(similar.unwrap().items, Vec::new());
+    let top = client.top_tracks(artist.artist.id, &query).await.unwrap();
+    assert!(top.items.is_empty() && !top.pending, "no source is enabled");
+    let similar = client.similar_tracks(track.id, &query).await.unwrap();
+    assert!(similar.items.is_empty() && similar.sources.is_empty());
     let found = client
         .search(&SearchQuery {
             q: "creep".to_owned(),

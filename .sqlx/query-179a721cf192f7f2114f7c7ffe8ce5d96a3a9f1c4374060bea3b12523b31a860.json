@@ -1,0 +1,50 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT connector_id, items AS \"items!: Json<Vec<Item>>\", fetched_at\n               FROM artist_related WHERE artist_id = ?1 AND kind = ?2 ORDER BY connector_id",
+  "describe": {
+    "columns": [
+      {
+        "name": "connector_id",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "artist_related",
+            "name": "connector_id"
+          }
+        }
+      },
+      {
+        "name": "items!: Json<Vec<Item>>",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "artist_related",
+            "name": "items"
+          }
+        }
+      },
+      {
+        "name": "fetched_at",
+        "ordinal": 2,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "artist_related",
+            "name": "fetched_at"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": [
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "179a721cf192f7f2114f7c7ffe8ce5d96a3a9f1c4374060bea3b12523b31a860"
+}

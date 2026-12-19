@@ -19,6 +19,8 @@ pub enum ConnectorCapability {
     Artwork,
     /// Artist images.
     ArtistArtwork,
+    /// Similar artists, similar tracks and top tracks.
+    Similarity,
 }
 
 /// How a user links an account.
