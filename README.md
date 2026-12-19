@@ -53,8 +53,8 @@ server admin (`/admin`) and your own account (`/account`).
 - **Lyrics.** Synced and plain lyrics from `.lrc` sidecars and embedded tags, with remote lyrics as
   a fallback.
 - **Audio analysis.** Loudness normalization and waveforms are computed in the background.
-- **Connectors.** ListenBrainz and Last.fm for scrobbling and now playing, LRCLIB for lyrics, and
-  Last.fm metadata and artwork. They are opt-in and kept behind a single network gate.
+- **Connectors.** ListenBrainz and Last.fm for scrobbling and now playing, LRCLIB for lyrics,
+  Last.fm metadata and artwork, and Deezer artist images. They are opt-in and kept behind a single network gate.
 - **Operations.** A single binary with embedded SQLite, `/healthz` and `/readyz` probes, graceful
   shutdown, automatic backups and OpenTelemetry instrumentation.
 
@@ -206,6 +206,7 @@ Connectors link Claveso to external services. Each is off until an admin enables
 | ListenBrainz | Listens, now playing                    | Each user pastes their user token                          |
 | Last.fm      | Listens, now playing, metadata, artwork | Admin adds an API key and secret; users sign in with OAuth |
 | LRCLIB       | Synced and plain lyrics                 | Nothing                                                    |
+| Deezer       | Artist images                           | Nothing                                                    |
 
 - **Listens** come only from recorded history. They are checked against the user's listen rule (by
   default the track is at least 30 s long and you played at least half of it, or 4 minutes). Failed
@@ -271,7 +272,7 @@ Workspace layout:
 | `claveso-protocol`   | Shared HTTP and Connect types                       | MIT          |
 | `claveso-sdk`        | Official Rust client and Connect runtime            | MIT          |
 | `claveso-connector`  | Public, versioned connector contract                | MIT          |
-| `claveso-connectors` | Built-in connectors (ListenBrainz, Last.fm, LRCLIB) | GPL-3.0-only |
+| `claveso-connectors` | Built-in connectors (ListenBrainz, Last.fm, LRCLIB, Deezer) | GPL-3.0-only |
 
 ## License
 

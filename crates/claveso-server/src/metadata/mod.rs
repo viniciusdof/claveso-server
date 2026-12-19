@@ -4,14 +4,16 @@ use std::sync::atomic::{AtomicI64, Ordering};
 use std::time::Duration;
 
 use claveso_connector::{
-    AlbumMetadata, AlbumQuery, ArtistMetadata, ArtistQuery, ArtworkQuery, Capability, Outcome,
+    AlbumMetadata, AlbumQuery, ArtistArtworkQuery, ArtistMetadata, ArtistQuery, ArtworkCandidate,
+    ArtworkQuery, Capability, Outcome,
 };
+use sqlx::types::Json;
 use sqlx_otel::QueryAnnotateExt as _;
 use tokio::time::MissedTickBehavior;
 use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
 
-use crate::catalog::{ArtworkService, VARIOUS_ARTISTS_MBID};
+use crate::catalog::{ArtworkError, ArtworkOwner, ArtworkService, VARIOUS_ARTISTS_MBID};
 use crate::connectors::{ConnectorsService, Lookup, lookup_all};
 use crate::db::{Database, now_ms};
 use crate::metrics::Metrics;
@@ -20,6 +22,8 @@ const INTERVAL: Duration = Duration::from_mins(10);
 const BATCH: i64 = 100;
 const TTL_MS: i64 = 30 * 24 * 60 * 60 * 1000;
 const RETRY_MS: i64 = 60 * 60 * 1000;
+const MAX_CANDIDATES: usize = 5;
+const QUERY_ISRCS: i64 = 3;
 const SHUTDOWN_WAIT: Duration = Duration::from_secs(3);
 
 /// The remote artist fields the pipeline may fill.
@@ -101,6 +105,7 @@ struct Inner {
     artist_cursor: AtomicI64,
     album_cursor: AtomicI64,
     artwork_cursor: AtomicI64,
+    image_cursor: AtomicI64,
 }
 
 impl std::fmt::Debug for MetadataService {
@@ -127,6 +132,7 @@ impl MetadataService {
             artist_cursor: AtomicI64::new(0),
             album_cursor: AtomicI64::new(0),
             artwork_cursor: AtomicI64::new(0),
+            image_cursor: AtomicI64::new(0),
         }))
     }
 
@@ -157,21 +163,23 @@ impl MetadataService {
 
     /// Walks every kind until its pass ends or `lookup_all` stops it.
     pub async fn run_once(&self) {
-        let (mut artists, mut albums, mut artwork) = (true, true, true);
-        while artists || albums || artwork {
-            (artists, albums, artwork) = self.round(artists, albums, artwork).await;
+        let mut pending = [true; 4];
+        while pending.contains(&true) {
+            pending = self.round(pending).await;
         }
     }
 
-    #[tracing::instrument(name = "metadata.refresh", skip(self))]
-    async fn round(&self, artists: bool, albums: bool, artwork: bool) -> (bool, bool, bool) {
+    #[tracing::instrument(name = "metadata.refresh", skip_all)]
+    async fn round(&self, [artists, albums, artwork, images]: [bool; 4]) -> [bool; 4] {
         if !self.0.connectors.outbound() {
-            return (false, false, false);
+            return [false; 4];
         }
-        let artists = artists && self.artists().await;
-        let albums = albums && self.albums().await;
-        let artwork = artwork && self.artwork().await;
-        (artists, albums, artwork)
+        [
+            artists && self.artists().await,
+            albums && self.albums().await,
+            artwork && self.artwork().await,
+            images && self.images().await,
+        ]
     }
 
     async fn artists(&self) -> bool {
@@ -603,43 +611,21 @@ impl MetadataService {
                 musicbrainz_release_group_id: row.musicbrainz_release_group_id.clone(),
             };
             match self.0.connectors.album_artwork(source, query).await {
-                Ok(Outcome::Found(mut candidates)) => {
-                    candidates.sort_by_key(|candidate| std::cmp::Reverse(candidate.score));
-                    candidates.truncate(5);
-                    for candidate in candidates {
-                        let downloaded = self
-                            .0
-                            .connectors
-                            .download_artwork(source, &candidate.url)
-                            .await;
-                        let response = match downloaded {
-                            Ok(Outcome::Found(response)) if response.status == 200 => response,
-                            Ok(Outcome::Found(response)) if response.status == 404 => continue,
-                            Ok(Outcome::RetryLater { .. } | Outcome::Unauthorized) => {
-                                (transient, throttled) = (true, true);
-                                continue;
-                            }
-                            Ok(Outcome::Failed { .. } | Outcome::Found(_)) | Err(_) => {
-                                transient = true;
-                                continue;
-                            }
-                            Ok(Outcome::NotFound) => continue,
-                        };
-                        if let Ok(path) = self.0.artwork.store_remote(row.id, response.body).await {
-                            if let Err(err) =
-                                self.store_artwork(row.id, Some(&path), now_ms()).await
-                            {
-                                tracing::warn!(
-                                    error = %err,
-                                    album_id = row.id,
-                                    "cannot store remote artwork"
-                                );
-                            }
-                            found = true;
-                            break;
+                Ok(Outcome::Found(candidates)) => {
+                    let download = self
+                        .download(source, ArtworkOwner::Album(row.id), candidates)
+                        .await;
+                    transient |= download.transient;
+                    throttled |= download.throttled;
+                    if let Some(path) = download.path {
+                        if let Err(err) = self.store_artwork(row.id, Some(&path), now_ms()).await {
+                            tracing::warn!(
+                                error = %err,
+                                album_id = row.id,
+                                "cannot store remote artwork"
+                            );
                         }
-                    }
-                    if found {
+                        found = true;
                         break;
                     }
                 }
@@ -679,6 +665,180 @@ impl MetadataService {
         .await?;
         Ok(())
     }
+
+    async fn download(
+        &self,
+        source: &str,
+        owner: ArtworkOwner,
+        mut candidates: Vec<ArtworkCandidate>,
+    ) -> Download {
+        let capability = match owner {
+            ArtworkOwner::Album(_) => Capability::Artwork,
+            ArtworkOwner::Artist(_) => Capability::ArtistArtwork,
+        };
+        let mut download = Download::default();
+        candidates.sort_by_key(|candidate| std::cmp::Reverse(candidate.score));
+        candidates.truncate(MAX_CANDIDATES);
+        for candidate in candidates {
+            let downloaded = self
+                .0
+                .connectors
+                .download_artwork(source, capability, &candidate.url)
+                .await;
+            let response = match downloaded {
+                Ok(Outcome::Found(response)) if response.status == 200 => response,
+                Ok(Outcome::Found(response)) if response.status == 404 => continue,
+                Ok(Outcome::RetryLater { .. } | Outcome::Unauthorized) => {
+                    (download.transient, download.throttled) = (true, true);
+                    continue;
+                }
+                Ok(Outcome::Failed { .. } | Outcome::Found(_)) | Err(_) => {
+                    download.transient = true;
+                    continue;
+                }
+                Ok(Outcome::NotFound) => continue,
+            };
+            match self.0.artwork.store_remote(owner, response.body).await {
+                Ok(path) => {
+                    download.path = Some(path);
+                    break;
+                }
+                Err(ArtworkError::NotAnImage) => {}
+                Err(err) => {
+                    tracing::warn!(error = %err, ?owner, "cannot save a remote image");
+                    download.transient = true;
+                }
+            }
+        }
+        download
+    }
+
+    async fn image_rows(&self) -> Result<Vec<ImageRow>, sqlx::Error> {
+        let cutoff = now_ms().saturating_sub(TTL_MS);
+        let cursor = self.0.image_cursor.load(Ordering::Relaxed);
+        sqlx::query_as!(
+            ImageRow,
+            r#"SELECT ar.id AS "id!", ar.name, ar.musicbrainz_id,
+                      (SELECT json_group_array(isrc)
+                       FROM (SELECT DISTINCT t.isrc FROM track_artists ta
+                             JOIN tracks t ON t.id = ta.track_id
+                             WHERE ta.artist_id = ar.id AND ta.role = 'artist'
+                               AND t.isrc IS NOT NULL AND t.missing_at IS NULL
+                             LIMIT ?5)) AS "isrcs!: Json<Vec<String>>"
+               FROM artists ar
+               LEFT JOIN artist_artwork aw ON aw.artist_id = ar.id
+               WHERE ar.id > ?1 AND (aw.fetched_at IS NULL OR aw.fetched_at < ?2)
+                 AND ar.musicbrainz_id IS NOT ?4
+                 AND EXISTS (SELECT 1 FROM library_artists la WHERE la.artist_id = ar.id
+                               AND la.role IN ('artist', 'album_artist'))
+               ORDER BY ar.id LIMIT ?3"#,
+            cursor,
+            cutoff,
+            BATCH,
+            VARIOUS_ARTISTS_MBID,
+            QUERY_ISRCS,
+        )
+        .with_operation("SELECT", "artists")
+        .fetch_all(self.0.db.pool())
+        .await
+    }
+
+    async fn images(&self) -> bool {
+        let sources = self
+            .0
+            .connectors
+            .metadata_sources(Capability::ArtistArtwork);
+        if sources.is_empty() {
+            return false;
+        }
+        let rows = match self.image_rows().await {
+            Ok(rows) => rows,
+            Err(err) => {
+                tracing::warn!(error = %err, "cannot list artists without an image");
+                return false;
+            }
+        };
+        let full = advance(
+            &self.0.image_cursor,
+            rows.len(),
+            rows.last().map(|row| row.id),
+        );
+        lookup_all(rows, |row| self.artist_image(&sources, row)).await && full
+    }
+
+    async fn artist_image(&self, sources: &[String], row: ImageRow) -> Lookup {
+        let metrics = &self.0.metrics;
+        let mut path = None;
+        let mut transient = false;
+        let mut throttled = false;
+        for source in sources {
+            let query = ArtistArtworkQuery {
+                name: row.name.clone(),
+                musicbrainz_id: row.musicbrainz_id.clone(),
+                isrcs: row.isrcs.0.clone(),
+            };
+            match self.0.connectors.artist_artwork(source, query).await {
+                Ok(Outcome::Found(candidates)) => {
+                    let download = self
+                        .download(source, ArtworkOwner::Artist(row.id), candidates)
+                        .await;
+                    transient |= download.transient;
+                    throttled |= download.throttled;
+                    path = download.path;
+                    let outcome = if path.is_some() { "found" } else { "failed" };
+                    metrics.metadata_lookup("artist_image", source, outcome);
+                }
+                Ok(Outcome::NotFound) => {
+                    metrics.metadata_lookup("artist_image", source, "not_found");
+                }
+                Ok(Outcome::RetryLater { .. }) => {
+                    (transient, throttled) = (true, true);
+                    metrics.metadata_lookup("artist_image", source, "retry_later");
+                }
+                Ok(Outcome::Unauthorized) => {
+                    (transient, throttled) = (true, true);
+                    metrics.metadata_lookup("artist_image", source, "unauthorized");
+                }
+                Ok(Outcome::Failed { .. }) | Err(_) => {
+                    transient = true;
+                    metrics.metadata_lookup("artist_image", source, "failed");
+                }
+            }
+            if path.is_some() {
+                break;
+            }
+        }
+        let found = path.is_some();
+        if (found || !transient)
+            && let Err(err) = self.store_image(row.id, path.as_deref()).await
+        {
+            tracing::warn!(error = %err, artist_id = row.id, "cannot store an artist image");
+        }
+        Lookup::of(throttled, transient && !found)
+    }
+
+    async fn store_image(&self, artist_id: i64, path: Option<&str>) -> Result<(), sqlx::Error> {
+        let fetched_at = now_ms();
+        sqlx::query!(
+            "INSERT INTO artist_artwork (artist_id, path, fetched_at) VALUES (?1, ?2, ?3)
+             ON CONFLICT (artist_id) DO UPDATE SET
+               path = COALESCE(excluded.path, path), fetched_at = excluded.fetched_at",
+            artist_id,
+            path,
+            fetched_at,
+        )
+        .with_operation("UPSERT", "artist_artwork")
+        .execute(self.0.db.pool())
+        .await?;
+        Ok(())
+    }
+}
+
+#[derive(Default)]
+struct Download {
+    path: Option<String>,
+    transient: bool,
+    throttled: bool,
 }
 
 /// Whether the batch was full, so the pass goes on.
@@ -691,6 +851,13 @@ fn advance(cursor: &AtomicI64, rows: usize, last: Option<i64>) -> bool {
         cursor.store(id, Ordering::Relaxed);
     }
     true
+}
+
+struct ImageRow {
+    id: i64,
+    name: String,
+    musicbrainz_id: Option<String>,
+    isrcs: Json<Vec<String>>,
 }
 
 struct ArtistRow {
@@ -818,6 +985,7 @@ mod tests {
         metadata.insert("artist_meta".to_owned(), serde_json::json!("found"));
         metadata.insert("album_meta".to_owned(), serde_json::json!("found"));
         metadata.insert("artwork".to_owned(), serde_json::json!(artwork));
+        metadata.insert("artist_artwork".to_owned(), serde_json::json!("not_found"));
         state
             .connectors()
             .set_server_config("fake", &metadata)
@@ -1032,7 +1200,7 @@ mod tests {
         let path = fixture
             .state
             .artwork()
-            .store_remote(fixture.album, jpeg(300, 300))
+            .store_remote(ArtworkOwner::Album(fixture.album), jpeg(300, 300))
             .await
             .unwrap();
         sqlx::query("INSERT INTO album_artwork (album_id, path, fetched_at) VALUES (?, ?, 1)")
@@ -1098,7 +1266,7 @@ mod tests {
         let (fixture, dir) = fixture("not_found").await;
         let artwork = fixture.state.artwork();
         let path = artwork
-            .store_remote(fixture.album, jpeg(300, 300))
+            .store_remote(ArtworkOwner::Album(fixture.album), jpeg(300, 300))
             .await
             .unwrap();
         let pool = fixture.state.db().pool();
@@ -1171,5 +1339,221 @@ mod tests {
                 .await
                 .unwrap();
         assert_eq!(path.as_deref(), Some("remote"));
+    }
+
+    async fn set_artist_artwork(state: &AppState, outcome: &str) {
+        let mut config = serde_json::Map::new();
+        config.insert("artist_artwork".to_owned(), serde_json::json!(outcome));
+        state
+            .connectors()
+            .set_server_config("fake", &config)
+            .await
+            .unwrap();
+    }
+
+    async fn refresh_image(fixture: &Fixture, status: u16, body: Vec<u8>) {
+        sqlx::query("UPDATE artist_artwork SET fetched_at = 1")
+            .execute(fixture.state.db().pool())
+            .await
+            .unwrap();
+        fixture
+            .state
+            .connectors()
+            .script_network(vec![Outcome::Found(HttpResponse {
+                status,
+                headers: Vec::new(),
+                body,
+            })]);
+        fixture.state.metadata().images().await;
+    }
+
+    async fn image_row(fixture: &Fixture) -> Option<(Option<String>, i64)> {
+        sqlx::query_as("SELECT path, fetched_at FROM artist_artwork WHERE artist_id = ?")
+            .bind(fixture.artist)
+            .fetch_optional(fixture.state.db().pool())
+            .await
+            .unwrap()
+    }
+
+    async fn has_image(fixture: &Fixture) -> bool {
+        let catalog = fixture.state.catalog();
+        let detail = catalog.artist(fixture.user, fixture.artist).await;
+        detail.unwrap().unwrap().artist.has_image
+    }
+
+    #[tokio::test]
+    async fn an_artist_image_survives_every_failed_refresh() {
+        let (fixture, dir) = fixture("not_found").await;
+        let file = dir
+            .join("data/cache/covers")
+            .join(format!("artist-{}", fixture.artist))
+            .join("remote");
+        fixture.state.metadata().images().await;
+        assert_eq!(image_row(&fixture).await.unwrap().0, None, "a cached miss");
+        assert!(!has_image(&fixture).await);
+
+        set_artist_artwork(&fixture.state, "found").await;
+        refresh_image(&fixture, 200, jpeg(300, 300)).await;
+        let (path, fetched_at) = image_row(&fixture).await.unwrap();
+        assert_eq!(path.as_deref(), Some("remote"));
+        assert!(fetched_at > 1);
+        assert!(has_image(&fixture).await);
+        assert_eq!(std::fs::read(&file).unwrap(), jpeg(300, 300));
+
+        refresh_image(&fixture, 500, Vec::new()).await;
+        let row = image_row(&fixture).await.unwrap();
+        assert_eq!(row, (Some("remote".to_owned()), 1), "retried next pass");
+
+        refresh_image(&fixture, 200, b"<html>".to_vec()).await;
+        let (path, fetched_at) = image_row(&fixture).await.unwrap();
+        assert_eq!(path.as_deref(), Some("remote"));
+        assert!(fetched_at > 1, "not an image is a miss, not a failure");
+
+        set_artist_artwork(&fixture.state, "not_found").await;
+        refresh_image(&fixture, 200, Vec::new()).await;
+        assert!(has_image(&fixture).await);
+        assert_eq!(std::fs::read(&file).unwrap(), jpeg(300, 300));
+    }
+
+    #[tokio::test]
+    async fn an_image_that_cannot_be_saved_is_retried() {
+        let (fixture, dir) = fixture("found").await;
+        let covers = dir.join("data/cache/covers");
+        std::fs::create_dir_all(&covers).unwrap();
+        for folder in [
+            format!("artist-{}", fixture.artist),
+            fixture.album.to_string(),
+        ] {
+            std::fs::write(covers.join(folder), "in the way").unwrap();
+        }
+        let pool = fixture.state.db().pool();
+        sqlx::query(
+            "INSERT INTO album_artwork (album_id, path, fetched_at) VALUES (?, 'remote', 1)",
+        )
+        .bind(fixture.album)
+        .execute(pool)
+        .await
+        .unwrap();
+
+        fixture
+            .state
+            .connectors()
+            .script_network(vec![Outcome::Found(HttpResponse {
+                status: 200,
+                headers: Vec::new(),
+                body: jpeg(300, 300),
+            })]);
+        fixture.state.metadata().artwork().await;
+        let album: (Option<String>, i64) =
+            sqlx::query_as("SELECT path, fetched_at FROM album_artwork")
+                .fetch_one(pool)
+                .await
+                .unwrap();
+        assert_eq!(album, (Some("remote".to_owned()), 1), "the cover stays");
+
+        set_artist_artwork(&fixture.state, "found").await;
+        refresh_image(&fixture, 200, jpeg(300, 300)).await;
+        assert_eq!(image_row(&fixture).await, None, "not a cached miss");
+    }
+
+    #[tokio::test]
+    async fn images_are_looked_up_for_performers_by_their_own_isrcs() {
+        let (fixture, dir) = fixture("not_found").await;
+        let root = dir.child("music");
+        for number in 1..=5 {
+            put(
+                Path::new(&root),
+                &format!("{number}.flac"),
+                "silence.flac",
+                &[
+                    (ItemKey::TrackTitle, &format!("Song {number}")),
+                    (ItemKey::TrackArtist, "Artist"),
+                    (ItemKey::AlbumTitle, "Album"),
+                    (ItemKey::Producer, "Producer"),
+                    (ItemKey::Isrc, &format!("USRC1760783{number}")),
+                ],
+            );
+        }
+        let pool = fixture.state.db().pool();
+        let library: i64 = sqlx::query_scalar("SELECT id FROM libraries")
+            .fetch_one(pool)
+            .await
+            .unwrap();
+        let libraries = fixture.state.libraries();
+        scan(fixture.state.db(), &libraries.get(library).await.unwrap()).await;
+        sqlx::query(
+            "INSERT INTO artists (id, name, musicbrainz_id, created_at, updated_at)
+             VALUES (99, 'Various Artists', ?, 0, 0)",
+        )
+        .bind(VARIOUS_ARTISTS_MBID)
+        .execute(pool)
+        .await
+        .unwrap();
+        sqlx::query("INSERT INTO library_artists (library_id, artist_id, role) VALUES (?, 99, 'album_artist')")
+            .bind(library)
+            .execute(pool)
+            .await
+            .unwrap();
+        sqlx::query(
+            "UPDATE tracks SET missing_at = 1 WHERE title IN ('Song 1', 'Song 2', 'Song 3')",
+        )
+        .execute(pool)
+        .await
+        .unwrap();
+        let producers: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM library_artists WHERE role = 'producer'")
+                .fetch_one(pool)
+                .await
+                .unwrap();
+        assert_eq!(producers, 1);
+
+        let rows = fixture.state.metadata().image_rows().await.unwrap();
+        let names: Vec<&str> = rows.iter().map(|row| row.name.as_str()).collect();
+        assert_eq!(names, ["Artist"]);
+        let mut isrcs = rows[0].isrcs.0.clone();
+        isrcs.sort();
+        assert_eq!(
+            isrcs,
+            ["USRC17607834", "USRC17607835"],
+            "present tracks only"
+        );
+
+        sqlx::query("UPDATE tracks SET missing_at = NULL")
+            .execute(pool)
+            .await
+            .unwrap();
+        let rows = fixture.state.metadata().image_rows().await.unwrap();
+        assert_eq!(rows[0].isrcs.0.len(), 3);
+    }
+
+    #[tokio::test]
+    async fn a_throttled_image_lookup_stamps_nothing() {
+        let (fixture, _dir) = fixture("not_found").await;
+        set_artist_artwork(&fixture.state, "retry").await;
+        fixture.state.metadata().images().await;
+        assert_eq!(image_row(&fixture).await, None);
+    }
+
+    #[tokio::test]
+    async fn artist_images_leave_with_the_artist_and_are_fetched_again_when_lost() {
+        let (fixture, dir) = fixture("not_found").await;
+        set_artist_artwork(&fixture.state, "found").await;
+        refresh_image(&fixture, 200, jpeg(300, 300)).await;
+        let folder = dir
+            .join("data/cache/covers")
+            .join(format!("artist-{}", fixture.artist));
+        let artwork = fixture.state.artwork();
+        assert_eq!(artwork.remove_orphans().await.unwrap(), 0);
+        assert!(folder.join("remote").exists());
+
+        let orphan = dir.join("data/cache/covers/artist-42");
+        std::fs::create_dir_all(&orphan).unwrap();
+        assert_eq!(artwork.remove_orphans().await.unwrap(), 1);
+        assert!(!orphan.exists());
+
+        std::fs::remove_dir_all(&folder).unwrap();
+        let source = artwork.artist_image(None, fixture.artist, None).await;
+        assert!(source.unwrap().is_none());
+        assert_eq!(image_row(&fixture).await, None);
     }
 }

@@ -1,11 +1,12 @@
 //! Offline connector used by tests; it never touches the network unless asked.
 
 use claveso_connector::{
-    Account, AccountKind, AccountLinker, AlbumMetadata, AlbumQuery, ArtistMetadata, ArtistQuery,
-    ArtworkCandidate, ArtworkQuery, ArtworkSource, CONNECTOR_API_VERSION, Capability, ConfigField,
-    ConfigFieldKind, ConfigOption, ConfigSchema, Connector, ExternalId, Host, HttpRequest,
-    LinkedAccount, Listen, ListenReport, ListenSink, Lyrics, LyricsCandidate, LyricsQuery,
-    LyricsSource, Manifest, MetadataSource, NetworkPolicy, NowPlaying, Outcome, async_trait,
+    Account, AccountKind, AccountLinker, AlbumMetadata, AlbumQuery, ArtistArtworkQuery,
+    ArtistArtworkSource, ArtistMetadata, ArtistQuery, ArtworkCandidate, ArtworkQuery,
+    ArtworkSource, CONNECTOR_API_VERSION, Capability, ConfigField, ConfigFieldKind, ConfigOption,
+    ConfigSchema, Connector, ExternalId, Host, HttpRequest, LinkedAccount, Listen, ListenReport,
+    ListenSink, Lyrics, LyricsCandidate, LyricsQuery, LyricsSource, Manifest, MetadataSource,
+    NetworkPolicy, NowPlaying, Outcome, async_trait,
 };
 
 /// Scripted, offline connector.
@@ -41,6 +42,7 @@ impl FakeConnector {
                     Capability::ArtistMetadata,
                     Capability::AlbumMetadata,
                     Capability::Artwork,
+                    Capability::ArtistArtwork,
                 ],
                 network: NetworkPolicy {
                     allowed_hosts: vec!["example.invalid".to_owned()],
@@ -164,6 +166,18 @@ impl FakeConnector {
                             },
                             Some(serde_json::json!("not_found")),
                         ),
+                        field(
+                            "artist_artwork",
+                            "Artist images",
+                            ConfigFieldKind::Select {
+                                options: vec![
+                                    option("not_found", "Not found"),
+                                    option("found", "Found"),
+                                    option("retry", "Retry later"),
+                                ],
+                            },
+                            Some(serde_json::json!("not_found")),
+                        ),
                     ],
                 },
                 user_config: ConfigSchema {
@@ -223,6 +237,10 @@ impl Connector for FakeConnector {
     }
 
     fn artwork(&self) -> Option<&dyn ArtworkSource> {
+        Some(self)
+    }
+
+    fn artist_artwork(&self) -> Option<&dyn ArtistArtworkSource> {
         Some(self)
     }
 
@@ -463,6 +481,24 @@ impl ArtworkSource for FakeConnector {
             Some("retry") => Outcome::RetryLater { after_secs: 30 },
             Some("found") => Outcome::Found(vec![ArtworkCandidate {
                 url: "https://example.invalid/cover.jpg".to_owned(),
+                score: 100,
+            }]),
+            _ => Outcome::NotFound,
+        }
+    }
+}
+
+#[async_trait]
+impl ArtistArtworkSource for FakeConnector {
+    async fn artist_images(
+        &self,
+        cx: &dyn Host,
+        _query: ArtistArtworkQuery,
+    ) -> Outcome<Vec<ArtworkCandidate>> {
+        match cx.server_config()["artist_artwork"].as_str() {
+            Some("retry") => Outcome::RetryLater { after_secs: 30 },
+            Some("found") => Outcome::Found(vec![ArtworkCandidate {
+                url: "https://example.invalid/artist.jpg".to_owned(),
                 score: 100,
             }]),
             _ => Outcome::NotFound,

@@ -208,19 +208,6 @@ impl AuthService {
     }
 
     #[tracing::instrument(skip(self), err(level = "info"))]
-    pub async fn preferences(&self, user_id: i64) -> Result<Preferences, AuthError> {
-        sqlx::query_as!(
-            Preferences,
-            r#"SELECT theme, locale FROM users WHERE id = ?"#,
-            user_id,
-        )
-        .with_operation("SELECT", "users")
-        .fetch_optional(self.db.pool())
-        .await?
-        .ok_or(AuthError::UserNotFound)
-    }
-
-    #[tracing::instrument(skip(self), err(level = "info"))]
     pub async fn set_preferences(
         &self,
         user_id: i64,
@@ -296,13 +283,9 @@ impl AuthService {
 
     /// Returns how many were ended.
     #[tracing::instrument(skip(self), err(level = "info"))]
-    pub async fn end_other_web_sign_ins(
-        &self,
-        user_id: i64,
-        keep: Option<i64>,
-    ) -> Result<u64, AuthError> {
+    pub async fn end_other_web_sign_ins(&self, user_id: i64, keep: i64) -> Result<u64, AuthError> {
         Ok(sqlx::query!(
-            "DELETE FROM web_sign_ins WHERE user_id = ? AND id IS NOT ?",
+            "DELETE FROM web_sign_ins WHERE user_id = ? AND id <> ?",
             user_id,
             keep,
         )
@@ -499,7 +482,7 @@ mod tests {
         let current = auth.authenticate_web_sign_in(&here).await.unwrap();
 
         let ended = auth
-            .end_other_web_sign_ins(root, Some(current.sign_in_id))
+            .end_other_web_sign_ins(root, current.sign_in_id)
             .await
             .unwrap();
         assert_eq!(ended, 1);
@@ -513,17 +496,21 @@ mod tests {
     async fn preferences_round_trip() {
         let auth = service().await;
         let alice = auth.create_user("alice", "password", false).await.unwrap();
-        let defaults = auth.preferences(alice).await.unwrap();
-        assert_eq!(defaults.theme, None);
-        assert_eq!(defaults.locale, None);
+        let here = auth.start_web_sign_in(alice).await.unwrap();
+        let defaults = auth.authenticate_web_sign_in(&here).await.unwrap();
+        assert_eq!((defaults.theme, defaults.locale), (None, None));
         let chosen = Preferences {
             theme: Some("terminal-dark".to_owned()),
             locale: Some("pt-BR".to_owned()),
         };
         auth.set_preferences(alice, &chosen).await.unwrap();
-        assert_eq!(auth.preferences(alice).await.unwrap(), chosen);
+        let stored = auth.authenticate_web_sign_in(&here).await.unwrap();
+        assert_eq!(
+            (stored.theme, stored.locale),
+            (chosen.theme.clone(), chosen.locale.clone())
+        );
         assert!(matches!(
-            auth.preferences(0).await,
+            auth.set_preferences(0, &chosen).await,
             Err(AuthError::UserNotFound)
         ));
     }

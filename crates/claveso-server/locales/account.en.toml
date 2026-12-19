@@ -4,7 +4,7 @@ breadcrumb = "Account"
 [account.overview]
 title = "Your account"
 you = "You"
-username = "username"
+change_username = "Change username"
 role = "role"
 admin = "Admin"
 listener = "Listener"

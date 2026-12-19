@@ -5,13 +5,12 @@ use std::time::Duration;
 use bytes::Bytes;
 use claveso_protocol::{
     API_VERSION, Album, AlbumDetail, ApiResponse, Artist, ArtistDetail, ArtistListQuery,
-    ChangePasswordRequest, CoverQuery, CreatePlaylistRequest, CurrentUser, Device, Favorite,
-    FavoriteKind, HistoryEntry, HistoryReceipt, Id, Invitation, Invitations, InviteRequest,
-    Library, ListQuery, ListenRule, Lyrics, MemberRole, NewHistoryEntry, Page, PageQuery, Playlist,
-    PlaylistDetail, PlaylistOp, PlaylistPatch, RecordHistoryRequest, ScanStatus, SearchQuery,
-    SearchResults, ServerInfo, SetListenRule, SetRoleRequest, SignInRequest, SignInResponse,
-    SmartRules, StartScanQuery, Track, TrackBatchRequest, TrackListQuery, UpdateProfileRequest,
-    UserListenRule, Waveform,
+    CoverQuery, CreatePlaylistRequest, CurrentUser, Favorite, FavoriteKind, HistoryEntry,
+    HistoryReceipt, Id, Invitation, Invitations, InviteRequest, Library, ListQuery, ListenRule,
+    Lyrics, MemberRole, NewHistoryEntry, Page, PageQuery, Playlist, PlaylistDetail, PlaylistOp,
+    PlaylistPatch, RecordHistoryRequest, ScanStatus, SearchQuery, SearchResults, ServerInfo,
+    SetListenRule, SetRoleRequest, SignInRequest, SignInResponse, SmartRules, StartScanQuery,
+    Track, TrackBatchRequest, TrackListQuery, UserListenRule, Waveform,
 };
 use reqwest::{Method, RequestBuilder, Response, StatusCode, Url, header};
 use serde::de::DeserializeOwned;
@@ -135,14 +134,14 @@ impl std::fmt::Debug for Client {
     }
 }
 
-/// An album cover image.
+/// An album cover or artist image.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Cover {
     /// MIME type, such as `image/jpeg`.
     pub content_type: String,
     /// Image bytes.
     pub bytes: Bytes,
-    /// Validator to send back as `if_none_match`; changes when the cover is replaced.
+    /// Validator to send back as `if_none_match`; changes when the image is replaced.
     pub etag: Option<String>,
 }
 
@@ -275,19 +274,6 @@ impl Client {
         self.data(self.request(Method::GET, "/me")).await
     }
 
-    /// Renames the signed-in user.
-    ///
-    /// # Errors
-    ///
-    /// See [`SdkError`].
-    pub async fn update_profile(&self, username: &str) -> Result<CurrentUser, SdkError> {
-        let body = UpdateProfileRequest {
-            username: username.to_owned(),
-        };
-        self.data(self.request(Method::PATCH, "/me").json(&body))
-            .await
-    }
-
     /// The listen rule that applies to the signed-in user.
     ///
     /// Read it after sign-in so a play recorded offline counts the way the server will count it.
@@ -344,45 +330,6 @@ impl Client {
         self.send(self.request(Method::DELETE, &Self::favorite_path(kind, id)))
             .await
             .map(drop)
-    }
-
-    /// Changes the password and signs out every other device.
-    ///
-    /// # Errors
-    ///
-    /// See [`SdkError`].
-    pub async fn change_password(
-        &self,
-        current_password: &str,
-        new_password: &str,
-    ) -> Result<(), SdkError> {
-        let body = ChangePasswordRequest {
-            current_password: current_password.to_owned(),
-            new_password: new_password.to_owned(),
-        };
-        self.send(self.request(Method::PUT, "/me/password").json(&body))
-            .await?;
-        Ok(())
-    }
-
-    /// The user's active devices.
-    ///
-    /// # Errors
-    ///
-    /// See [`SdkError`].
-    pub async fn devices(&self) -> Result<Vec<Device>, SdkError> {
-        self.data(self.request(Method::GET, "/devices")).await
-    }
-
-    /// Revokes one of the user's devices.
-    ///
-    /// # Errors
-    ///
-    /// See [`SdkError`].
-    pub async fn revoke_device(&self, id: Id) -> Result<(), SdkError> {
-        self.send(self.request(Method::DELETE, &format!("/devices/{id}")))
-            .await?;
-        Ok(())
     }
 
     /// Libraries the user can access.
@@ -887,9 +834,34 @@ impl Client {
         size: Option<u32>,
         if_none_match: Option<&str>,
     ) -> Result<Option<Cover>, SdkError> {
-        let mut request = self
-            .request(Method::GET, &format!("/albums/{album_id}/cover"))
-            .query(&CoverQuery { size });
+        self.image(&format!("/albums/{album_id}/cover"), size, if_none_match)
+            .await
+    }
+
+    /// An artist image, as a 256 or 512 pixel JPEG or the original image.
+    ///
+    /// `if_none_match` works as in [`Client::album_cover`].
+    ///
+    /// # Errors
+    ///
+    /// [`SdkError::NotFound`] if the artist has no image.
+    pub async fn artist_image(
+        &self,
+        artist_id: Id,
+        size: Option<u32>,
+        if_none_match: Option<&str>,
+    ) -> Result<Option<Cover>, SdkError> {
+        self.image(&format!("/artists/{artist_id}/image"), size, if_none_match)
+            .await
+    }
+
+    async fn image(
+        &self,
+        path: &str,
+        size: Option<u32>,
+        if_none_match: Option<&str>,
+    ) -> Result<Option<Cover>, SdkError> {
+        let mut request = self.request(Method::GET, path).query(&CoverQuery { size });
         if let Some(etag) = if_none_match {
             request = request.header(header::IF_NONE_MATCH, etag);
         }

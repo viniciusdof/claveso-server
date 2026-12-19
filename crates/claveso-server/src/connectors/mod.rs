@@ -16,11 +16,11 @@ use std::time::{Duration, Instant};
 
 use axum::http::StatusCode;
 use claveso_connector::{
-    Account, AccountKind, AlbumMetadata, AlbumQuery, ArtistMetadata, ArtistQuery, ArtworkQuery,
-    Capability, ConfigFieldError, ConfigFieldKind, Connector, Host, HttpRequest, HttpResponse,
-    LinkedAccount, Listen, ListenReport, LogLevel, Lyrics as ConnectorLyrics,
-    LyricsCandidate as ConnectorLyricsCandidate, LyricsQuery, Manifest, NowPlaying, Outcome,
-    async_trait,
+    Account, AccountKind, AlbumMetadata, AlbumQuery, ArtistArtworkQuery, ArtistMetadata,
+    ArtistQuery, ArtworkCandidate, ArtworkQuery, Capability, ConfigFieldError, ConfigFieldKind,
+    Connector, Host, HttpRequest, HttpResponse, LinkedAccount, Listen, ListenReport, LogLevel,
+    Lyrics as ConnectorLyrics, LyricsCandidate as ConnectorLyricsCandidate, LyricsQuery, Manifest,
+    NowPlaying, Outcome, async_trait,
 };
 use claveso_protocol::{
     Connection, ConnectionStatus, ConnectorAccountKind, ConnectorCapability as ApiCapability,
@@ -1224,7 +1224,7 @@ impl ConnectorsService {
         &self,
         connector_id: &str,
         query: ArtworkQuery,
-    ) -> Result<Outcome<Vec<claveso_connector::ArtworkCandidate>>, ConnectorsError> {
+    ) -> Result<Outcome<Vec<ArtworkCandidate>>, ConnectorsError> {
         let entry = self.enabled_entry(connector_id)?;
         let source = entry
             .connector
@@ -1240,18 +1240,40 @@ impl ConnectorsService {
         Ok(self.observe(connector_id, outcome))
     }
 
+    #[tracing::instrument(skip_all, fields(connector = connector_id))]
+    pub async fn artist_artwork(
+        &self,
+        connector_id: &str,
+        query: ArtistArtworkQuery,
+    ) -> Result<Outcome<Vec<ArtworkCandidate>>, ConnectorsError> {
+        let entry = self.enabled_entry(connector_id)?;
+        let source = entry
+            .connector
+            .artist_artwork()
+            .ok_or(ConnectorsError::Unsupported("artist artwork"))?;
+        let cx = self.host(connector_id, "artist_artwork");
+        let span = tracing::info_span!(
+            "connector.call",
+            connector = connector_id,
+            capability = "artist_artwork"
+        );
+        let outcome = source.artist_images(&cx, query).instrument(span).await;
+        Ok(self.observe(connector_id, outcome))
+    }
+
     /// Downloads a URL a connector returned, through the same network gate.
     #[tracing::instrument(skip_all, fields(connector = connector_id))]
     pub async fn download_artwork(
         &self,
         connector_id: &str,
+        capability: Capability,
         url: &str,
     ) -> Result<Outcome<HttpResponse>, ConnectorsError> {
         let entry = self.enabled_entry(connector_id)?;
         let span = tracing::info_span!(
             "connector.call",
             connector = connector_id,
-            capability = "artwork",
+            capability = capability.as_str(),
             http.response.status_code = tracing::field::Empty,
         );
         let started = Instant::now();
@@ -1272,7 +1294,7 @@ impl ConnectorsService {
         }
         self.0.metrics.connector_call(
             connector_id,
-            "artwork",
+            capability.as_str(),
             outcome_label(&outcome),
             started.elapsed(),
         );
@@ -1733,6 +1755,7 @@ fn api_capability(capability: Capability) -> ApiCapability {
         Capability::ArtistMetadata => ApiCapability::ArtistMetadata,
         Capability::AlbumMetadata => ApiCapability::AlbumMetadata,
         Capability::Artwork => ApiCapability::Artwork,
+        Capability::ArtistArtwork => ApiCapability::ArtistArtwork,
     }
 }
 

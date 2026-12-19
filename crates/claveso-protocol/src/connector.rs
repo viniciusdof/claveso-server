@@ -15,8 +15,10 @@ pub enum ConnectorCapability {
     ArtistMetadata,
     /// Album metadata.
     AlbumMetadata,
-    /// Artwork.
+    /// Album artwork.
     Artwork,
+    /// Artist images.
+    ArtistArtwork,
 }
 
 /// How a user links an account.

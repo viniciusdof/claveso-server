@@ -91,23 +91,14 @@ fn api_routes() -> OpenApiRouter<AppState> {
         .routes(routes!(info::server_info))
         .routes(routes!(auth::sign_in))
         .routes(routes!(auth::sign_out))
-        .routes(routes!(auth::current_user, auth::update_profile))
-        .routes(routes!(auth::change_password))
-        .routes(routes!(auth::list_devices))
-        .routes(routes!(auth::revoke_device))
-        .routes(routes!(auth::rename_device))
-        .routes(routes!(auth::get_preferences, auth::set_preferences))
-        .routes(routes!(
-            auth::list_web_sessions,
-            auth::revoke_other_web_sessions
-        ))
-        .routes(routes!(auth::revoke_web_session))
+        .routes(routes!(auth::current_user))
         .routes(routes!(favorites::list))
         .routes(routes!(favorites::add, favorites::remove))
         .routes(routes!(libraries::list))
         .routes(routes!(libraries::start_scan, libraries::scan_status))
         .routes(routes!(catalog::list_artists))
         .routes(routes!(catalog::get_artist))
+        .routes(routes!(catalog::get_artist_image))
         .routes(routes!(catalog::list_albums))
         .routes(routes!(catalog::list_tracks))
         .routes(routes!(catalog::list_genres))
@@ -509,7 +500,7 @@ mod tests {
             COVER_SIZES, DEFAULT_PAGE_LIMIT, DEFAULT_SEARCH_LIMIT, MAX_DEVICE_NAME_CHARS,
             MAX_HISTORY_BATCH, MAX_PAGE_LIMIT, MAX_PLAYLIST_LEN, MAX_PLAYLIST_NAME_CHARS,
             MAX_RULE_DEPTH, MAX_RULE_TEXT_CHARS, MAX_RULES, MAX_SEARCH_LIMIT,
-            MAX_SEARCH_QUERY_CHARS, MAX_SORT_KEYS, MAX_USERNAME_CHARS,
+            MAX_SEARCH_QUERY_CHARS, MAX_SORT_KEYS,
         };
 
         let app = build_router(test_state(Config::default()).await).unwrap();
@@ -567,10 +558,6 @@ mod tests {
             (
                 property("SignInRequest", "device_name"),
                 vec![format!("at most {MAX_DEVICE_NAME_CHARS} characters")],
-            ),
-            (
-                property("UpdateProfileRequest", "username"),
-                vec![format!("1 to {MAX_USERNAME_CHARS} characters")],
             ),
             (
                 property("CreatePlaylistRequest", "name"),

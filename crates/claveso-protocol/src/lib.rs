@@ -16,10 +16,7 @@ pub mod playlist;
 
 use serde::{Deserialize, Serialize};
 
-pub use auth::{
-    ChangePasswordRequest, CurrentUser, Device, Preferences, RenameDeviceRequest, SignInRequest,
-    SignInResponse, UpdateProfileRequest, WebSession,
-};
+pub use auth::{CurrentUser, SignInRequest, SignInResponse};
 pub use catalog::{
     Album, AlbumDetail, AlbumRef, AlbumSort, Artist, ArtistDetail, ArtistListQuery, ArtistRef,
     CoverQuery, Credit, Favorite, FavoriteKind, ListQuery, Lyrics, LyricsCandidate, LyricsText,

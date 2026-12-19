@@ -47,49 +47,6 @@ impl std::fmt::Debug for SignInResponse {
     }
 }
 
-/// New profile values.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
-pub struct UpdateProfileRequest {
-    /// New username (case-insensitive, unique); 1 to 100 characters.
-    pub username: String,
-}
-
-/// Replaces the user's password.
-#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
-pub struct ChangePasswordRequest {
-    /// The password in use now.
-    pub current_password: String,
-    /// The new password.
-    pub new_password: String,
-}
-
-impl std::fmt::Debug for ChangePasswordRequest {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("ChangePasswordRequest")
-            .finish_non_exhaustive()
-    }
-}
-
-/// A device holding an active token.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
-pub struct Device {
-    /// Device id.
-    pub id: Id,
-    /// Name given at sign-in, or a later rename.
-    pub name: String,
-    /// Whether everyone on the server may play on it.
-    pub shared: bool,
-    /// Sign-in time, in Unix milliseconds.
-    pub created_at: i64,
-    /// Last request, in Unix milliseconds, updated at most every 5 minutes.
-    pub last_seen_at: Option<i64>,
-    /// Whether this is the device making the request.
-    pub current: bool,
-}
-
 /// The user a request is authenticated as.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
@@ -129,35 +86,4 @@ mod tests {
         assert!(!format!("{request:?}").contains("hunter2-secret"));
         assert!(!format!("{response:?}").contains("secret-token"));
     }
-}
-
-/// A new name for one of the user's devices.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
-pub struct RenameDeviceRequest {
-    /// 1 to 100 characters.
-    pub name: String,
-}
-
-/// Account-wide appearance and keyboard choices.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
-pub struct Preferences {
-    /// Theme id; `terminal` follows the system's light or dark mode.
-    pub theme: String,
-    /// Web UI language id (`en`, `pt-BR`); none follows the browser.
-    #[serde(default)]
-    pub locale: Option<String>,
-}
-
-/// A browser signed in to the web areas.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
-pub struct WebSession {
-    /// Web session id.
-    pub id: Id,
-    /// Sign-in time, in Unix milliseconds.
-    pub created_at: i64,
-    /// When it ends unless used, in Unix milliseconds.
-    pub expires_at: i64,
 }

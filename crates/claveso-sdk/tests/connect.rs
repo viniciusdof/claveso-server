@@ -188,12 +188,8 @@ async fn reconnects_after_losing_the_connection() {
 async fn a_revoked_device_stops_for_good() {
     let server = server("connect-revoked").await.unwrap();
     let phone_client = logged_in(&server.url, "phone").await.unwrap();
-    let laptop_client = logged_in(&server.url, "laptop").await.unwrap();
     let phone = phone_client.connect(true).await.unwrap();
-    laptop_client
-        .revoke_device(phone.state().device_id)
-        .await
-        .unwrap();
+    phone_client.clone().sign_out().await.unwrap();
 
     assert!(matches!(
         phone.send(SessionCommand::Pause).await,

@@ -166,6 +166,12 @@ CREATE TABLE album_artwork (
     fetched_at INTEGER NOT NULL
 ) STRICT;
 
+CREATE TABLE artist_artwork (
+    artist_id  INTEGER PRIMARY KEY REFERENCES artists (id) ON DELETE CASCADE,
+    path       TEXT,
+    fetched_at INTEGER NOT NULL
+) STRICT;
+
 CREATE TABLE tracks (
     id                       INTEGER PRIMARY KEY,
     library_id               INTEGER NOT NULL REFERENCES libraries (id) ON DELETE CASCADE,

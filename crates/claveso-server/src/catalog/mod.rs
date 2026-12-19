@@ -11,7 +11,7 @@ mod tags;
 mod watch;
 
 pub use album::VARIOUS_ARTISTS_MBID;
-pub use artwork::{ArtworkError, ArtworkService, CoverSource, Image, ImageBody};
+pub use artwork::{ArtworkError, ArtworkOwner, ArtworkService, CoverSource, Image, ImageBody};
 pub use browse::{AlbumFilter, PageRequest, TrackFilter};
 pub use claveso_protocol::{ScanReport, ScanStatus};
 pub use overview::{AlbumCard, LibraryTotals, ProblemCounts, TrackCard};
@@ -251,6 +251,29 @@ impl CatalogService {
             ids,
         )
         .with_operation("SELECT", "tracks")
+        .fetch_one(self.db.pool())
+        .await
+    }
+
+    #[tracing::instrument(skip(self, track_ids), err(level = "info"))]
+    pub async fn artist_has_any(
+        &self,
+        artist_id: i64,
+        track_ids: &[i64],
+    ) -> Result<bool, sqlx::Error> {
+        if track_ids.is_empty() {
+            return Ok(false);
+        }
+        let ids = serde_json::Value::from(track_ids.to_vec()).to_string();
+        sqlx::query_scalar!(
+            r#"SELECT EXISTS (SELECT 1 FROM track_artists
+                              WHERE artist_id = ?1
+                                AND track_id IN (SELECT value FROM json_each(?2)))
+                 AS "found!: bool""#,
+            artist_id,
+            ids,
+        )
+        .with_operation("SELECT", "track_artists")
         .fetch_one(self.db.pool())
         .await
     }

@@ -28,10 +28,11 @@ pub use manifest::{
 };
 pub use outcome::Outcome;
 pub use types::{
-    Account, AlbumMetadata, AlbumQuery, ArtistMetadata, ArtistQuery, ArtworkCandidate,
-    ArtworkQuery, ArtworkSource, ExternalId, Listen, ListenReport, ListenSink, Lyrics,
-    LyricsCandidate, LyricsQuery, LyricsSource, MetadataSource, NowPlaying, TrackRef,
+    Account, AlbumMetadata, AlbumQuery, ArtistArtworkQuery, ArtistArtworkSource, ArtistMetadata,
+    ArtistQuery, ArtworkCandidate, ArtworkQuery, ArtworkSource, ExternalId, Listen, ListenReport,
+    ListenSink, Lyrics, LyricsCandidate, LyricsQuery, LyricsSource, MetadataSource, NowPlaying,
+    TrackRef,
 };
 
 /// Contract version; the host loads only connectors that report it.
-pub const CONNECTOR_API_VERSION: u32 = 2;
+pub const CONNECTOR_API_VERSION: u32 = 3;

@@ -80,6 +80,9 @@ impl CatalogService {
         let items = sqlx::query_as!(
             Artist,
             r#"SELECT ar.id AS "id!", ar.name, ar.sort_name, ar.musicbrainz_id,
+                      EXISTS (SELECT 1 FROM artist_artwork aw
+                               WHERE aw.artist_id = ar.id AND aw.path IS NOT NULL)
+                        AS "has_image!: bool",
                       EXISTS (SELECT 1 FROM favorites f
                                WHERE f.user_id = ?1 AND f.kind = 'artist'
                                  AND f.target_id = ar.id) AS "favorite!: bool"
@@ -117,6 +120,9 @@ impl CatalogService {
         let artist = sqlx::query_as!(
             Artist,
             r#"SELECT ar.id AS "id!", ar.name, ar.sort_name, ar.musicbrainz_id,
+                      EXISTS (SELECT 1 FROM artist_artwork aw
+                               WHERE aw.artist_id = ar.id AND aw.path IS NOT NULL)
+                        AS "has_image!: bool",
                       EXISTS (SELECT 1 FROM favorites f
                                WHERE f.user_id = ?2 AND f.kind = 'artist'
                                  AND f.target_id = ar.id) AS "favorite!: bool"
@@ -310,6 +316,9 @@ impl CatalogService {
         let artists = sqlx::query_as!(
             Artist,
             r#"SELECT ar.id AS "id!", ar.name AS "name!", ar.sort_name, ar.musicbrainz_id,
+                      EXISTS (SELECT 1 FROM artist_artwork aw
+                               WHERE aw.artist_id = ar.id AND aw.path IS NOT NULL)
+                        AS "has_image!: bool",
                       EXISTS (SELECT 1 FROM favorites f
                                WHERE f.user_id = ?2 AND f.kind = 'artist'
                                  AND f.target_id = ar.id) AS "favorite!: bool"

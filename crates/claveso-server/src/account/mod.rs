@@ -1,6 +1,8 @@
 use askama::Template;
-use axum::extract::{Path, Query, State};
-use axum::http::StatusCode;
+use std::net::SocketAddr;
+
+use axum::extract::{ConnectInfo, Path, Query, State};
+use axum::http::{HeaderMap, StatusCode};
 use axum::middleware::{from_fn, from_fn_with_state};
 use axum::response::{IntoResponse, Redirect, Response};
 use axum::routing::{get, post};
@@ -15,13 +17,18 @@ use claveso_protocol::HistoryKind;
 use crate::auth::{AuthError, Keep};
 use crate::catalog::PageRequest;
 use crate::http::error::HttpError;
+use crate::metrics::SignInChannel;
 use crate::state::AppState;
 use crate::web::i18n::I18n;
-use crate::web::{self, Shell, SignedIn, auth_error, format_utc, i18n, parse_day, render};
+use crate::web::{
+    self, Shell, SignedIn, account_limit, auth_error, format_utc, i18n, parse_day, rate_limit,
+    render,
+};
 
 pub fn router(state: AppState) -> Router {
     Router::new()
         .route("/account", get(overview))
+        .route("/account/username", post(rename_user))
         .route(
             "/account/password",
             get(password_page).post(password_submit),
@@ -78,12 +85,49 @@ pub fn router(state: AppState) -> Router {
 struct OverviewPage {
     shell: Shell,
     i18n: I18n,
+    username: String,
+    error: Option<String>,
     libraries: Vec<String>,
     devices: usize,
     sessions: usize,
 }
 
 async fn overview(State(state): State<AppState>, user: SignedIn) -> Response {
+    let username = user.user.username.clone();
+    overview_page(&state, &user, username, None).await
+}
+
+#[derive(Deserialize)]
+struct UsernameForm {
+    #[serde(default)]
+    username: String,
+}
+
+async fn rename_user(
+    State(state): State<AppState>,
+    user: SignedIn,
+    Form(form): Form<UsernameForm>,
+) -> Response {
+    match state
+        .auth()
+        .rename_user(user.user.user_id, &form.username)
+        .await
+    {
+        Ok(_) => Redirect::to("/account").into_response(),
+        Err(err @ (AuthError::InvalidUsername | AuthError::UsernameTaken(_))) => {
+            let message = auth_error(user.i18n, &err);
+            overview_page(&state, &user, form.username, Some(message)).await
+        }
+        Err(err) => HttpError::from(err).into_response(),
+    }
+}
+
+async fn overview_page(
+    state: &AppState,
+    user: &SignedIn,
+    username: String,
+    error: Option<String>,
+) -> Response {
     let found = tokio::try_join!(
         async {
             state
@@ -111,11 +155,18 @@ async fn overview(State(state): State<AppState>, user: SignedIn) -> Response {
         Ok(found) => found,
         Err(err) => return err.into_response(),
     };
+    let status = if error.is_some() {
+        StatusCode::UNPROCESSABLE_ENTITY
+    } else {
+        StatusCode::OK
+    };
     render(
-        StatusCode::OK,
+        status,
         &OverviewPage {
-            shell: Shell::account(&user, "overview"),
+            shell: Shell::account(user, "overview"),
             i18n: user.i18n,
+            username,
+            error,
             libraries: libraries.into_iter().map(|library| library.name).collect(),
             devices: devices.len(),
             sessions: sessions.len(),
@@ -160,9 +211,30 @@ async fn password_page(
 
 async fn password_submit(
     State(state): State<AppState>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
     user: SignedIn,
     Form(form): Form<PasswordForm>,
 ) -> Response {
+    let failed = |status, error: String| {
+        render(
+            status,
+            &PasswordPage {
+                shell: Shell::account(&user, "password"),
+                i18n: user.i18n,
+                min_password_chars: state.auth().min_password_chars(),
+                error: Some(error),
+                changed: false,
+            },
+        )
+    };
+    let channel = SignInChannel::PasswordChange;
+    let account = user.user.user_id.to_string();
+    if let Err(message) = rate_limit(&state, user.i18n, channel, peer, &headers)
+        .and_then(|()| account_limit(&state, user.i18n, channel, &account))
+    {
+        return failed(StatusCode::TOO_MANY_REQUESTS, message);
+    }
     let result = state
         .auth()
         .change_password(
@@ -175,7 +247,7 @@ async fn password_submit(
         .await;
     match result {
         Ok(()) => {
-            state.connect().forget_user_devices(user.user.user_id, None);
+            state.connect().forget_user_devices(user.user.user_id);
             Redirect::to("/account/password?changed=true").into_response()
         }
         Err(err @ (AuthError::WrongCredentials | AuthError::PasswordTooShort(_))) => {
@@ -183,16 +255,7 @@ async fn password_submit(
                 AuthError::WrongCredentials => user.i18n.t("account.password.wrong_current").into(),
                 err => auth_error(user.i18n, &err),
             };
-            render(
-                StatusCode::UNPROCESSABLE_ENTITY,
-                &PasswordPage {
-                    shell: Shell::account(&user, "password"),
-                    i18n: user.i18n,
-                    min_password_chars: state.auth().min_password_chars(),
-                    error: Some(message),
-                    changed: false,
-                },
-            )
+            failed(StatusCode::UNPROCESSABLE_ENTITY, message)
         }
         Err(err) => HttpError::from(err).into_response(),
     }
@@ -367,7 +430,7 @@ async fn end_session(
 async fn end_other_sessions(State(state): State<AppState>, user: SignedIn) -> Response {
     match state
         .auth()
-        .end_other_web_sign_ins(user.user.user_id, Some(user.user.sign_in_id))
+        .end_other_web_sign_ins(user.user.user_id, user.user.sign_in_id)
         .await
     {
         Ok(_) => Redirect::to("/account/sessions").into_response(),
@@ -647,6 +710,113 @@ mod tests {
         assert_eq!(status, StatusCode::OK, "this browser stays");
         let (status, _, _) = send(&app, get_with("/account", Some(&other))).await;
         assert_eq!(status, StatusCode::SEE_OTHER, "other browsers are out");
+    }
+
+    #[tokio::test]
+    async fn password_attempts_are_rate_limited() {
+        let (app, state, cookie) = signed_in(Config::default()).await;
+        let me = Some(cookie.as_str());
+        let quota = state.settings().current().auth.sign_in_attempts_per_minute;
+        let body = "current_password=wrong&new_password=short";
+        for _ in 0..quota.get() {
+            let (status, _, _) = send(&app, post_form("/account/password", body, me)).await;
+            assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+        }
+        let right = "current_password=password1&new_password=password2";
+        let (status, _, html) = send(&app, post_form("/account/password", right, me)).await;
+        assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
+        assert!(html.contains("Too many attempts"), "{html}");
+
+        let rename = post_form("/account/username", "username=renamed", me);
+        assert_eq!(send(&app, rename).await.0, StatusCode::SEE_OTHER);
+        let mut elsewhere = post_form("/account/password", right, me);
+        elsewhere
+            .extensions_mut()
+            .insert(ConnectInfo(SocketAddr::from(([198, 51, 100, 7], 5000))));
+        let (status, _, _) = send(&app, elsewhere).await;
+        assert_eq!(
+            status,
+            StatusCode::TOO_MANY_REQUESTS,
+            "neither another address nor another name resets the count"
+        );
+        state
+            .auth()
+            .web_sign_in("renamed", "password1")
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn users_rename_themselves() {
+        let (app, state, cookie) = signed_in(Config::default()).await;
+        let me = Some(cookie.as_str());
+        state
+            .auth()
+            .create_user("bob", "password", false)
+            .await
+            .unwrap();
+        let rename = |body: &str| send(&app, post_form("/account/username", body, me));
+
+        let (status, _, html) = rename("username=BOB").await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+        assert!(html.contains("is taken"), "{html}");
+        assert!(html.contains(r#"value="BOB""#), "{html}");
+        let (status, _, _) = rename("username=+").await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+
+        let (status, headers, _) = rename("username=+Ally+").await;
+        assert_eq!(status, StatusCode::SEE_OTHER);
+        assert_eq!(location(&headers), "/account");
+        let (_, _, html) = send(&app, get_with("/account", me)).await;
+        assert!(html.contains(r#"value="Ally""#), "{html}");
+        state.auth().web_sign_in("ally", "password1").await.unwrap();
+
+        let anonymous = post_form("/account/username", "username=eve", None);
+        let (status, headers, _) = send(&app, anonymous).await;
+        assert_eq!(status, StatusCode::SEE_OTHER);
+        assert!(location(&headers).starts_with("/sign-in"));
+    }
+
+    #[tokio::test]
+    async fn other_users_devices_and_sessions_are_out_of_reach() {
+        let (app, state, cookie) = signed_in(Config::default()).await;
+        let me = Some(cookie.as_str());
+        let bob = state
+            .auth()
+            .create_user("bob", "password", false)
+            .await
+            .unwrap();
+        let (token, device) = state
+            .auth()
+            .sign_in("bob", "password", "tablet")
+            .await
+            .unwrap();
+        let browser = state.auth().start_web_sign_in(bob).await.unwrap();
+        let session = state.auth().web_sign_ins(bob).await.unwrap()[0].id;
+        let device = device.device_id;
+
+        for (uri, body) in [
+            (format!("/account/devices/{device}/rename"), "name=mine"),
+            (format!("/account/devices/{device}/shared"), "shared=true"),
+            (format!("/account/devices/{device}/revoke"), ""),
+            (format!("/account/sessions/{session}/revoke"), ""),
+        ] {
+            let (status, _, _) = send(&app, post_form(&uri, body, me)).await;
+            assert_eq!(status, StatusCode::NOT_FOUND, "{uri}");
+        }
+        let devices = state.auth().devices(bob).await.unwrap();
+        assert_eq!(
+            (devices[0].name.as_str(), devices[0].shared),
+            ("tablet", false)
+        );
+        assert!(state.auth().authenticate(&token).await.is_ok());
+        assert!(
+            state
+                .auth()
+                .authenticate_web_sign_in(&browser)
+                .await
+                .is_ok()
+        );
     }
 
     #[tokio::test]

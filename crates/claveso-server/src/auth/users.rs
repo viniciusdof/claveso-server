@@ -6,7 +6,6 @@ use sqlx_otel::QueryAnnotateExt as _;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Keep {
     Nothing,
-    Device(i64),
     WebSignIn(i64),
 }
 
@@ -148,10 +147,9 @@ impl AuthService {
         password: &str,
         keep: Keep,
     ) -> Result<(), AuthError> {
-        let (keep_device, keep_sign_in) = match keep {
-            Keep::Nothing => (None, None),
-            Keep::Device(id) => (Some(id), None),
-            Keep::WebSignIn(id) => (None, Some(id)),
+        let keep_sign_in = match keep {
+            Keep::Nothing => None,
+            Keep::WebSignIn(id) => Some(id),
         };
         let password_hash = self.hash_new_password(password).await?;
         let now = now_ms();
@@ -170,11 +168,9 @@ impl AuthService {
             return Err(AuthError::UserNotFound);
         }
         sqlx::query!(
-            "UPDATE devices SET revoked_at = ?
-             WHERE user_id = ? AND revoked_at IS NULL AND id IS NOT ?",
+            "UPDATE devices SET revoked_at = ? WHERE user_id = ? AND revoked_at IS NULL",
             now,
             user_id,
-            keep_device,
         )
         .with_operation("UPDATE", "devices")
         .execute(&mut tx)
@@ -353,14 +349,14 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn changing_a_password_signs_out_everything_but_the_current_device() {
+    async fn changing_a_password_signs_out_every_device() {
         let auth = service().await;
         let root = auth.create_user("root", "password", true).await.unwrap();
-        let (_, phone) = auth.sign_in("root", "password", "phone").await.unwrap();
+        auth.sign_in("root", "password", "phone").await.unwrap();
         let (laptop_token, _) = auth.sign_in("root", "password", "laptop").await.unwrap();
         let admin = auth.web_sign_in("root", "password").await.unwrap();
         let change = |current: &'static str, new: &'static str| {
-            auth.change_password(root, "root", current, new, Keep::Device(phone.device_id))
+            auth.change_password(root, "root", current, new, Keep::Nothing)
         };
 
         assert!(matches!(
@@ -373,11 +369,7 @@ mod tests {
         ));
         change("password", "new-password").await.unwrap();
 
-        let devices = auth.devices(root).await.unwrap();
-        assert_eq!(
-            devices.iter().map(|d| d.name.as_str()).collect::<Vec<_>>(),
-            ["phone"]
-        );
+        assert_eq!(auth.devices(root).await.unwrap().len(), 0);
         assert!(auth.authenticate(&laptop_token).await.is_err());
         assert!(auth.authenticate_web_sign_in(&admin.token).await.is_err());
         assert!(auth.sign_in("root", "password", "x").await.is_err());

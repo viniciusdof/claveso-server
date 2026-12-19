@@ -8,8 +8,15 @@
 <div class="mt-8 grid gap-10 lg:grid-cols-2">
   <section>
     <h2 class="mb-3">{{ i18n.t("account.overview.you") }}</h2>
+    {% if let Some(error) = error %}<p class="alert-error" role="alert" tabindex="-1">{{ error }}</p>{% endif %}
+    <form method="post" action="/account/username" class="mb-6">
+      <label class="label-f" for="username">{{ i18n.t("common.username") }}</label>
+      <div class="mt-1.5 flex gap-2">
+        <input id="username" class="field mono mt-0" name="username" value="{{ username }}" autocomplete="username" spellcheck="false" autocapitalize="none" required>
+        <button type="submit" class="btn shrink-0">{{ i18n.t("account.overview.change_username") }}</button>
+      </div>
+    </form>
     <dl class="grid grid-cols-[auto_1fr] items-baseline gap-x-6 gap-y-2 text-sm">
-      <dt class="mono text-faint">{{ i18n.t("account.overview.username") }}</dt><dd class="mono">{{ shell.username }}</dd>
       <dt class="mono text-faint">{{ i18n.t("account.overview.role") }}</dt><dd>{% if shell.is_admin %}{{ i18n.t("account.overview.admin") }}{% else %}{{ i18n.t("account.overview.listener") }}{% endif %}</dd>
       <dt class="mono text-faint">{{ i18n.t("account.overview.devices") }}</dt><dd>{{ i18n.count("account.overview.signed_in", devices) }} · <a href="/account/devices">{{ i18n.t("account.overview.manage") }}</a></dd>
       <dt class="mono text-faint">{{ i18n.t("account.overview.sessions") }}</dt><dd>{{ i18n.count("account.overview.signed_in", sessions) }} · <a href="/account/sessions">{{ i18n.t("account.overview.manage") }}</a></dd>

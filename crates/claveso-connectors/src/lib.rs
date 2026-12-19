@@ -1,5 +1,6 @@
 //! Built-in connectors shipped with Claveso.
 
+pub mod deezer;
 pub mod lastfm;
 pub mod listenbrainz;
 pub mod lrclib;
@@ -19,5 +20,6 @@ pub fn builtins() -> Vec<Arc<dyn Connector>> {
         Arc::new(listenbrainz::ListenBrainzConnector::new()),
         Arc::new(lrclib::LrclibConnector::new()),
         Arc::new(lastfm::LastFmConnector::new()),
+        Arc::new(deezer::DeezerConnector::new()),
     ]
 }

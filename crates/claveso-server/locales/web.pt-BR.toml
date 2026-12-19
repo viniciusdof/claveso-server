@@ -104,7 +104,8 @@ listens = "Reproduções"
 lyrics = "Letras"
 artist_metadata = "Metadados de artista"
 album_metadata = "Metadados de álbum"
-artwork = "Capas"
+artwork = "Capas de álbuns"
+artist_artwork = "Imagens de artistas"
 
 [listen_rule]
 min_track_ms = "Faixa mais curta (ms)"

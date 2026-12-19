@@ -1,5 +1,5 @@
 use crate::auth::AuthUser;
-use crate::catalog::{AlbumFilter, ImageBody, PageRequest, TrackFilter};
+use crate::catalog::{AlbumFilter, CoverSource, ImageBody, PageRequest, TrackFilter};
 use crate::http::error::{HttpError, field_error};
 use crate::lyrics::LyricsError;
 use crate::metrics::ArtworkOutcome;
@@ -297,7 +297,7 @@ pub async fn get_album_cover(
     headers: HeaderMap,
 ) -> Result<Response, HttpError> {
     let id = id?.0.get();
-    let Query(params) = params?;
+    let size = image_size(params)?;
     let queued = state
         .connect()
         .access(user.user_id, user.device_id)
@@ -308,15 +308,70 @@ pub async fn get_album_cover(
         .album_has_any(id, &queued)
         .await
         .map_err(|err| HttpError::internal(&err))?;
-    if params.size.is_some_and(|size| !COVER_SIZES.contains(&size)) {
+    let viewer = (!granted).then_some(user.user_id);
+    cover_response(&state, viewer, id, size, &headers).await
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/v1/artists/{id}/image",
+    operation_id = "getArtistImage",
+    summary = "Get an artist image",
+    description = "The original image, or a JPEG thumbnail. Honors `If-None-Match`.",
+    tag = "catalog",
+    security(("bearer_auth" = [])),
+    params(("id" = Id, Path, description = "Artist id"), CoverQuery),
+    responses(
+        (status = 200, description = "The artist image", content(
+            (Vec<u8> = "image/jpeg"),
+            (Vec<u8> = "image/png"),
+            (Vec<u8> = "image/webp")
+        )),
+        (status = 304, description = "Unchanged since the `If-None-Match` ETag"),
+        (status = 400, description = "Malformed id or query string", body = ApiErrorResponse),
+        (status = 401, description = "Missing, invalid or revoked token", body = ApiErrorResponse),
+        (status = 404, description = "No such artist in the user's libraries, or no image", body = ApiErrorResponse),
+        (status = 422, description = "Unsupported size", body = ApiErrorResponse)
+    )
+)]
+pub async fn get_artist_image(
+    State(state): State<AppState>,
+    user: AuthUser,
+    id: Result<Path<Id>, PathRejection>,
+    params: Result<Query<CoverQuery>, QueryRejection>,
+    headers: HeaderMap,
+) -> Result<Response, HttpError> {
+    let id = id?.0.get();
+    let size = image_size(params)?;
+    let queued = state
+        .connect()
+        .access(user.user_id, user.device_id)
+        .await
+        .queued;
+    let granted = state
+        .catalog()
+        .artist_has_any(id, &queued)
+        .await
+        .map_err(|err| HttpError::internal(&err))?;
+    let viewer = (!granted).then_some(user.user_id);
+    let source = state
+        .artwork()
+        .artist_image(viewer, id, size)
+        .await
+        .map_err(|err| HttpError::internal(&err))?;
+    image_response(&state, source, &headers, "Artist image not found").await
+}
+
+fn image_size(params: Result<Query<CoverQuery>, QueryRejection>) -> Result<Option<u32>, HttpError> {
+    let Query(CoverQuery { size }) = params?;
+    if size.is_some_and(|size| !COVER_SIZES.contains(&size)) {
         return Err(HttpError::validation(vec![field_error(
             "size",
             "unsupported",
             &format!("Must be {}", cover_sizes_text()),
         )]));
     }
-    let viewer = (!granted).then_some(user.user_id);
-    cover_response(&state, viewer, id, params.size, &headers).await
+    Ok(size)
 }
 
 /// `viewer` as in `ArtworkService::album_cover`; `size` must already be one of `COVER_SIZES`.
@@ -327,14 +382,22 @@ pub(crate) async fn cover_response(
     size: Option<u32>,
     headers: &HeaderMap,
 ) -> Result<Response, HttpError> {
-    let not_found = || HttpError::not_found("Cover not found");
-    let internal = |err: crate::catalog::ArtworkError| HttpError::internal(&err);
-    let artwork = state.artwork();
-    let source = artwork
+    let source = state
+        .artwork()
         .album_cover(viewer, album_id, size)
         .await
-        .map_err(internal)?
-        .ok_or_else(not_found)?;
+        .map_err(|err| HttpError::internal(&err))?;
+    image_response(state, source, headers, "Cover not found").await
+}
+
+async fn image_response(
+    state: &AppState,
+    source: Option<CoverSource>,
+    headers: &HeaderMap,
+    missing: &'static str,
+) -> Result<Response, HttpError> {
+    let not_found = || HttpError::not_found(missing);
+    let source = source.ok_or_else(not_found)?;
     let etag = format!("\"{}\"", source.etag);
     let cache_headers = [
         (header::ETAG, etag.clone()),
@@ -347,10 +410,11 @@ pub(crate) async fn cover_response(
         state.metrics().artwork(ArtworkOutcome::NotModified);
         return Ok((StatusCode::NOT_MODIFIED, cache_headers).into_response());
     }
-    let image = artwork
+    let image = state
+        .artwork()
         .render(&source)
         .await
-        .map_err(internal)?
+        .map_err(|err| HttpError::internal(&err))?
         .ok_or_else(not_found)?;
     let body = match image.body {
         ImageBody::Memory(bytes) => Body::from(bytes),
@@ -1460,6 +1524,7 @@ mod tests {
         dir: TempDir,
         app: axum::Router,
         artwork: crate::catalog::ArtworkService,
+        db: Database,
         alice_token: String,
         bob_token: String,
         original: Vec<u8>,
@@ -1490,7 +1555,11 @@ mod tests {
             std::path::Path::new(&root),
             "a/1.flac",
             "silence.flac",
-            &[(ItemKey::TrackTitle, "One"), (ItemKey::AlbumTitle, "Wide")],
+            &[
+                (ItemKey::TrackTitle, "One"),
+                (ItemKey::TrackArtist, "Ann"),
+                (ItemKey::AlbumTitle, "Wide"),
+            ],
         );
         let original = jpeg(800, 400);
         std::fs::write(dir.join("music/a/cover.jpg"), &original).unwrap();
@@ -1513,6 +1582,7 @@ mod tests {
             .await
             .unwrap();
         let artwork = state.artwork().clone();
+        let db = state.db().clone();
         let app = build_router(state).unwrap();
 
         let (_, albums) = get(&app, "/api/v1/albums", Some(&alice_token)).await;
@@ -1530,6 +1600,7 @@ mod tests {
             dir,
             app,
             artwork,
+            db,
             alice_token,
             bob_token,
             original,
@@ -1665,5 +1736,76 @@ mod tests {
             .map(|entry| entry.unwrap().file_name())
             .collect();
         assert_eq!(left, [album_id.as_str()]);
+    }
+
+    #[tokio::test]
+    async fn artist_images_are_resized_revalidated_and_permission_checked() {
+        let CoverFixture {
+            app,
+            artwork,
+            db,
+            alice_token,
+            bob_token,
+            original,
+            ..
+        } = cover_fixture().await;
+        let artist: i64 = sqlx::query_scalar("SELECT id FROM artists")
+            .fetch_one(db.pool())
+            .await
+            .unwrap();
+        let uri = format!("/api/v1/artists/{artist}/image");
+        assert_eq!(
+            raw(&app, &uri, &alice_token, None).await.status(),
+            StatusCode::NOT_FOUND
+        );
+
+        artwork
+            .store_remote(
+                crate::catalog::ArtworkOwner::Artist(artist),
+                original.clone(),
+            )
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO artist_artwork (artist_id, path, fetched_at) VALUES (?, ?, 1)")
+            .bind(artist)
+            .bind("remote")
+            .execute(db.pool())
+            .await
+            .unwrap();
+
+        for uri in ["/api/v1/artists", "/api/v1/search?q=ann"] {
+            let (_, body) = get(&app, uri, Some(&alice_token)).await;
+            let data = &body["data"];
+            let item = data["items"].get(0).unwrap_or(&data["artists"][0]);
+            assert_eq!(item["has_image"], true, "{uri}");
+        }
+
+        let full = raw(&app, &uri, &alice_token, None).await;
+        let bytes = full.into_body().collect().await.unwrap().to_bytes();
+        assert_eq!(bytes.as_ref(), original.as_slice());
+
+        let sized = format!("{uri}?size=256");
+        let response = raw(&app, &sized, &alice_token, None).await;
+        let etag = response.headers()[header::ETAG]
+            .to_str()
+            .unwrap()
+            .to_owned();
+        let bytes = response.into_body().collect().await.unwrap().to_bytes();
+        assert_eq!(image::load_from_memory(&bytes).unwrap().width(), 256);
+        assert_eq!(
+            raw(&app, &sized, &alice_token, Some(&etag)).await.status(),
+            StatusCode::NOT_MODIFIED
+        );
+        assert_eq!(
+            raw(&app, &format!("{uri}?size=100"), &alice_token, None)
+                .await
+                .status(),
+            StatusCode::UNPROCESSABLE_ENTITY
+        );
+        assert_eq!(
+            raw(&app, &sized, &bob_token, None).await.status(),
+            StatusCode::NOT_FOUND,
+            "another user's library"
+        );
     }
 }

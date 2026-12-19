@@ -1,0 +1,57 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT ar.id AS \"id!\", ar.name, ar.musicbrainz_id,\n                      (SELECT json_group_array(isrc)\n                       FROM (SELECT DISTINCT t.isrc FROM track_artists ta\n                             JOIN tracks t ON t.id = ta.track_id\n                             WHERE ta.artist_id = ar.id AND ta.role = 'artist'\n                               AND t.isrc IS NOT NULL AND t.missing_at IS NULL\n                             LIMIT ?5)) AS \"isrcs!: Json<Vec<String>>\"\n               FROM artists ar\n               LEFT JOIN artist_artwork aw ON aw.artist_id = ar.id\n               WHERE ar.id > ?1 AND (aw.fetched_at IS NULL OR aw.fetched_at < ?2)\n                 AND ar.musicbrainz_id IS NOT ?4\n                 AND EXISTS (SELECT 1 FROM library_artists la WHERE la.artist_id = ar.id\n                               AND la.role IN ('artist', 'album_artist'))\n               ORDER BY ar.id LIMIT ?3",
+  "describe": {
+    "columns": [
+      {
+        "name": "id!",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "artists",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "name": "name",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "artists",
+            "name": "name"
+          }
+        }
+      },
+      {
+        "name": "musicbrainz_id",
+        "ordinal": 2,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "artists",
+            "name": "musicbrainz_id"
+          }
+        }
+      },
+      {
+        "name": "isrcs!: Json<Vec<String>>",
+        "ordinal": 3,
+        "type_info": "Text",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Right": 5
+    },
+    "nullable": [
+      false,
+      false,
+      true,
+      true
+    ]
+  },
+  "hash": "f7c6aedb8bc9b586ddc688d48a73ffc16456c5bbf2116edc145e6a1feff22623"
+}

@@ -203,6 +203,17 @@ pub struct ArtworkQuery {
     pub musicbrainz_release_group_id: Option<String>,
 }
 
+/// A remote artist image lookup, canonical IDs first.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ArtistArtworkQuery {
+    /// Artist name.
+    pub name: String,
+    /// `MusicBrainz` artist id, when known.
+    pub musicbrainz_id: Option<String>,
+    /// ISRCs of a few of the artist's tracks, as tagged.
+    pub isrcs: Vec<String>,
+}
+
 /// One artwork URL from a connector.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ArtworkCandidate {
@@ -230,5 +241,16 @@ pub trait ArtworkSource: Send + Sync {
         &self,
         cx: &dyn Host,
         query: ArtworkQuery,
+    ) -> Outcome<Vec<ArtworkCandidate>>;
+}
+
+/// A source of remote artist images.
+#[async_trait::async_trait]
+pub trait ArtistArtworkSource: Send + Sync {
+    /// Returns image candidates for an artist.
+    async fn artist_images(
+        &self,
+        cx: &dyn Host,
+        query: ArtistArtworkQuery,
     ) -> Outcome<Vec<ArtworkCandidate>>;
 }

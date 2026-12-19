@@ -201,6 +201,11 @@ async fn logs_in_browses_and_streams() {
     let artists = client.artists(&ArtistListQuery::default()).await.unwrap();
     let artist = client.artist(artists.items[0].id).await.unwrap();
     assert_eq!(artist.artist.name, "Radiohead");
+    assert!(!artist.artist.has_image);
+    assert!(matches!(
+        client.artist_image(artist.artist.id, Some(256), None).await,
+        Err(SdkError::NotFound(_))
+    ));
     let found = client
         .search(&SearchQuery {
             q: "creep".to_owned(),
@@ -352,44 +357,27 @@ async fn keeps_smart_playlists_in_sync_with_their_rules() {
 }
 
 #[tokio::test]
-async fn manages_the_account_and_devices() {
+async fn signing_out_revokes_only_this_device() {
     let server = server("account").await.unwrap();
     let mut phone = Client::builder(&server.url).build().unwrap();
     let mut laptop = Client::builder(&server.url).build().unwrap();
     phone.sign_in("alice", "password", "phone").await.unwrap();
-    let laptop_sign_in = laptop.sign_in("alice", "password", "laptop").await.unwrap();
-
-    let devices = phone.devices().await.unwrap();
-    assert_eq!(devices.len(), 2);
-    phone.revoke_device(laptop_sign_in.device_id).await.unwrap();
-    assert!(matches!(laptop.me().await, Err(SdkError::Unauthorized(_))));
-
-    assert_eq!(
-        phone.update_profile("alicia").await.unwrap().username,
-        "alicia"
-    );
-    phone
-        .change_password("password", "a-new-password")
-        .await
-        .unwrap();
-    assert_eq!(phone.me().await.unwrap().username, "alicia");
+    laptop.sign_in("alice", "password", "laptop").await.unwrap();
+    let mut revoked = phone.clone();
 
     phone.sign_out().await.unwrap();
     assert_eq!(phone.token(), None);
     assert!(matches!(phone.me().await, Err(SdkError::Unauthorized(_))));
-    assert!(
-        matches!(laptop.sign_out().await, Err(SdkError::Unauthorized(_))),
-        "the laptop was revoked"
-    );
+    assert!(matches!(
+        revoked.sign_out().await,
+        Err(SdkError::Unauthorized(_))
+    ));
     assert_eq!(
-        laptop.token(),
+        revoked.token(),
         None,
         "a failed sign_out still forgets the token"
     );
-    laptop
-        .sign_in("alicia", "a-new-password", "laptop")
-        .await
-        .unwrap();
+    assert_eq!(laptop.me().await.unwrap().username, "alice");
 }
 
 #[tokio::test]

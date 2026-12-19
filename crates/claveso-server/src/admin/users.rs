@@ -219,7 +219,7 @@ pub(super) async fn set_password(
         .await
     {
         Ok(()) => {
-            state.connect().forget_user_devices(user_id, None);
+            state.connect().forget_user_devices(user_id);
             if user_id == admin.user.user_id {
                 Redirect::to("/sign-in").into_response()
             } else {

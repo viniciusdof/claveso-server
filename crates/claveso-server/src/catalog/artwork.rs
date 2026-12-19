@@ -22,6 +22,7 @@ use crate::metrics::{ArtworkOutcome, Metrics};
 const MAX_DECODE_BYTES: u64 = 128 * 1024 * 1024;
 const MAX_COVER_BYTES: u64 = 32 * 1024 * 1024;
 const REMOTE_FILE: &str = "remote";
+const ARTIST_DIR_PREFIX: &str = "artist-";
 const TEMPORARY_PREFIX: &str = "tmp-";
 const STALE_TEMPORARY: Duration = Duration::from_hours(1);
 const THUMBNAIL_VERSION: u32 = 1;
@@ -53,9 +54,31 @@ pub enum ArtworkError {
     NotAnImage,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ArtworkOwner {
+    Album(i64),
+    Artist(i64),
+}
+
+impl ArtworkOwner {
+    fn dir_name(self) -> String {
+        match self {
+            Self::Album(id) => id.to_string(),
+            Self::Artist(id) => format!("{ARTIST_DIR_PREFIX}{id}"),
+        }
+    }
+
+    fn from_dir_name(name: &str) -> Option<Self> {
+        match name.strip_prefix(ARTIST_DIR_PREFIX) {
+            Some(id) => id.parse().ok().map(Self::Artist),
+            None => name.parse().ok().map(Self::Album),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CoverSource {
-    album_id: i64,
+    owner: ArtworkOwner,
     path: PathBuf,
     size: Option<u32>,
     pub etag: String,
@@ -131,19 +154,66 @@ impl ArtworkService {
                 .map(|path| (path, cover_path)),
             None => None,
         };
-        let (path, label, remote) = match (local, row.remote) {
-            (Some((path, label)), _) => (path, label, false),
-            (None, Some(_)) => (self.remote_path(album_id), REMOTE_FILE.to_owned(), true),
-            (None, None) => return Ok(None),
-        };
+        let owner = ArtworkOwner::Album(album_id);
+        match (local, row.remote) {
+            (Some((path, label)), _) => self.source(owner, path, &label, size).await,
+            (None, Some(_)) => self.remote_source(owner, size).await,
+            (None, None) => Ok(None),
+        }
+    }
+
+    #[tracing::instrument(skip(self), err(level = "info"))]
+    pub async fn artist_image(
+        &self,
+        viewer: Option<i64>,
+        artist_id: i64,
+        size: Option<u32>,
+    ) -> Result<Option<CoverSource>, ArtworkError> {
+        let visible = sqlx::query_scalar!(
+            r#"SELECT EXISTS (SELECT 1 FROM artist_artwork aw
+                 WHERE aw.artist_id = ?1 AND aw.path IS NOT NULL
+                   AND (?2 IS NULL OR EXISTS (SELECT 1 FROM library_artists la
+                                              JOIN library_permissions p
+                                                ON p.library_id = la.library_id
+                                              WHERE la.artist_id = ?1 AND p.user_id = ?2)))
+               AS "visible!: bool""#,
+            artist_id,
+            viewer,
+        )
+        .with_operation("SELECT", "artist_artwork")
+        .fetch_one(self.db.pool())
+        .await?;
+        if !visible {
+            return Ok(None);
+        }
+        self.remote_source(ArtworkOwner::Artist(artist_id), size)
+            .await
+    }
+
+    async fn remote_source(
+        &self,
+        owner: ArtworkOwner,
+        size: Option<u32>,
+    ) -> Result<Option<CoverSource>, ArtworkError> {
+        let source = self
+            .source(owner, self.remote_path(owner), REMOTE_FILE, size)
+            .await?;
+        if source.is_none() {
+            self.forget_remote(owner).await?;
+        }
+        Ok(source)
+    }
+
+    async fn source(
+        &self,
+        owner: ArtworkOwner,
+        path: PathBuf,
+        label: &str,
+        size: Option<u32>,
+    ) -> Result<Option<CoverSource>, ArtworkError> {
         let meta = match tokio::fs::metadata(&path).await {
             Ok(meta) => meta,
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-                if remote {
-                    self.forget_remote(album_id).await?;
-                }
-                return Ok(None);
-            }
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
             Err(err) => return Err(err.into()),
         };
         let modified_ms = meta
@@ -151,26 +221,27 @@ impl ArtworkService {
             .duration_since(UNIX_EPOCH)
             .map_or(0, |since| since.as_millis());
         let file = format!(
-            "{album_id}\u{1f}{label}\u{1f}{}\u{1f}{modified_ms}",
+            "{}\u{1f}{label}\u{1f}{}\u{1f}{modified_ms}",
+            owner.dir_name(),
             meta.len()
         );
         let etag = cover_etag(&file, size);
         Ok(Some(CoverSource {
-            album_id,
+            owner,
             path,
             size,
             etag,
         }))
     }
 
-    #[tracing::instrument(skip_all, fields(album_id = source.album_id, size = source.size), err(level = "info"))]
+    #[tracing::instrument(skip_all, fields(owner = ?source.owner, size = source.size), err(level = "info"))]
     pub async fn render(&self, source: &CoverSource) -> Result<Option<Image>, ArtworkError> {
         let Some(size) = source.size else {
             self.metrics.artwork(ArtworkOutcome::Original);
             return original(source.path.clone()).await;
         };
 
-        let dir = self.cache_dir.join(source.album_id.to_string());
+        let dir = self.cache_dir.join(source.owner.dir_name());
         let name = format!("{size}-{}.jpg", source.etag);
         let cached = dir.join(&name);
         if let Some(image) = self.cached(&cached).await? {
@@ -214,20 +285,30 @@ impl ArtworkService {
         }
     }
 
-    /// Drops a remote-cover row whose file the cache trim removed, so the worker fetches it again.
-    async fn forget_remote(&self, album_id: i64) -> Result<(), sqlx::Error> {
-        sqlx::query!("DELETE FROM album_artwork WHERE album_id = ?1", album_id)
-            .with_operation("DELETE", "album_artwork")
-            .execute(self.db.pool())
-            .await?;
+    /// Drops the row of a remote image whose file is gone, so the worker fetches it again.
+    async fn forget_remote(&self, owner: ArtworkOwner) -> Result<(), sqlx::Error> {
+        match owner {
+            ArtworkOwner::Album(id) => {
+                sqlx::query!("DELETE FROM album_artwork WHERE album_id = ?1", id)
+                    .with_operation("DELETE", "album_artwork")
+                    .execute(self.db.pool())
+                    .await?;
+            }
+            ArtworkOwner::Artist(id) => {
+                sqlx::query!("DELETE FROM artist_artwork WHERE artist_id = ?1", id)
+                    .with_operation("DELETE", "artist_artwork")
+                    .execute(self.db.pool())
+                    .await?;
+            }
+        }
         Ok(())
     }
 
-    /// Stores a downloaded remote cover for an album and returns its cache-relative name.
-    #[tracing::instrument(skip(self, bytes), fields(album_id, bytes = bytes.len()), err(level = "info"))]
+    /// Stores a downloaded remote image and returns its cache-relative name.
+    #[tracing::instrument(skip(self, bytes), fields(bytes = bytes.len()), err(level = "info"))]
     pub async fn store_remote(
         &self,
-        album_id: i64,
+        owner: ArtworkOwner,
         bytes: Vec<u8>,
     ) -> Result<String, ArtworkError> {
         let supported = image::guess_format(&bytes).is_ok_and(|format| {
@@ -239,19 +320,19 @@ impl ArtworkService {
         if !supported {
             return Err(ArtworkError::NotAnImage);
         }
-        let dir = self.cache_dir.join(album_id.to_string());
+        let dir = self.cache_dir.join(owner.dir_name());
         tokio::fs::create_dir_all(&dir).await?;
         let temporary = dir.join(format!("{TEMPORARY_PREFIX}{}", Uuid::new_v4().simple()));
         tokio::fs::write(&temporary, &bytes).await?;
-        tokio::fs::rename(&temporary, self.remote_path(album_id)).await?;
+        tokio::fs::rename(&temporary, self.remote_path(owner)).await?;
         Ok(REMOTE_FILE.to_owned())
     }
 
-    fn remote_path(&self, album_id: i64) -> PathBuf {
-        self.cache_dir.join(album_id.to_string()).join(REMOTE_FILE)
+    fn remote_path(&self, owner: ArtworkOwner) -> PathBuf {
+        self.cache_dir.join(owner.dir_name()).join(REMOTE_FILE)
     }
 
-    /// Returns how many albums' cached files were removed.
+    /// Returns how many albums' and artists' cached files were removed.
     #[tracing::instrument(skip(self), err(level = "info"))]
     pub async fn remove_orphans(&self) -> Result<u64, ArtworkError> {
         let replaced = sqlx::query_scalar!(
@@ -264,15 +345,22 @@ impl ArtworkService {
         .await?;
         let mut removed = 0;
         for album_id in replaced {
-            match tokio::fs::remove_file(self.remote_path(album_id)).await {
+            let owner = ArtworkOwner::Album(album_id);
+            match tokio::fs::remove_file(self.remote_path(owner)).await {
                 Ok(()) => removed += 1,
                 Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
                 Err(err) => return Err(err.into()),
             }
-            self.forget_remote(album_id).await?;
+            self.forget_remote(owner).await?;
         }
         let albums: std::collections::HashSet<i64> = sqlx::query_scalar!("SELECT id FROM albums")
             .with_operation("SELECT", "albums")
+            .fetch_all(self.db.pool())
+            .await?
+            .into_iter()
+            .collect();
+        let artists: std::collections::HashSet<i64> = sqlx::query_scalar!("SELECT id FROM artists")
+            .with_operation("SELECT", "artists")
             .fetch_all(self.db.pool())
             .await?
             .into_iter()
@@ -286,8 +374,11 @@ impl ArtworkService {
             let orphan = entry
                 .file_name()
                 .to_str()
-                .and_then(|name| name.parse::<i64>().ok())
-                .is_some_and(|id| !albums.contains(&id));
+                .and_then(ArtworkOwner::from_dir_name)
+                .is_some_and(|owner| match owner {
+                    ArtworkOwner::Album(id) => !albums.contains(&id),
+                    ArtworkOwner::Artist(id) => !artists.contains(&id),
+                });
             if orphan {
                 tokio::fs::remove_dir_all(entry.path()).await?;
                 removed += 1;
@@ -601,7 +692,7 @@ mod tests {
             Metrics::new(),
         );
         let source = CoverSource {
-            album_id: 1,
+            owner: ArtworkOwner::Album(1),
             path: cover,
             size: Some(256),
             etag: "e".to_owned(),

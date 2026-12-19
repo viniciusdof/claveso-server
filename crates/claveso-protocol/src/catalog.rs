@@ -104,6 +104,8 @@ pub struct Artist {
     pub sort_name: Option<String>,
     /// `MusicBrainz` artist id.
     pub musicbrainz_id: Option<String>,
+    /// Whether `GET /api/v1/artists/{id}/image` has an image.
+    pub has_image: bool,
     /// Whether the signed-in user favorited this artist.
     pub favorite: bool,
 }
@@ -515,7 +517,7 @@ pub enum Favorite {
     },
 }
 
-/// Album cover size.
+/// Album cover or artist image size.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(
     feature = "openapi",

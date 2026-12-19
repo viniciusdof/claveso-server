@@ -600,8 +600,15 @@ mod tests {
         let (mut phone, welcome) = open(&h.url, &h.alice, true).await;
         let phone_id = welcome_device(&welcome);
 
-        let revoke = format!("/api/v1/devices/{phone_id}");
-        assert_eq!(rest(&h, "DELETE", &revoke, &h.alice, None).await.0, 204);
+        let alice = h.state.auth().authenticate(&h.alice).await.unwrap().user_id;
+        let browser = h.state.auth().start_web_sign_in(alice).await.unwrap();
+        let revoke = crate::web::tests::post_form(
+            &format!("/account/devices/{phone_id}/revoke"),
+            "",
+            Some(&format!("claveso_web={browser}")),
+        );
+        let (status, _, _) = crate::web::tests::send(&h.app, revoke).await;
+        assert_eq!(status, 303);
 
         let Some(Message::Close(Some(frame))) = next(&mut phone, Duration::from_secs(10)).await
         else {
@@ -617,6 +624,27 @@ mod tests {
         let phone_id = welcome_device(&welcome);
         let (mut laptop, _) = open(&h.url, &h.bob, false).await;
         join_as_contributor(&h, &mut laptop).await;
+        let artist: i64 = sqlx::query_scalar("SELECT id FROM artists WHERE name = 'bob'")
+            .fetch_one(h.state.db().pool())
+            .await
+            .unwrap();
+        h.state
+            .artwork()
+            .store_remote(
+                crate::catalog::ArtworkOwner::Artist(artist),
+                crate::testing::jpeg(4, 4),
+            )
+            .await
+            .unwrap();
+        sqlx::query(
+            "INSERT INTO artist_artwork (artist_id, path, fetched_at) VALUES (?, 'remote', 1)",
+        )
+        .bind(artist)
+        .execute(h.state.db().pool())
+        .await
+        .unwrap();
+        let image = format!("/api/v1/artists/{artist}/image");
+        assert_eq!(rest(&h, "GET", &image, &h.alice, None).await.0, 404);
         command(
             &mut phone,
             1,
@@ -640,6 +668,7 @@ mod tests {
 
         let track = format!("/api/v1/tracks/{}", h.bob_track);
         assert_eq!(rest(&h, "GET", &track, &h.alice, None).await.0, 200);
+        assert_eq!(rest(&h, "GET", &image, &h.alice, None).await.0, 200);
 
         let library: i64 = sqlx::query_scalar("SELECT id FROM libraries WHERE name = 'bob'")
             .fetch_one(h.state.db().pool())
@@ -651,6 +680,7 @@ mod tests {
             404,
             "the queue no longer lends a track its queuer cannot reach"
         );
+        assert_eq!(rest(&h, "GET", &image, &h.alice, None).await.0, 404);
     }
 
     #[tokio::test]
@@ -708,8 +738,10 @@ mod tests {
 
     async fn household() -> Household {
         let dir = TempDir::new();
+        let mut config = Config::default();
+        config.storage.data_dir = dir.join("data");
         let state = AppState::new(
-            Config::default(),
+            config,
             Settings::default(),
             Database::open_in_memory().await.unwrap(),
         );
@@ -725,7 +757,11 @@ mod tests {
                 std::path::Path::new(&root),
                 "1.flac",
                 "silence.flac",
-                &[(ItemKey::TrackTitle, title), (ItemKey::AlbumTitle, title)],
+                &[
+                    (ItemKey::TrackTitle, title),
+                    (ItemKey::TrackArtist, user),
+                    (ItemKey::AlbumTitle, title),
+                ],
             );
             std::fs::write(
                 dir.join(&format!("{user}/cover.jpg")),

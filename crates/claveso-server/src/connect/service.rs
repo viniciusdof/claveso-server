@@ -343,34 +343,16 @@ impl ConnectService {
         }
     }
 
-    pub fn forget_user_devices(&self, user_id: i64, keep: Option<i64>) {
-        let user = Id::from(user_id);
-        let now = now_ms();
-        let mut world = self.world();
-        let devices: Vec<Id> = world
-            .devices
-            .values()
-            .filter(|p| p.device.user_id == user && keep != Some(p.device.device_id.get()))
-            .map(|p| p.device.device_id)
-            .collect();
-        for device in devices {
-            world.forget_device(device, now);
-        }
+    pub fn forget_user_devices(&self, user_id: i64) {
+        self.world()
+            .forget_user_devices(Id::from(user_id), now_ms());
     }
 
     pub fn forget_user(&self, user_id: i64) {
         let user = Id::from(user_id);
         let now = now_ms();
         let mut world = self.world();
-        let devices: Vec<Id> = world
-            .devices
-            .values()
-            .filter(|p| p.device.user_id == user)
-            .map(|p| p.device.device_id)
-            .collect();
-        for device in devices {
-            world.forget_device(device, now);
-        }
+        world.forget_user_devices(user, now);
         world.forget_user(user, now);
     }
 
@@ -1026,6 +1008,18 @@ impl World {
             self.send_all_devices();
         } else {
             self.send_devices(presence.session);
+        }
+    }
+
+    fn forget_user_devices(&mut self, user_id: Id, now: i64) {
+        let devices: Vec<Id> = self
+            .devices
+            .values()
+            .filter(|p| p.device.user_id == user_id)
+            .map(|p| p.device.device_id)
+            .collect();
+        for device in devices {
+            self.forget_device(device, now);
         }
     }
 
@@ -1779,7 +1773,7 @@ mod tests {
         let db = Database::open_in_memory().await.unwrap();
         let (service, alice) = service_with_grace(&db, 30);
 
-        service.forget_user_devices(alice.get(), None);
+        service.forget_user_devices(alice.get());
 
         let world = service.world();
         assert!(world.devices.is_empty());

@@ -104,7 +104,8 @@ listens = "Listens"
 lyrics = "Lyrics"
 artist_metadata = "Artist metadata"
 album_metadata = "Album metadata"
-artwork = "Artwork"
+artwork = "Album covers"
+artist_artwork = "Artist images"
 
 [listen_rule]
 min_track_ms = "Shortest track (ms)"

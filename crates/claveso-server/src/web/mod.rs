@@ -625,7 +625,7 @@ async fn sign_out(State(state): State<AppState>, headers: HeaderMap) -> Response
 }
 
 /// `Err` is the message to show.
-fn rate_limit(
+pub(crate) fn rate_limit(
     state: &AppState,
     i18n: I18n,
     channel: SignInChannel,
@@ -642,17 +642,17 @@ fn rate_limit(
 }
 
 /// `Err` is the message to show.
-fn account_limit(
+pub(crate) fn account_limit(
     state: &AppState,
     i18n: I18n,
     channel: SignInChannel,
-    username: &str,
+    account: &str,
 ) -> Result<(), String> {
     refuse(
         state,
         i18n,
         channel,
-        state.sign_in_limiter().check_account(channel, username),
+        state.sign_in_limiter().check_account(channel, account),
     )
 }
 
@@ -730,6 +730,7 @@ pub(crate) fn capability_label(capability: Capability) -> &'static str {
         Capability::ArtistMetadata => "capability.artist_metadata",
         Capability::AlbumMetadata => "capability.album_metadata",
         Capability::Artwork => "capability.artwork",
+        Capability::ArtistArtwork => "capability.artist_artwork",
     }
 }
 

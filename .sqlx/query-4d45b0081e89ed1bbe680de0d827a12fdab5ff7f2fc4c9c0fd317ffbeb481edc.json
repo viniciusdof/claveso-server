@@ -1,0 +1,21 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT EXISTS (SELECT 1 FROM track_artists\n                              WHERE artist_id = ?1\n                                AND track_id IN (SELECT value FROM json_each(?2)))\n                 AS \"found!: bool\"",
+  "describe": {
+    "columns": [
+      {
+        "name": "found!: bool",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "4d45b0081e89ed1bbe680de0d827a12fdab5ff7f2fc4c9c0fd317ffbeb481edc"
+}
