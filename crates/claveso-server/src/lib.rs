@@ -90,11 +90,13 @@ pub async fn run_until(
         tracing::warn!(error = %err, "cannot load previous scan results");
     }
     state.scanner().schedule();
+    state.watcher().start();
     state.maintenance().start();
     let result = serve(addr, state.clone(), stop).await;
     state.streaming().shutdown().await;
     state.analysis().shutdown().await;
     state.connect().shutdown().await;
+    state.watcher().shutdown().await;
     state.scanner().shutdown().await;
     state.maintenance().shutdown().await;
     state.listens().shutdown().await;

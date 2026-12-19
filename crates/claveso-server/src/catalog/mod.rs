@@ -8,6 +8,7 @@ pub(crate) mod scan;
 mod scanner;
 mod search;
 mod tags;
+mod watch;
 
 pub use album::VARIOUS_ARTISTS_MBID;
 pub use artwork::{ArtworkError, ArtworkService, CoverSource, Image, ImageBody};
@@ -18,6 +19,7 @@ pub use prune::{PruneReport, prune_and_record};
 pub use scan::ScanError;
 pub use scanner::{ScanTrigger, Scanner};
 pub use tags::{audio_content_type, embedded_lyrics, is_audio};
+pub use watch::WatcherService;
 
 use crate::db::Database;
 use sqlx_otel::QueryAnnotateExt as _;

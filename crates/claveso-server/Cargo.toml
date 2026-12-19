@@ -25,6 +25,7 @@ ipnet.workspace = true
 ignore.workspace = true
 image.workspace = true
 lofty.workspace = true
+notify.workspace = true
 opentelemetry.workspace = true
 opentelemetry-otlp.workspace = true
 opentelemetry_sdk.workspace = true

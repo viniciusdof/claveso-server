@@ -107,11 +107,7 @@ struct Walked {
     unreadable: Vec<PathBuf>,
 }
 
-#[allow(
-    clippy::too_many_lines,
-    reason = "one scan flow: stream the walk, apply batches, then reconcile"
-)]
-#[tracing::instrument(skip_all, fields(library_id = %library.id), err(level = "info"))]
+#[cfg(test)]
 pub async fn scan_library(
     db: &Database,
     library: &Library,
@@ -120,6 +116,38 @@ pub async fn scan_library(
     cancel: &CancellationToken,
     progress: impl Fn(ScanReport),
     deep: bool,
+) -> Result<ScanReport, ScanError> {
+    scan_library_with_hints(
+        db,
+        library,
+        rules,
+        missing_guard,
+        cancel,
+        progress,
+        deep,
+        &HashSet::new(),
+    )
+    .await
+}
+
+#[allow(
+    clippy::too_many_lines,
+    reason = "one scan flow: stream the walk, apply batches, then reconcile"
+)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the scan entry point mirrors the walk and report parameters"
+)]
+#[tracing::instrument(skip_all, fields(library_id = %library.id), err(level = "info"))]
+pub(crate) async fn scan_library_with_hints(
+    db: &Database,
+    library: &Library,
+    rules: &TagRules,
+    missing_guard: Option<u32>,
+    cancel: &CancellationToken,
+    progress: impl Fn(ScanReport),
+    deep: bool,
+    forced_folders: &HashSet<String>,
 ) -> Result<ScanReport, ScanError> {
     let fingerprint = tags::fingerprint(rules);
     let reread_all = stored_fingerprint(db, library.id).await? != Some(fingerprint.clone());
@@ -138,6 +166,7 @@ pub async fn scan_library(
     let (tx, mut rx) = mpsc::channel::<WalkEvent>(64);
     let walk_root = root.clone();
     let walk_cancel = cancel.clone();
+    let forced = forced_folders.clone();
     let walk_span = tracing::info_span!("scan.walk", files = tracing::field::Empty);
     let span_in_walk = walk_span.clone();
     let walker = tokio::task::spawn_blocking(move || {
@@ -148,6 +177,7 @@ pub async fn scan_library(
                 &cached,
                 deep,
                 reread_all,
+                &forced,
                 &walk_cancel,
                 &mut emit,
             );
@@ -831,9 +861,10 @@ fn folder_skippable(
     mtime_ns: i64,
     deep: bool,
     reread_all: bool,
+    forced: bool,
     now: i64,
 ) -> Option<FolderRow> {
-    if deep || reread_all {
+    if deep || reread_all || forced {
         return None;
     }
     cached
@@ -853,6 +884,7 @@ fn walk_sync(
     cached: &HashMap<String, FolderRow>,
     deep: bool,
     reread_all: bool,
+    forced_folders: &HashSet<String>,
     cancel: &CancellationToken,
     emit: &mut dyn FnMut(WalkEvent) -> bool,
 ) -> Result<WalkSummary, ScanError> {
@@ -875,7 +907,15 @@ fn walk_sync(
     let mut summary = WalkSummary::default();
     let mut skipped_dirs: HashSet<PathBuf> = HashSet::new();
     let root_mtime = modified_ns(&root_meta);
-    if let Some(row) = folder_skippable(cached, "", root_mtime, deep, reread_all, now) {
+    if let Some(row) = folder_skippable(
+        cached,
+        "",
+        root_mtime,
+        deep,
+        reread_all,
+        forced_folders.contains(""),
+        now,
+    ) {
         skipped_dirs.insert(root.to_path_buf());
         summary
             .folders
@@ -954,7 +994,15 @@ fn walk_sync(
                 continue;
             };
             let mtime_ns = modified_ns(&meta);
-            if let Some(row) = folder_skippable(cached, &folder, mtime_ns, deep, reread_all, now) {
+            if let Some(row) = folder_skippable(
+                cached,
+                &folder,
+                mtime_ns,
+                deep,
+                reread_all,
+                forced_folders.contains(&folder),
+                now,
+            ) {
                 skipped_dirs.insert(path.to_path_buf());
                 summary
                     .folders
@@ -2146,6 +2194,7 @@ mod tests {
             &HashMap::new(),
             true,
             false,
+            &HashSet::new(),
             &CancellationToken::new(),
             &mut |event| {
                 let WalkEvent::File(file) = event;
@@ -2619,17 +2668,40 @@ mod tests {
             "cached sidecars survive"
         );
 
+        let forced = scan_library_with_hints(
+            &db,
+            &library,
+            &TagRules::default(),
+            None,
+            &CancellationToken::new(),
+            |_| {},
+            false,
+            &HashSet::from(["a".to_owned()]),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            (forced.unchanged, forced.updated),
+            (0, 1),
+            "{forced:?}: a forced folder re-checks its files"
+        );
+        assert_eq!(title().await, "Edited");
+
+        retag(
+            &root.join("a/01.flac"),
+            &[(ItemKey::TrackTitle, "Edited again")],
+        );
         sqlx::query("UPDATE scan_folders SET deep_at = 0 WHERE relative_path = 'a'")
             .execute(db.pool())
             .await
             .unwrap();
         let deep = scan_mode(&db, &library, false).await;
         assert_eq!((deep.updated, deep.unchanged), (1, 0), "{deep:?}");
-        assert_eq!(title().await, "Edited");
+        assert_eq!(title().await, "Edited again");
 
         retag(
             &root.join("a/01.flac"),
-            &[(ItemKey::TrackTitle, "Edited again")],
+            &[(ItemKey::TrackTitle, "Edited third")],
         );
         tokio::time::sleep(std::time::Duration::from_millis(20)).await;
         put(&root, "b/02.flac", "silence.flac", TWO);
@@ -2639,7 +2711,7 @@ mod tests {
             (1, 1, 0),
             "{changed:?}: only the folder whose listing changed is read"
         );
-        assert_eq!(title().await, "Edited");
+        assert_eq!(title().await, "Edited again");
     }
 
     #[tokio::test]

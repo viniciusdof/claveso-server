@@ -59,6 +59,7 @@ pub struct Metrics {
     sign_ins: opentelemetry::metrics::Counter<u64>,
     scan_duration: opentelemetry::metrics::Histogram<f64>,
     scan_files: opentelemetry::metrics::Counter<u64>,
+    watch_triggers: opentelemetry::metrics::Counter<u64>,
     catalog_pruned: opentelemetry::metrics::Counter<u64>,
     analysis_duration: opentelemetry::metrics::Histogram<f64>,
     artwork: opentelemetry::metrics::Counter<u64>,
@@ -135,6 +136,10 @@ impl Metrics {
             scan_files: meter
                 .u64_counter("claveso.scan.files")
                 .with_description("Files seen by library scans, by outcome")
+                .build(),
+            watch_triggers: meter
+                .u64_counter("claveso.scan.watch_triggers")
+                .with_description("Scans started by filesystem changes")
                 .build(),
             catalog_pruned: meter
                 .u64_counter("claveso.catalog.pruned.rows")
@@ -299,6 +304,10 @@ impl Metrics {
                 );
             }
         }
+    }
+
+    pub fn watch_trigger(&self) {
+        self.watch_triggers.add(1, &[]);
     }
 
     pub fn pruned(&self, report: &PruneReport) {

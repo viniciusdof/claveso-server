@@ -353,6 +353,10 @@ help = "Scans every library this often; 0 turns scheduled scans off."
 label = "Purge missing tracks after (days)"
 help = "Deletes a file missing from the disk for longer than this, with its playlist and history links; 0 keeps it forever."
 
+[admin.settings.fields.watch_debounce_ms]
+label = "Filesystem watch debounce (ms)"
+help = "Local folder changes trigger a scan of the changed folders after this quiet delay. 0 turns watching off."
+
 [admin.settings.fields.max_missing_percent]
 label = "Stop a scan above missing (percent)"
 help = "A scan that would mark more of a library missing at once stops instead, which is how an unmounted folder looks; 100 turns the check off."

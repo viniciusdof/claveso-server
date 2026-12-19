@@ -37,8 +37,9 @@ server admin (`/admin`) and your own account (`/account`).
   Album identity stays stable across rescans.
 - **Scanning that stays safe on network storage.** Scheduled and manual scans work over NFS, SMB and
   Docker mounts. Scheduled scans skip folders whose listing has not changed; manual scans re-check
-  every folder. A scan that would suddenly mark most of a library as missing, as happens with an
-  unmounted drive, stops and asks first.
+  every folder. An optional local filesystem watcher (`scan.watch_debounce_ms` in `/admin/settings`,
+  off at 0) scans changed folders after a quiet delay. A scan that would suddenly mark most of a
+  library as missing, as happens with an unmounted drive, stops and asks first.
 - **Streaming and transcoding.** Original files are served with HTTP `Range` support. FFmpeg
   transcodes on demand (`opus-128`, `aac-256`) with seeking, a disk cache, and limits per server and
   per user.

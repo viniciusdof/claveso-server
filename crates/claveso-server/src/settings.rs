@@ -163,6 +163,8 @@ pub struct ScanSettings {
     pub interval_minutes: u32,
     pub missing_track_days: u32,
     pub max_missing_percent: u32,
+    /// Delay before a filesystem change triggers a scan; 0 turns watching off.
+    pub watch_debounce_ms: u32,
 }
 
 impl Default for ScanSettings {
@@ -171,6 +173,7 @@ impl Default for ScanSettings {
             interval_minutes: 60,
             missing_track_days: 0,
             max_missing_percent: 50,
+            watch_debounce_ms: 0,
         }
     }
 }
@@ -179,6 +182,12 @@ impl ScanSettings {
     #[must_use]
     pub fn interval(&self) -> Option<Duration> {
         (self.interval_minutes > 0).then(|| Duration::from_mins(u64::from(self.interval_minutes)))
+    }
+
+    #[must_use]
+    pub fn watch_delay(&self) -> Option<Duration> {
+        (self.watch_debounce_ms > 0)
+            .then(|| Duration::from_millis(u64::from(self.watch_debounce_ms)))
     }
 
     #[must_use]
@@ -317,6 +326,7 @@ pub enum SettingKey {
     ScanIntervalMinutes,
     MissingTrackDays,
     MaxMissingPercent,
+    WatchDebounceMs,
     ArtistSeparators,
     RoleSeparators,
     GenreSeparators,
@@ -334,7 +344,7 @@ pub enum SettingKey {
 }
 
 impl SettingKey {
-    pub const ALL: [Self; 25] = [
+    pub const ALL: [Self; 26] = [
         Self::MinPasswordChars,
         Self::SignInAttemptsPerMinute,
         Self::WebSignInIdleMinutes,
@@ -346,6 +356,7 @@ impl SettingKey {
         Self::ScanIntervalMinutes,
         Self::MissingTrackDays,
         Self::MaxMissingPercent,
+        Self::WatchDebounceMs,
         Self::ArtistSeparators,
         Self::RoleSeparators,
         Self::GenreSeparators,
@@ -377,6 +388,7 @@ impl SettingKey {
             Self::ScanIntervalMinutes => "scan.interval_minutes",
             Self::MissingTrackDays => "scan.missing_track_days",
             Self::MaxMissingPercent => "scan.max_missing_percent",
+            Self::WatchDebounceMs => "scan.watch_debounce_ms",
             Self::ArtistSeparators => "tags.artist_separators",
             Self::RoleSeparators => "tags.role_separators",
             Self::GenreSeparators => "tags.genre_separators",
@@ -424,6 +436,7 @@ impl SettingKey {
             Self::ScanIntervalMinutes => settings.scan.interval_minutes.into(),
             Self::MissingTrackDays => settings.scan.missing_track_days.into(),
             Self::MaxMissingPercent => settings.scan.max_missing_percent.into(),
+            Self::WatchDebounceMs => settings.scan.watch_debounce_ms.into(),
             Self::ArtistSeparators => tags.artist_separators.clone().into(),
             Self::RoleSeparators => tags.role_separators.clone().into(),
             Self::GenreSeparators => tags.genre_separators.clone().into(),
@@ -469,6 +482,13 @@ impl SettingKey {
             Self::AnalysisWorkers => settings.analysis.workers = parse(value)?,
             Self::ListenMinTrackMs => settings.listens.min_track_ms = parse(value)?,
             Self::MaxMissingPercent => settings.scan.max_missing_percent = percent(value)?,
+            Self::WatchDebounceMs => {
+                let millis: u32 = parse(value)?;
+                if millis > 60_000 {
+                    return Err("must be 0 to 60000".to_owned());
+                }
+                settings.scan.watch_debounce_ms = millis;
+            }
             Self::ListenPercent => settings.listens.percent = percent(value)?,
             Self::ListenMaxMs => settings.listens.max_ms = parse(value)?,
             Self::LyricsMissTtlDays => settings.lyrics.miss_ttl_days = parse(value)?,
@@ -999,6 +1019,16 @@ mod tests {
             ..ScanSettings::default()
         };
         assert_eq!(scan.interval(), None);
+    }
+
+    #[test]
+    fn watch_delay_is_off_at_zero_and_milliseconds_otherwise() {
+        assert_eq!(Settings::default().scan.watch_delay(), None);
+        let scan = ScanSettings {
+            watch_debounce_ms: 250,
+            ..ScanSettings::default()
+        };
+        assert_eq!(scan.watch_delay(), Some(Duration::from_millis(250)));
     }
 
     #[test]

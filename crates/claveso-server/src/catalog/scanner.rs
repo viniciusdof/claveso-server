@@ -4,7 +4,7 @@ use std::time::{Duration, Instant};
 
 use claveso_protocol::{ScanReport, ScanStatus};
 
-use super::scan::{ScanError, scan_library};
+use super::scan::{ScanError, scan_library_with_hints};
 use crate::db::{Database, now_ms};
 use crate::library::LibraryService;
 use crate::metrics::{Metrics, ScanOutcome};
@@ -44,6 +44,25 @@ struct State {
     status: HashMap<i64, ScanStatus>,
     /// The rules changed mid-scan: scan these again when they finish.
     rescan: HashSet<i64>,
+    /// Filesystem changes seen mid-scan: re-check these folders when it finishes.
+    watch_pending: HashMap<i64, WatchHints>,
+}
+
+#[derive(Debug, Default)]
+struct WatchHints {
+    folders: HashSet<String>,
+    full: bool,
+}
+
+impl WatchHints {
+    fn has_work(&self) -> bool {
+        self.full || !self.folders.is_empty()
+    }
+
+    fn merge(&mut self, other: Self) {
+        self.full |= other.full;
+        self.folders.extend(other.folders);
+    }
 }
 
 impl std::fmt::Debug for Scanner {
@@ -75,7 +94,14 @@ impl Scanner {
     /// Returns `false` when this library is already being scanned; `force` skips the missing guard.
     #[must_use]
     pub fn start(&self, library_id: i64, force: bool) -> bool {
-        self.start_or_queue(library_id, force, false, true)
+        self.start_or_queue(library_id, force, false, true, WatchHints::default())
+    }
+
+    /// Filesystem changes schedule a scan of the changed folders; running scans queue them.
+    #[must_use]
+    pub fn watch_changed(&self, library_id: i64, folders: HashSet<String>, full: bool) -> bool {
+        let hints = WatchHints { folders, full };
+        self.start_or_queue(library_id, false, false, hints.full, hints)
     }
 
     fn start_or_queue(
@@ -84,6 +110,7 @@ impl Scanner {
         force: bool,
         queue_if_running: bool,
         deep: bool,
+        hints: WatchHints,
     ) -> bool {
         {
             let mut state = self.state();
@@ -91,7 +118,13 @@ impl Scanner {
                 state.status.get(&library_id),
                 Some(ScanStatus::Running { .. })
             ) {
-                if queue_if_running {
+                if hints.has_work() {
+                    state
+                        .watch_pending
+                        .entry(library_id)
+                        .or_default()
+                        .merge(hints);
+                } else if queue_if_running {
                     state.rescan.insert(library_id);
                 }
                 return false;
@@ -105,7 +138,7 @@ impl Scanner {
             );
         }
         let scanner = self.clone();
-        let scan = async move { scanner.run(library_id, force, deep).await };
+        let scan = async move { scanner.run(library_id, force, deep, hints).await };
         self.0
             .tasks
             .spawn(scan.instrument(tracing::Span::current()));
@@ -201,6 +234,7 @@ impl Scanner {
                 false,
                 trigger == ScanTrigger::RulesChanged,
                 !matches!(trigger, ScanTrigger::Interval),
+                WatchHints::default(),
             );
         }
     }
@@ -272,13 +306,17 @@ impl Scanner {
         self.0.tasks.wait().await;
     }
 
+    #[allow(
+        clippy::too_many_lines,
+        reason = "one scan run: execute, map the result to status, then queue follow-up work"
+    )]
     #[tracing::instrument(name = "scan", skip(self))]
-    async fn run(&self, library_id: i64, force: bool, deep: bool) {
+    async fn run(&self, library_id: i64, force: bool, deep: bool, hints: WatchHints) {
         let started = Instant::now();
         let settings = Arc::clone(&self.0.settings.current());
         let result = match self.0.libraries.get(library_id).await {
             Ok(library) => {
-                scan_library(
+                scan_library_with_hints(
                     &self.0.db,
                     &library,
                     &settings.tags,
@@ -293,6 +331,7 @@ impl Scanner {
                         }
                     },
                     deep,
+                    &hints.folders,
                 )
                 .await
             }
@@ -304,6 +343,7 @@ impl Scanner {
                 let mut state = self.state();
                 state.status.insert(library_id, status);
                 state.rescan.remove(&library_id);
+                state.watch_pending.remove(&library_id);
                 return;
             }
         };
@@ -354,13 +394,25 @@ impl Scanner {
             self.persist(library_id, &status).await;
             self.0.finished.send_modify(|scans| *scans += 1);
         }
-        let rescan = {
+        let (rescan, hints) = {
             let mut state = self.state();
             state.status.insert(library_id, status);
-            state.rescan.remove(&library_id) && !self.0.cancel.is_cancelled()
+            let rescan = state.rescan.remove(&library_id);
+            let hints = if rescan {
+                state.watch_pending.remove(&library_id);
+                None
+            } else {
+                state.watch_pending.remove(&library_id)
+            };
+            (rescan, hints)
         };
+        if self.0.cancel.is_cancelled() {
+            return;
+        }
         if rescan {
             let _started = self.start(library_id, false);
+        } else if let Some(hints) = hints {
+            let _started = self.start_or_queue(library_id, false, false, hints.full, hints);
         }
     }
 
@@ -554,13 +606,35 @@ mod tests {
         scanner.scan_all(ScanTrigger::RulesChanged).await;
         assert!(scanner.state().rescan.contains(&id));
 
-        scanner.run(id, false, true).await;
+        scanner.run(id, false, true, WatchHints::default()).await;
         assert!(scanner.state().rescan.is_empty());
         assert!(
             matches!(scanner.status(id), Some(ScanStatus::Running { .. })),
             "the queued scan started"
         );
         finished(&scanner, id).await;
+        scanner.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn watch_changes_during_a_scan_merge_into_one_rescan() {
+        let (scanner, id, _dir) = scanner_with_library().await;
+        scanner.state().status.insert(
+            id,
+            ScanStatus::Running {
+                report: ScanReport::default(),
+                started_at: 0,
+            },
+        );
+        assert!(!scanner.watch_changed(id, HashSet::from(["a".to_owned()]), false));
+        assert!(!scanner.watch_changed(id, HashSet::from(["b".to_owned()]), true));
+        let pending = scanner.state().watch_pending.remove(&id).unwrap();
+        assert_eq!(
+            pending.folders,
+            HashSet::from(["a".to_owned(), "b".to_owned()])
+        );
+        assert!(pending.full);
+        scanner.state().status.clear();
         scanner.shutdown().await;
     }
 

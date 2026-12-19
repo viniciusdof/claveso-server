@@ -8,7 +8,7 @@ use claveso_protocol::{API_VERSION, CONNECT_PROTOCOL_VERSION, ServerFeatures, Se
 use crate::analysis::AnalysisService;
 use crate::auth::AuthService;
 use crate::backup::BackupService;
-use crate::catalog::{ArtworkService, CatalogService, Scanner};
+use crate::catalog::{ArtworkService, CatalogService, Scanner, WatcherService};
 use crate::config::Config;
 use crate::connect::ConnectService;
 use crate::connectors::ConnectorsService;
@@ -43,6 +43,7 @@ pub struct AppState {
     history: HistoryService,
     playlists: PlaylistService,
     scanner: Scanner,
+    watcher: WatcherService,
     sign_in_limiter: AuthLimiters,
     maintenance: Maintenance,
     backup: BackupService,
@@ -102,14 +103,22 @@ impl AppState {
             settings.clone(),
             metrics.clone(),
         );
+        let scanner = Scanner::new(
+            db.clone(),
+            libraries.clone(),
+            settings.clone(),
+            metrics.clone(),
+        );
+        let watcher = WatcherService::new(
+            libraries.clone(),
+            scanner.clone(),
+            settings.clone(),
+            metrics.clone(),
+        );
         Self {
             sign_in_limiter: AuthLimiters::new(settings.clone()),
-            scanner: Scanner::new(
-                db.clone(),
-                libraries.clone(),
-                settings.clone(),
-                metrics.clone(),
-            ),
+            scanner,
+            watcher,
             connect: ConnectService::new(
                 auth.clone(),
                 catalog.clone(),
@@ -244,6 +253,11 @@ impl AppState {
     #[must_use]
     pub fn scanner(&self) -> &Scanner {
         &self.scanner
+    }
+
+    #[must_use]
+    pub fn watcher(&self) -> &WatcherService {
+        &self.watcher
     }
 
     #[must_use]

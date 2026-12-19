@@ -353,6 +353,10 @@ help = "Escaneia todas as bibliotecas com essa frequência; 0 desliga os escanea
 label = "Remover faixas ausentes após (dias)"
 help = "Exclui um arquivo ausente do disco por mais tempo que isso, junto com seus vínculos em playlists e no histórico; 0 o mantém para sempre."
 
+[admin.settings.fields.watch_debounce_ms]
+label = "Debounce do monitor de arquivos (ms)"
+help = "Mudanças em pastas locais disparam um scan das pastas alteradas após essa pausa. 0 desliga o monitor."
+
 [admin.settings.fields.max_missing_percent]
 label = "Parar o escaneamento acima de ausentes (percentual)"
 help = "Um escaneamento que marcaria mais da biblioteca como ausente de uma vez para, porque é assim que uma pasta desmontada aparece; 100 desliga a verificação."

@@ -451,12 +451,14 @@ mod tests {
         assert!(page.contains("Purge missing tracks after (days)"), "{page}");
         assert!(page.contains("name=\"scan.missing_track_days\""));
         assert!(page.contains("name=\"scan.max_missing_percent\""));
+        assert!(page.contains("Filesystem watch debounce (ms)"), "{page}");
+        assert!(page.contains("name=\"scan.watch_debounce_ms\""));
 
         let (status, headers, _) = send(
             &app,
             post_form(
                 "/admin/settings/scanning",
-                "scan.interval_minutes=15&scan.missing_track_days=30&scan.max_missing_percent=80",
+                "scan.interval_minutes=15&scan.missing_track_days=30&scan.max_missing_percent=80&scan.watch_debounce_ms=250",
                 me,
             ),
         )
@@ -466,12 +468,13 @@ mod tests {
         assert_eq!(state.settings().current().scan.interval_minutes, 15);
         assert_eq!(state.settings().current().scan.missing_track_days, 30);
         assert_eq!(state.settings().current().scan.max_missing_percent, 80);
+        assert_eq!(state.settings().current().scan.watch_debounce_ms, 250);
 
         let (status, _, page) = send(
             &app,
             post_form(
                 "/admin/settings/scanning",
-                "scan.interval_minutes=soon&scan.missing_track_days=0&scan.max_missing_percent=50",
+                "scan.interval_minutes=soon&scan.missing_track_days=0&scan.max_missing_percent=50&scan.watch_debounce_ms=0",
                 me,
             ),
         )

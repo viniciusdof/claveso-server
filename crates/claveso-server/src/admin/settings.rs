@@ -41,6 +41,7 @@ fn keys(section: &str) -> &'static [SettingKey] {
             SettingKey::ScanIntervalMinutes,
             SettingKey::MaxMissingPercent,
             SettingKey::MissingTrackDays,
+            SettingKey::WatchDebounceMs,
         ],
         "tags" => &[
             SettingKey::ArtistSeparators,
@@ -91,6 +92,7 @@ const fn describe(key: SettingKey) -> &'static str {
         SettingKey::ScanIntervalMinutes => "admin.settings.fields.scan_interval_minutes",
         SettingKey::MissingTrackDays => "admin.settings.fields.missing_track_days",
         SettingKey::MaxMissingPercent => "admin.settings.fields.max_missing_percent",
+        SettingKey::WatchDebounceMs => "admin.settings.fields.watch_debounce_ms",
         SettingKey::ArtistSeparators => "admin.settings.fields.artist_separators",
         SettingKey::RoleSeparators => "admin.settings.fields.role_separators",
         SettingKey::GenreSeparators => "admin.settings.fields.genre_separators",

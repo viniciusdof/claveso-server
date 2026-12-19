@@ -76,12 +76,21 @@ pub struct DirListing {
 #[derive(Debug, Clone)]
 pub struct LibraryService {
     db: Database,
+    changes: tokio::sync::watch::Sender<u64>,
 }
 
 impl LibraryService {
     #[must_use]
     pub fn new(db: Database) -> Self {
-        Self { db }
+        Self {
+            db,
+            changes: tokio::sync::watch::channel(0).0,
+        }
+    }
+
+    #[must_use]
+    pub fn subscribe_changes(&self) -> tokio::sync::watch::Receiver<u64> {
+        self.changes.subscribe()
     }
 
     #[tracing::instrument(skip(self))]
@@ -185,6 +194,8 @@ impl LibraryService {
             .await?;
         }
         tx.commit().await?;
+        self.changes
+            .send_modify(|changes| *changes = changes.wrapping_add(1));
         tracing::info!(library_id = %id, root, "library created");
         Ok(id)
     }
@@ -241,6 +252,8 @@ impl LibraryService {
         if deleted == 0 {
             return Err(LibraryError::NotFound);
         }
+        self.changes
+            .send_modify(|changes| *changes = changes.wrapping_add(1));
         tracing::info!(library_id = %id, "library deleted");
         Ok(())
     }
