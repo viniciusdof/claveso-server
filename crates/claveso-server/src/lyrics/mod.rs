@@ -1,3 +1,4 @@
+mod formats;
 mod lrc;
 
 use std::collections::HashMap;
@@ -23,7 +24,7 @@ use crate::library::resolve_inside;
 use crate::metrics::Metrics;
 use crate::settings::SettingsService;
 
-pub use lrc::parse;
+pub use formats::parse;
 
 const REMOTE_INTERVAL: Duration = Duration::from_mins(10);
 const REMOTE_BATCH: i64 = 20;
@@ -56,8 +57,18 @@ pub enum LyricsError {
 
 #[must_use]
 pub fn is_sidecar(path: &Path) -> bool {
-    path.extension()
-        .is_some_and(|ext| ext.eq_ignore_ascii_case("lrc"))
+    sidecar_priority(path) != u8::MAX
+}
+
+#[must_use]
+pub(crate) fn sidecar_priority(path: &Path) -> u8 {
+    match path.extension().and_then(|ext| ext.to_str()) {
+        Some(ext) if ext.eq_ignore_ascii_case("lrc") => 0,
+        Some(ext) if ext.eq_ignore_ascii_case("ttml") => 1,
+        Some(ext) if ext.eq_ignore_ascii_case("srt") => 2,
+        Some(ext) if ext.eq_ignore_ascii_case("txt") => 3,
+        _ => u8::MAX,
+    }
 }
 
 #[derive(Clone)]
@@ -645,8 +656,32 @@ fn read(path: PathBuf, embedded: bool) -> Result<Option<String>, LyricsError> {
 
 /// Files that are not UTF-8 are almost always Latin-1 or Windows-1252.
 fn decode(bytes: Vec<u8>) -> String {
+    if let Some(rest) = bytes.strip_prefix(&[0xFF, 0xFE]) {
+        return decode_utf16(rest, false);
+    }
+    if let Some(rest) = bytes.strip_prefix(&[0xFE, 0xFF]) {
+        return decode_utf16(rest, true);
+    }
     String::from_utf8(bytes)
         .unwrap_or_else(|err| err.into_bytes().into_iter().map(char::from).collect())
+}
+
+fn decode_utf16(bytes: &[u8], big_endian: bool) -> String {
+    let (chunks, rest) = bytes.as_chunks::<2>();
+    let units = chunks.iter().map(|&[first, second]| {
+        let pair = [first, second];
+        if big_endian {
+            u16::from_be_bytes(pair)
+        } else {
+            u16::from_le_bytes(pair)
+        }
+    });
+    let mut out = String::with_capacity(bytes.len());
+    out.extend(char::decode_utf16(units).map(|character| character.unwrap_or('\u{FFFD}')));
+    if !rest.is_empty() {
+        out.push('\u{FFFD}');
+    }
+    out
 }
 
 #[cfg(test)]
@@ -662,11 +697,27 @@ mod tests {
     use crate::testing::{TempDir, put, scan};
 
     #[test]
-    fn sidecars_are_lrc_files_and_latin1_is_decoded() {
-        assert!(is_sidecar(Path::new("a/Song.LRC")) && is_sidecar(Path::new("b.lrc")));
-        assert!(!is_sidecar(Path::new("a/song.txt")) && !is_sidecar(Path::new("lrc")));
+    fn sidecars_accept_four_formats_in_priority_order_and_latin1_is_decoded() {
+        for (file, priority) in [
+            ("a/Song.LRC", 0),
+            ("b.ttml", 1),
+            ("c.SRT", 2),
+            ("d.txt", 3),
+            ("e.TXT", 3),
+        ] {
+            let path = Path::new(file);
+            assert!(is_sidecar(path), "{file}");
+            assert_eq!(sidecar_priority(path), priority, "{file}");
+        }
+        assert!(!is_sidecar(Path::new("a/song.vtt")) && !is_sidecar(Path::new("lrc")));
         assert_eq!(decode("Coração".as_bytes().to_vec()), "Coração");
         assert_eq!(decode(b"Cora\xe7\xe3o".to_vec()), "Coração");
+        let mut little = vec![0xFF, 0xFE];
+        little.extend("Coração".encode_utf16().flat_map(u16::to_le_bytes));
+        assert_eq!(decode(little), "Coração");
+        let mut big = vec![0xFE, 0xFF];
+        big.extend("Coração".encode_utf16().flat_map(u16::to_be_bytes));
+        assert_eq!(decode(big), "Coração");
     }
 
     struct Fixture {
@@ -1111,5 +1162,76 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(rows, 0);
+    }
+
+    #[tokio::test]
+    async fn sidecar_formats_are_served_and_lrc_wins_over_the_others() {
+        let fixture = fixture().await;
+        let root: String = sqlx::query_scalar("SELECT root_path FROM libraries")
+            .fetch_one(fixture.state.db().pool())
+            .await
+            .unwrap();
+        let dir = Path::new(&root);
+        let id = fixture.state.libraries().list().await.unwrap()[0].id;
+        let library = fixture.state.libraries().get(id).await.unwrap();
+        let lyrics = || {
+            fixture
+                .state
+                .lyrics()
+                .lyrics(Some(fixture.user), fixture.track)
+        };
+
+        std::fs::write(dir.join("a.txt"), "From txt\n\nSecond").unwrap();
+        scan(fixture.state.db(), &library).await;
+        assert_eq!(
+            lyrics().await.unwrap().unwrap().text,
+            LyricsText::Plain {
+                lines: vec!["From txt".to_owned(), String::new(), "Second".to_owned()]
+            }
+        );
+
+        std::fs::write(
+            dir.join("a.srt"),
+            "1\n00:00:01,000 --> 00:00:03,000\nFrom srt\n",
+        )
+        .unwrap();
+        scan(fixture.state.db(), &library).await;
+        assert_eq!(
+            lyrics().await.unwrap().unwrap().text,
+            LyricsText::Synced {
+                lines: vec![claveso_protocol::SyncedLine {
+                    start_ms: 1_000,
+                    text: "From srt".to_owned(),
+                }]
+            }
+        );
+
+        std::fs::write(
+            dir.join("a.ttml"),
+            "<tt><body><p begin=\"00:00:02.000\">From ttml</p></body></tt>",
+        )
+        .unwrap();
+        scan(fixture.state.db(), &library).await;
+        assert_eq!(
+            lyrics().await.unwrap().unwrap().text,
+            LyricsText::Synced {
+                lines: vec![claveso_protocol::SyncedLine {
+                    start_ms: 2_000,
+                    text: "From ttml".to_owned(),
+                }]
+            }
+        );
+
+        std::fs::write(dir.join("a.lrc"), "[00:03.00]From lrc\n").unwrap();
+        scan(fixture.state.db(), &library).await;
+        assert_eq!(
+            lyrics().await.unwrap().unwrap().text,
+            LyricsText::Synced {
+                lines: vec![claveso_protocol::SyncedLine {
+                    start_ms: 3_000,
+                    text: "From lrc".to_owned(),
+                }]
+            }
+        );
     }
 }

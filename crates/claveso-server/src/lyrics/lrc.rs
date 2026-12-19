@@ -5,9 +5,9 @@ const ID_TAGS: [&str; 11] = [
 ];
 
 pub const MAX_INPUT_BYTES: usize = 512 * 1024;
-const MAX_LINES: usize = 10_000;
+pub(crate) const MAX_LINES: usize = 10_000;
 const MAX_STAMPS_PER_LINE: usize = 100;
-const MAX_OUTPUT_BYTES: usize = 1024 * 1024;
+pub(crate) const MAX_OUTPUT_BYTES: usize = 1024 * 1024;
 /// `mmmm:ss.xxx`, the longest stamp `time_ms` accepts.
 const MAX_STAMP_LEN: usize = 11;
 

@@ -53,8 +53,8 @@ server admin (`/admin`) and your own account (`/account`).
   from tags, libraries, play history, skips, favorites and dates.
 - **Autoplay.** Picks tracks for a seed track or artist from what the user can play, using similar
   artists and tracks, genres, favorites and listening history, and appends them to the Connect queue.
-- **Lyrics.** Synced and plain lyrics from `.lrc` sidecars and embedded tags, with remote lyrics as
-  a fallback.
+- **Lyrics.** Synced and plain lyrics from `.lrc`, `.ttml`, `.srt` and `.txt` sidecars and
+  embedded tags, with remote lyrics as a fallback.
 - **Audio analysis.** Loudness normalization and waveforms are computed in the background.
 - **Connectors.** ListenBrainz and Last.fm for scrobbling and now playing, LRCLIB for lyrics,
   ListenBrainz and Last.fm for metadata, similar artists, similar tracks and top tracks, and Deezer

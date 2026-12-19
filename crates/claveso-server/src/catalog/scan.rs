@@ -846,7 +846,19 @@ impl Walked {
                 covers.insert(PathBuf::from(folder), (*rank, cover.clone()));
             }
             for sidecar in &entry.row.sidecars {
-                sidecars_by_stem.insert(without_extension(sidecar), sidecar.clone());
+                let stem = without_extension(sidecar);
+                let replace = sidecars_by_stem.get(&stem).is_none_or(|current: &String| {
+                    (
+                        lyrics::sidecar_priority(Path::new(sidecar)),
+                        sidecar.as_str(),
+                    ) < (
+                        lyrics::sidecar_priority(Path::new(current)),
+                        current.as_str(),
+                    )
+                });
+                if replace {
+                    sidecars_by_stem.insert(stem, sidecar.clone());
+                }
             }
         }
         Self {

@@ -688,7 +688,7 @@ pub async fn get_track_waveform(
     path = "/api/v1/tracks/{id}/lyrics",
     operation_id = "getTrackLyrics",
     summary = "Get a track's lyrics",
-    description = "From an `.lrc` file named after the audio file, else from its tags, else the cached remote result. LRC timings make them `synced`; anything else is `plain`. This never calls an external service.",
+    description = "From a sidecar named after the audio file (`.lrc`, `.ttml`, `.srt` or `.txt`, in that order), else from its tags, else the cached remote result. LRC, TTML and SRT timings make them `synced`; anything else is `plain`. This never calls an external service.",
     tag = "catalog",
     security(("bearer_auth" = [])),
     params(("id" = Id, Path, description = "Track id")),
