@@ -19,6 +19,9 @@ fn caller(user: &AuthUser) -> UserRef {
 }
 
 fn jam_error(err: &JamError) -> HttpError {
+    if let JamError::TooManyInvitations(wait) = err {
+        return HttpError::too_many_requests(*wait);
+    }
     let status = match err {
         JamError::NotOwner => StatusCode::FORBIDDEN,
         JamError::SelfInvite | JamError::OwnerRole => StatusCode::UNPROCESSABLE_ENTITY,
@@ -29,6 +32,7 @@ fn jam_error(err: &JamError) -> HttpError {
             StatusCode::NOT_FOUND
         }
         JamError::InvitationGone => StatusCode::GONE,
+        JamError::TooManyInvitations(_) => StatusCode::TOO_MANY_REQUESTS,
         JamError::Internal => StatusCode::INTERNAL_SERVER_ERROR,
     };
     HttpError::new(status, err.code(), err.to_string())
@@ -45,7 +49,7 @@ fn done(result: Result<(), JamError>) -> Result<StatusCode, HttpError> {
     path = "/api/v1/session/invitations",
     operation_id = "inviteToSession",
     summary = "Invite another user to the user's session",
-    description = "Starts a Jam. Only the session owner invites; the invitation lasts 15 minutes and the invited user's devices get an `invitations` frame.",
+    description = "Starts a Jam. Only the session owner invites; the invitation lasts 15 minutes and the invited user's devices get an `invitations` frame. An unknown username gets the same response.",
     tag = "connect",
     security(("bearer_auth" = [])),
     request_body = InviteRequest,
@@ -54,9 +58,10 @@ fn done(result: Result<(), JamError>) -> Result<StatusCode, HttpError> {
         (status = 400, description = "Malformed body", body = ApiErrorResponse),
         (status = 401, description = "Missing, invalid or revoked token", body = ApiErrorResponse),
         (status = 403, description = "The user is a guest in another user's session", body = ApiErrorResponse),
-        (status = 404, description = "No user with that name", body = ApiErrorResponse),
+        (status = 404, description = "Not a possible username", body = ApiErrorResponse),
         (status = 409, description = "Already in the session", body = ApiErrorResponse),
-        (status = 422, description = "Inviting oneself, or as owner", body = ApiErrorResponse)
+        (status = 422, description = "Inviting oneself, or as owner", body = ApiErrorResponse),
+        (status = 429, description = "Too many invitations; see `Retry-After`", body = ApiErrorResponse)
     )
 )]
 pub async fn invite(

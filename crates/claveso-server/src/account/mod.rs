@@ -108,6 +108,11 @@ async fn rename_user(
     user: SignedIn,
     Form(form): Form<UsernameForm>,
 ) -> Response {
+    let account = user.user.user_id.to_string();
+    if let Err(message) = account_limit(&state, user.i18n, SignInChannel::Rename, &account) {
+        let status = StatusCode::TOO_MANY_REQUESTS;
+        return overview_page(&state, &user, form.username, Some((status, message))).await;
+    }
     match state
         .auth()
         .rename_user(user.user.user_id, &form.username)
@@ -116,7 +121,8 @@ async fn rename_user(
         Ok(_) => Redirect::to("/account").into_response(),
         Err(err @ (AuthError::InvalidUsername | AuthError::UsernameTaken(_))) => {
             let message = auth_error(user.i18n, &err);
-            overview_page(&state, &user, form.username, Some(message)).await
+            let status = StatusCode::UNPROCESSABLE_ENTITY;
+            overview_page(&state, &user, form.username, Some((status, message))).await
         }
         Err(err) => HttpError::from(err).into_response(),
     }
@@ -126,7 +132,7 @@ async fn overview_page(
     state: &AppState,
     user: &SignedIn,
     username: String,
-    error: Option<String>,
+    error: Option<(StatusCode, String)>,
 ) -> Response {
     let found = tokio::try_join!(
         async {
@@ -155,10 +161,9 @@ async fn overview_page(
         Ok(found) => found,
         Err(err) => return err.into_response(),
     };
-    let status = if error.is_some() {
-        StatusCode::UNPROCESSABLE_ENTITY
-    } else {
-        StatusCode::OK
+    let (status, error) = match error {
+        Some((status, message)) => (status, Some(message)),
+        None => (StatusCode::OK, None),
     };
     render(
         status,
@@ -775,6 +780,29 @@ mod tests {
         let (status, headers, _) = send(&app, anonymous).await;
         assert_eq!(status, StatusCode::SEE_OTHER);
         assert!(location(&headers).starts_with("/sign-in"));
+    }
+
+    #[tokio::test]
+    async fn rename_attempts_are_rate_limited() {
+        let (app, state, cookie) = signed_in(Config::default()).await;
+        let me = Some(cookie.as_str());
+        state
+            .auth()
+            .create_user("bob", "password", false)
+            .await
+            .unwrap();
+        let rename = |body: &str| send(&app, post_form("/account/username", body, me));
+        let quota = state.settings().current().auth.sign_in_attempts_per_minute;
+        for _ in 0..quota.get() {
+            let (status, _, _) = rename("username=bob").await;
+            assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+        }
+        for body in ["username=bob", "username=free"] {
+            let (status, _, html) = rename(body).await;
+            assert_eq!(status, StatusCode::TOO_MANY_REQUESTS, "{body}");
+            assert!(html.contains("Too many attempts"), "{html}");
+            assert!(!html.contains("is taken"), "{html}");
+        }
     }
 
     #[tokio::test]

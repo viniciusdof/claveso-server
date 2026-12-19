@@ -597,13 +597,21 @@ impl ConnectorsService {
         })
     }
 
-    fn observe<T>(&self, connector_id: &str, outcome: Outcome<T>) -> Outcome<T> {
-        match &outcome {
-            Outcome::RetryLater { after_secs } => self.0.gate.cool_down(connector_id, *after_secs),
-            Outcome::Failed { reason } => self.0.gate.note_error(connector_id, reason),
-            Outcome::Found(_) | Outcome::NotFound | Outcome::Unauthorized => {}
+    fn observe<T>(&self, cx: &ConnectorHost, outcome: Outcome<T>) -> Outcome<T> {
+        let id = cx.connector_id.as_str();
+        match outcome {
+            Outcome::RetryLater { after_secs } => {
+                let after_secs = after_secs.min(gate::MAX_RETRY_AFTER_SECS);
+                let host = cx.last_host.lock().unwrap_or_else(PoisonError::into_inner);
+                self.0.gate.cool_down(id, host.as_deref(), after_secs);
+                Outcome::RetryLater { after_secs }
+            }
+            Outcome::Failed { reason } => {
+                self.0.gate.note_error(id, &reason);
+                Outcome::Failed { reason }
+            }
+            outcome => outcome,
         }
-        outcome
     }
 
     /// Enables or disables one connector.
@@ -892,7 +900,7 @@ impl ConnectorsService {
             .ok_or(ConnectorsError::NotTokenAccount)?;
         let cx = self.host(id, "account");
         let outcome = linker.validate_token(&cx, token).await;
-        let outcome = self.observe(id, outcome);
+        let outcome = self.observe(&cx, outcome);
         let remote = match outcome {
             Outcome::Found(value) => value,
             Outcome::Unauthorized => {
@@ -1125,7 +1133,7 @@ impl ConnectorsService {
             capability = "listens"
         );
         let outcome = sink.submit(&cx, account, listens).instrument(span).await;
-        Ok(self.observe(connector_id, outcome))
+        Ok(self.observe(&cx, outcome))
     }
 
     /// Reports one track start through the connector's [`claveso_connector::ListenSink`], best effort.
@@ -1151,7 +1159,7 @@ impl ConnectorsService {
             .now_playing(&cx, account, now_playing)
             .instrument(span)
             .await;
-        Ok(self.observe(connector_id, outcome))
+        Ok(self.observe(&cx, outcome))
     }
 
     /// Enabled lyrics sources, in the admin-configured order.
@@ -1193,7 +1201,7 @@ impl ConnectorsService {
             capability = "artist_metadata"
         );
         let outcome = source.artist(&cx, query).instrument(span).await;
-        Ok(self.observe(connector_id, outcome))
+        Ok(self.observe(&cx, outcome))
     }
 
     /// Looks up an album through one metadata source.
@@ -1215,7 +1223,7 @@ impl ConnectorsService {
             capability = "album_metadata"
         );
         let outcome = source.album(&cx, query).instrument(span).await;
-        Ok(self.observe(connector_id, outcome))
+        Ok(self.observe(&cx, outcome))
     }
 
     /// Looks up album artwork candidates through one source.
@@ -1237,7 +1245,7 @@ impl ConnectorsService {
             capability = "artwork"
         );
         let outcome = source.album_artwork(&cx, query).instrument(span).await;
-        Ok(self.observe(connector_id, outcome))
+        Ok(self.observe(&cx, outcome))
     }
 
     #[tracing::instrument(skip_all, fields(connector = connector_id))]
@@ -1258,7 +1266,7 @@ impl ConnectorsService {
             capability = "artist_artwork"
         );
         let outcome = source.artist_images(&cx, query).instrument(span).await;
-        Ok(self.observe(connector_id, outcome))
+        Ok(self.observe(&cx, outcome))
     }
 
     /// Downloads a URL a connector returned, through the same network gate.
@@ -1325,7 +1333,7 @@ impl ConnectorsService {
             capability = "lyrics"
         );
         let outcome = source.search(&cx, query).instrument(span).await;
-        Ok(self.observe(connector_id, outcome))
+        Ok(self.observe(&cx, outcome))
     }
 
     /// Fetches one lyrics candidate from a source.
@@ -1347,7 +1355,7 @@ impl ConnectorsService {
             capability = "lyrics"
         );
         let outcome = source.fetch(&cx, remote_id).instrument(span).await;
-        Ok(self.observe(connector_id, outcome))
+        Ok(self.observe(&cx, outcome))
     }
 
     /// Builds the OAuth URL for a user.
@@ -1418,7 +1426,7 @@ impl ConnectorsService {
             .ok_or(ConnectorsError::NotOAuthAccount)?;
         let cx = self.host(id, "account");
         let outcome = linker.complete_oauth(&cx, code).await;
-        let outcome = self.observe(id, outcome);
+        let outcome = self.observe(&cx, outcome);
         let remote = match outcome {
             Outcome::Found(value) => value,
             Outcome::Unauthorized => {
@@ -1466,6 +1474,7 @@ impl ConnectorsService {
             capability,
             config,
             secrets,
+            last_host: Mutex::default(),
         }
     }
 
@@ -1503,6 +1512,7 @@ struct ConnectorHost {
     capability: &'static str,
     config: Value,
     secrets: Arc<HashMap<String, String>>,
+    last_host: Mutex<Option<String>>,
 }
 
 #[async_trait]
@@ -1512,6 +1522,12 @@ impl Host for ConnectorHost {
         let Some(entry) = snapshot.get(&self.connector_id) else {
             return failed("connector is not registered");
         };
+        *self
+            .last_host
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = reqwest::Url::parse(&request.url)
+            .ok()
+            .and_then(|url| url.host_str().map(str::to_owned));
         let span = tracing::info_span!(
             "connector.call",
             connector = %self.connector_id,
@@ -2228,6 +2244,28 @@ mod tests {
                 .is_some(),
             "the connector must cool down after RetryLater"
         );
+    }
+
+    #[tokio::test]
+    async fn a_throttled_call_pauses_only_the_last_host_it_used() {
+        let (app, state, _dir, cookie) = signed_in_state().await;
+        enable(&app, &cookie).await;
+        let service = state.connectors();
+        let answer = Outcome::Found(HttpResponse {
+            status: 200,
+            headers: Vec::new(),
+            body: Vec::new(),
+        });
+        service.0.gate.script(vec![answer.clone(), answer]);
+        let cx = service.host("fake", "listens");
+        for url in ["https://cdn.example.com/a", "https://api.example.com/b"] {
+            let response = cx.http(HttpRequest::get(url)).await;
+            assert!(matches!(response, Outcome::Found(_)), "{response:?}");
+        }
+        let _ = service.observe(&cx, Outcome::<()>::RetryLater { after_secs: 60 });
+        let gate = &service.0.gate;
+        assert!(gate.cooldown("fake", "api.example.com").is_some());
+        assert!(gate.cooldown("fake", "cdn.example.com").is_none());
     }
 
     #[tokio::test]

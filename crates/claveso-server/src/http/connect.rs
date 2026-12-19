@@ -1005,6 +1005,33 @@ mod tests {
         assert!(matches!(seen, ServerMessage::Devices { .. }));
     }
 
+    #[tokio::test]
+    async fn invitations_do_not_reveal_usernames_and_are_rate_limited() {
+        let h = household().await;
+        let invitations = "/api/v1/session/invitations";
+        let invite = async |username: &str| {
+            let body = serde_json::json!({ "username": username, "role": "controller" });
+            rest(&h, "POST", invitations, &h.alice, Some(body)).await
+        };
+        for username in ["BOB", "Nobody", "nobody"] {
+            let (status, body) = invite(username).await;
+            assert_eq!(status, 201, "{body}");
+            assert_eq!(body["data"]["to"], username);
+        }
+        let (_, body) = rest(&h, "GET", invitations, &h.alice, None).await;
+        let sent = body["data"]["sent"].as_array().unwrap();
+        assert_eq!(sent.len(), 2, "a repeated name replaces its invitation");
+
+        let mut statuses = Vec::new();
+        for _ in 0..10 {
+            statuses.push(invite("bob").await.0);
+        }
+        assert_eq!(statuses.last(), Some(&429), "{statuses:?}");
+        let body = serde_json::json!({ "username": "alice", "role": "controller" });
+        let (status, _) = rest(&h, "POST", invitations, &h.bob, Some(body)).await;
+        assert_eq!(status, 201, "each user has their own quota");
+    }
+
     /// Bob joins Alice's session after the invitation's error cases.
     async fn join_as_contributor(h: &Household, laptop: &mut Ws) -> ServerMessage {
         let invite = |username: &str, role: &str| {
@@ -1015,7 +1042,7 @@ mod tests {
         for (body, status) in [
             (invite("alice", "controller"), 422),
             (invite("bob", "owner"), 422),
-            (invite("nobody", "controller"), 404),
+            (invite(" ", "controller"), 404),
         ] {
             assert_eq!(rest(h, "POST", invitations, &h.alice, body).await.0, status);
         }

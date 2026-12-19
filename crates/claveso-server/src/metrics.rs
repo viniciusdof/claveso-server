@@ -11,10 +11,17 @@ pub enum SignInChannel {
     Web,
     Setup,
     PasswordChange,
+    Rename,
 }
 
 impl SignInChannel {
-    pub const ALL: [Self; 4] = [Self::Api, Self::Web, Self::Setup, Self::PasswordChange];
+    pub const ALL: [Self; 5] = [
+        Self::Api,
+        Self::Web,
+        Self::Setup,
+        Self::PasswordChange,
+        Self::Rename,
+    ];
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -593,6 +600,7 @@ impl Metrics {
             SignInChannel::Web => "web",
             SignInChannel::Setup => "setup",
             SignInChannel::PasswordChange => "password_change",
+            SignInChannel::Rename => "rename",
         };
         let outcome = match outcome {
             SignInOutcome::Success => "success",

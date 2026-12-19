@@ -516,7 +516,7 @@ impl Client {
     ///
     /// # Errors
     ///
-    /// [`SdkError::NotFound`] for an unknown username, [`SdkError::Api`] with 403 when the user is a guest elsewhere.
+    /// [`SdkError::RateLimited`] after too many, [`SdkError::Api`] with 403 when the user is a guest elsewhere. An unknown username is not an error.
     pub async fn invite(&self, username: &str, role: MemberRole) -> Result<Invitation, SdkError> {
         let body = InviteRequest {
             username: username.to_owned(),

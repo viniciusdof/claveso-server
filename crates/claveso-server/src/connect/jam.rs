@@ -23,6 +23,9 @@ pub enum JamError {
     #[error("no user with that name")]
     UnknownUser,
 
+    #[error("too many invitations")]
+    TooManyInvitations(std::time::Duration),
+
     #[error("invitation not found")]
     InvitationNotFound,
 
@@ -49,6 +52,7 @@ impl JamError {
             Self::AlreadyMember(_) => "already_member",
             Self::NotMember => "not_member",
             Self::UnknownUser => "unknown_user",
+            Self::TooManyInvitations(_) => "rate_limited",
             Self::InvitationNotFound => "not_found",
             Self::InvitationGone => "invitation_gone",
             Self::HostingJam => "hosting_jam",

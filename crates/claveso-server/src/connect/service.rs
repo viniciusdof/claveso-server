@@ -1,5 +1,6 @@
 use std::collections::{BTreeMap, HashMap};
 use std::future::Future;
+use std::num::NonZeroU32;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
@@ -9,6 +10,8 @@ use claveso_protocol::{
     ConnectDevice, DeviceStatus, Id, Invitation, Invitations, MemberRole, Playback, ServerMessage,
     SessionCommand, SessionMember, SessionState,
 };
+use governor::clock::{Clock as _, DefaultClock};
+use governor::{DefaultKeyedRateLimiter, Quota, RateLimiter};
 use tokio::sync::{broadcast, watch};
 use tokio_util::sync::{CancellationToken, WaitForCancellationFuture};
 use tokio_util::task::TaskTracker;
@@ -16,7 +19,7 @@ use tokio_util::task::task_tracker::TrackedFuture;
 
 use super::jam::{self, JamError};
 use super::machine::{self, CommandError, Context};
-use crate::auth::AuthService;
+use crate::auth::{AuthService, valid_username};
 use crate::catalog::CatalogService;
 use crate::db::now_ms;
 use crate::metrics::Metrics;
@@ -24,6 +27,7 @@ use crate::settings::SettingsService;
 
 const UPDATE_BUFFER: usize = 64;
 const STARTED_BUFFER: usize = 64;
+const INVITES_PER_MINUTE: NonZeroU32 = NonZeroU32::new(10).unwrap();
 /// A socket stuck sending to a frozen client must not hold up shutdown.
 const SHUTDOWN_WAIT: Duration = Duration::from_secs(3);
 pub const INVITATION_TTL: Duration = Duration::from_mins(15);
@@ -41,6 +45,7 @@ struct Inner {
     cancel: CancellationToken,
     tasks: TaskTracker,
     open: Mutex<OpenSockets>,
+    invites: DefaultKeyedRateLimiter<Id>,
 }
 
 #[derive(Default)]
@@ -181,6 +186,7 @@ impl ConnectService {
             cancel: CancellationToken::new(),
             tasks: TaskTracker::new(),
             open: Mutex::new(OpenSockets::default()),
+            invites: RateLimiter::keyed(Quota::per_minute(INVITES_PER_MINUTE)),
         }))
     }
 
@@ -505,19 +511,18 @@ impl ConnectService {
         username: &str,
         role: MemberRole,
     ) -> Result<Invitation, JamError> {
-        let found = self
-            .0
-            .auth
-            .find_user(username)
-            .await
-            .map_err(|err| {
-                tracing::error!(error = %err, "cannot look up the invited user");
-                JamError::Internal
-            })?
-            .ok_or(JamError::UnknownUser)?;
+        let username = valid_username(username).map_err(|_| JamError::UnknownUser)?;
+        self.0.invites.check_key(&actor.user_id).map_err(|until| {
+            let wait = until.wait_time_from(DefaultClock::default().now());
+            JamError::TooManyInvitations(wait)
+        })?;
+        let found = self.0.auth.find_user(username).await.map_err(|err| {
+            tracing::error!(error = %err, "cannot look up the invited user");
+            JamError::Internal
+        })?;
         let invitee = SessionMember {
-            user_id: Id::from(found.0),
-            username: found.1,
+            user_id: found.map_or_else(new_id, |(id, _)| Id::from(id)),
+            username: username.to_owned(),
             role,
         };
         let result = self.world().invite(actor, invitee, now_ms());
@@ -1197,8 +1202,11 @@ impl World {
         let state = &self.sessions[&session_id].state;
         jam::check_invite(state, actor.user_id, &invitee)?;
         self.prune(now);
-        self.invitations
-            .retain(|i| !(i.invitation.session_id == session_id && i.to == invitee.user_id));
+        self.invitations.retain(|i| {
+            i.invitation.session_id != session_id
+                || (i.to != invitee.user_id
+                    && !i.invitation.to.eq_ignore_ascii_case(&invitee.username))
+        });
         let invitation = Invitation {
             id: new_id(),
             session_id,

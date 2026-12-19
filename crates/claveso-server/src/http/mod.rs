@@ -20,8 +20,9 @@ pub mod streaming;
 use std::time::Duration;
 
 use axum::extract::DefaultBodyLimit;
-use axum::http::HeaderValue;
+use axum::http::{HeaderValue, header};
 use axum::middleware;
+use axum::response::Response;
 use axum::routing::get;
 use axum::{Json, Router};
 use claveso_protocol::{AlbumSort, ApiError, ApiErrorResponse, FavoriteKind, FieldError};
@@ -185,7 +186,20 @@ fn build_router_with(state: AppState, request_timeout: Duration) -> Result<Route
             CompressionLayer::new()
                 .compress_when(DefaultPredicate::new().and(NotForContentType::const_new("audio/"))),
         )
-        .layer(cors))
+        .layer(cors)
+        .layer(middleware::map_response(security_headers)))
+}
+
+async fn security_headers(mut response: Response) -> Response {
+    let headers = response.headers_mut();
+    for (name, value) in [
+        (header::CONTENT_SECURITY_POLICY, "frame-ancestors 'none'"),
+        (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+        (header::REFERRER_POLICY, "same-origin"),
+    ] {
+        headers.insert(name, HeaderValue::from_static(value));
+    }
+    response
 }
 
 fn build_cors_layer(allowed_origins: &[String]) -> Result<CorsLayer, ServerError> {
@@ -216,7 +230,7 @@ fn build_cors_layer(allowed_origins: &[String]) -> Result<CorsLayer, ServerError
 #[cfg(test)]
 mod tests {
     use axum::body::Body;
-    use axum::http::{Request, StatusCode, header};
+    use axum::http::{Request, StatusCode};
     use claveso_protocol::{
         API_VERSION, ApiErrorResponse, ApiResponse, CONNECT_PROTOCOL_VERSION, HealthResponse,
         HealthStatus, ServerInfo,
@@ -240,6 +254,23 @@ mod tests {
     async fn json_body<T: serde::de::DeserializeOwned>(response: axum::response::Response) -> T {
         let bytes = response.into_body().collect().await.unwrap().to_bytes();
         serde_json::from_slice(&bytes).unwrap()
+    }
+
+    #[tokio::test]
+    async fn every_response_carries_the_security_headers() {
+        let app = build_router(test_state(Config::default()).await).unwrap();
+        for uri in ["/setup", "/api/v1/info", "/api/v1/me", "/missing"] {
+            let request = Request::get(uri).body(Body::empty()).unwrap();
+            let response = app.clone().oneshot(request).await.unwrap();
+            let headers = response.headers();
+            assert_eq!(
+                headers[header::CONTENT_SECURITY_POLICY],
+                "frame-ancestors 'none'",
+                "{uri}"
+            );
+            assert_eq!(headers[header::X_CONTENT_TYPE_OPTIONS], "nosniff", "{uri}");
+            assert_eq!(headers[header::REFERRER_POLICY], "same-origin", "{uri}");
+        }
     }
 
     #[tokio::test]

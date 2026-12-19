@@ -17,6 +17,8 @@ const MAX_BODY_BYTES: usize = 2 * 1024 * 1024;
 const FAILURES_TO_OPEN: u32 = 5;
 const OPEN_FOR: Duration = Duration::from_secs(60);
 const DEFAULT_RETRY_AFTER_SECS: u64 = 30;
+pub(super) const MAX_RETRY_AFTER_SECS: u64 = 24 * 60 * 60;
+const COOLDOWN_ROUNDING: Duration = Duration::from_secs(2);
 
 const FORBIDDEN_HEADERS: [&str; 6] = [
     "host",
@@ -44,7 +46,7 @@ pub struct GateHealth {
 #[derive(Debug, Default)]
 struct State {
     last_request: Option<Instant>,
-    cooldown_until: Option<Instant>,
+    cooldowns: HashMap<Option<String>, Instant>,
     open_until: Option<Instant>,
     health: GateHealth,
 }
@@ -97,9 +99,12 @@ impl NetworkGate {
                 let mut health = state.health.clone();
                 let now = Instant::now();
                 if let Some(until) = state
-                    .cooldown_until
+                    .cooldowns
+                    .values()
+                    .copied()
+                    .chain(state.open_until)
                     .filter(|until| *until > now)
-                    .or_else(|| state.open_until.filter(|until| *until > now))
+                    .max()
                 {
                     health.cooldown_until_ms = Some(now_ms() + delta_ms(until - now));
                 }
@@ -146,18 +151,20 @@ impl NetworkGate {
             Ok(url) => url,
             Err(reason) => return refused(reason),
         };
+        let host = url.host_str().unwrap_or_default().to_owned();
 
         loop {
             let wait = {
                 let mut states = self.states.lock().unwrap_or_else(PoisonError::into_inner);
                 let state = states.entry(connector_id.to_owned()).or_default();
                 let now = Instant::now();
-                if let Some(until) = state.cooldown_until.filter(|until| *until > now) {
-                    return Outcome::RetryLater {
-                        after_secs: delta_secs(until - now),
-                    };
-                }
-                if let Some(until) = state.open_until.filter(|until| *until > now) {
+                let blocked = [None, Some(host.clone())]
+                    .iter()
+                    .filter_map(|key| state.cooldowns.get(key).copied())
+                    .chain(state.open_until)
+                    .filter(|until| *until > now)
+                    .max();
+                if let Some(until) = blocked {
                     return Outcome::RetryLater {
                         after_secs: delta_secs(until - now),
                     };
@@ -175,7 +182,6 @@ impl NetworkGate {
                 break;
             }
         }
-        let host = url.host_str().unwrap_or_default().to_owned();
         let port = url.port_or_known_default().unwrap_or(443);
         match resolve_public(&host, port).await {
             Ok(()) => {}
@@ -200,7 +206,7 @@ impl NetworkGate {
                 Outcome::Found(response)
             }
             Ok(Outcome::RetryLater { after_secs }) => {
-                self.cool_down(connector_id, after_secs);
+                self.cool_down(connector_id, Some(&host), after_secs);
                 Outcome::RetryLater { after_secs }
             }
             Ok(other) => other,
@@ -241,11 +247,26 @@ impl NetworkGate {
         state.health.last_error_ms = Some(now_ms());
     }
 
-    pub(crate) fn cool_down(&self, connector_id: &str, after_secs: u64) {
+    pub(crate) fn cool_down(&self, connector_id: &str, host: Option<&str>, after_secs: u64) {
+        let now = Instant::now();
+        let until = now + Duration::from_secs(after_secs.min(MAX_RETRY_AFTER_SECS));
         let mut states = self.states.lock().unwrap_or_else(PoisonError::into_inner);
         let state = states.entry(connector_id.to_owned()).or_default();
-        state.cooldown_until = Some(Instant::now() + Duration::from_secs(after_secs));
-        state.health.cooldown_until_ms = Some(now_ms() + delta_ms(Duration::from_secs(after_secs)));
+        state.cooldowns.retain(|_, until| *until > now);
+        let running = state
+            .cooldowns
+            .entry(host.map(str::to_owned))
+            .or_insert(until);
+        if until > *running + COOLDOWN_ROUNDING {
+            *running = until;
+        }
+    }
+
+    #[cfg(test)]
+    pub fn cooldown(&self, connector_id: &str, host: &str) -> Option<Instant> {
+        let states = self.states.lock().unwrap_or_else(PoisonError::into_inner);
+        let cooldowns = &states.get(connector_id)?.cooldowns;
+        cooldowns.get(&Some(host.to_owned())).copied()
     }
 }
 
@@ -388,7 +409,8 @@ async fn send(
             .get(reqwest::header::RETRY_AFTER)
             .and_then(|value| value.to_str().ok())
             .and_then(|value| value.parse().ok())
-            .unwrap_or(DEFAULT_RETRY_AFTER_SECS);
+            .unwrap_or(DEFAULT_RETRY_AFTER_SECS)
+            .min(MAX_RETRY_AFTER_SECS);
         return Ok(Outcome::RetryLater { after_secs });
     }
     let mut response_headers = Vec::new();
@@ -746,7 +768,7 @@ mod tests {
     #[tokio::test]
     async fn a_cooldown_refuses_requests_until_it_ends() {
         let gate = NetworkGate::new(true);
-        gate.cool_down("fake", 30);
+        gate.cool_down("fake", None, 30);
         let Outcome::RetryLater { after_secs } = gate
             .request("fake", &hosts(), SPACING, true, request())
             .await
@@ -755,5 +777,40 @@ mod tests {
         };
         assert!((1..=30).contains(&after_secs), "{after_secs}");
         assert!(gate.health("other").cooldown_until_ms.is_none());
+    }
+
+    #[tokio::test]
+    async fn a_cooldown_covers_only_its_host_and_grows_only_for_a_longer_wait() {
+        let gate = NetworkGate::new(true);
+        let blocked = |host: &str| gate.cooldown("fake", host);
+        gate.cool_down("fake", Some("cdn.music.example"), 30);
+        assert_eq!(blocked("api.example.com"), None);
+        let until = blocked("cdn.music.example").unwrap();
+        for shorter_or_rounded in [5, 31] {
+            gate.cool_down("fake", Some("cdn.music.example"), shorter_or_rounded);
+            assert_eq!(blocked("cdn.music.example"), Some(until));
+        }
+        gate.cool_down("fake", Some("cdn.music.example"), 3600);
+        assert!(blocked("cdn.music.example").unwrap() > until + Duration::from_mins(50));
+
+        let get = |url: &str| HttpRequest::get(url);
+        let cdn = get("https://cdn.music.example/a.jpg");
+        assert!(matches!(
+            gate.request("fake", &hosts(), SPACING, true, cdn).await,
+            Outcome::RetryLater { .. }
+        ));
+    }
+
+    #[tokio::test]
+    async fn an_absurd_retry_after_is_clamped() {
+        let gate = NetworkGate::new(true);
+        gate.cool_down("fake", None, u64::MAX);
+        let Outcome::RetryLater { after_secs } = gate
+            .request("fake", &hosts(), SPACING, true, request())
+            .await
+        else {
+            panic!("expected the cooldown to refuse the request");
+        };
+        assert!(after_secs <= MAX_RETRY_AFTER_SECS, "{after_secs}");
     }
 }

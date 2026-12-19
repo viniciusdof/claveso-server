@@ -98,7 +98,7 @@ fn valid_device_name(name: &str) -> Result<&str, AuthError> {
     Ok(name)
 }
 
-fn valid_username(username: &str) -> Result<&str, AuthError> {
+pub(crate) fn valid_username(username: &str) -> Result<&str, AuthError> {
     let username = username.trim();
     if username.is_empty() || username.chars().count() > MAX_USERNAME_CHARS {
         return Err(AuthError::InvalidUsername);

@@ -124,13 +124,18 @@ impl Secrets {
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
                 create_private_dir(data_dir)?;
                 let generated = random_bytes(KEY_BYTES)?;
-                match write_private(&path, &generated) {
-                    Ok(()) => generated,
-                    Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {
-                        std::fs::read(&path)?
+                let temporary = data_dir.join(format!("{KEY_FILE}.tmp"));
+                match std::fs::remove_file(&temporary) {
+                    Err(err) if err.kind() != std::io::ErrorKind::NotFound => {
+                        return Err(err.into());
                     }
-                    Err(err) => return Err(err.into()),
+                    _ => {}
                 }
+                write_private(&temporary, &generated)?;
+                std::fs::rename(&temporary, &path)?;
+                #[cfg(unix)]
+                std::fs::File::open(data_dir)?.sync_all()?;
+                generated
             }
             Err(err) => return Err(err.into()),
         };
@@ -307,7 +312,8 @@ fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
                 .open(path)?
         }
     };
-    file.write_all(bytes)
+    file.write_all(bytes)?;
+    file.sync_all()
 }
 
 /// Path of the key file, for diagnostics.
@@ -334,6 +340,31 @@ mod tests {
         assert!(secrets.decrypt(&blob, "other", Owner::User(1)).is_err());
         assert!(secrets.decrypt(&blob, "fake", Owner::User(2)).is_err());
         assert!(secrets.decrypt(&blob, "fake", Owner::Server).is_err());
+    }
+
+    #[test]
+    fn a_generated_key_survives_an_interrupted_write_and_is_private() {
+        let dir = crate::testing::TempDir::new();
+        let data = dir.join("data");
+        std::fs::create_dir_all(&data).unwrap();
+        let temporary = data.join("secret.key.tmp");
+        std::fs::write(&temporary, b"half").unwrap();
+
+        let first = Secrets::load(&data).unwrap();
+        assert!(!temporary.exists());
+        let key = std::fs::metadata(data.join(KEY_FILE)).unwrap();
+        assert_eq!(key.len(), KEY_BYTES as u64);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            assert_eq!(key.permissions().mode() & 0o777, 0o600);
+        }
+        let blob = first.encrypt(b"token", "fake", Owner::Server).unwrap();
+        let again = Secrets::load(&data).unwrap();
+        assert_eq!(
+            again.decrypt(&blob, "fake", Owner::Server).unwrap(),
+            b"token"
+        );
     }
 
     #[test]

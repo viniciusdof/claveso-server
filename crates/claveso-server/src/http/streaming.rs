@@ -6,6 +6,7 @@ use axum::response::Response;
 use claveso_protocol::{ApiErrorResponse, Id};
 use serde::Deserialize;
 use tower_http::services::ServeFile;
+use tower_http::services::fs::ServeFileSystemResponseBody;
 
 use crate::auth::AuthUser;
 use crate::http::error::HttpError;
@@ -28,7 +29,7 @@ pub struct StreamQuery {
     path = "/api/v1/tracks/{id}/stream",
     operation_id = "streamTrack",
     summary = "Stream a track's original file or a live transcode",
-    description = "Without `profile`, the file as stored. Honors single `Range` requests, `If-None-Match` and `If-Modified-Since`; several ranges, or a range with `If-Range`, get the whole file. With `profile`, an FFmpeg transcode from `start_ms`, encoded at full speed into the disk cache and reused from there. While it is still encoding, `bytes=N-M` is answered as soon as those bytes exist (`Content-Range` ends in `/*` until the length is known), other single ranges once the encode ends, and no range streams the audio as it is encoded. `HEAD` returns only the headers and starts no transcoder.",
+    description = "Without `profile`, the file as stored. Honors single `Range` requests, `If-None-Match` and `If-Modified-Since`; several ranges, or a range whose `If-Range` no longer matches, get the whole file. With `profile`, an FFmpeg transcode from `start_ms`, encoded at full speed into the disk cache and reused from there. While it is still encoding, `bytes=N-M` is answered as soon as those bytes exist (`Content-Range` ends in `/*` until the length is known), other single ranges once the encode ends, and no range streams the audio as it is encoded. `HEAD` returns only the headers and starts no transcoder.",
     tag = "streaming",
     security(("bearer_auth" = [])),
     params(
@@ -52,15 +53,11 @@ pub async fn stream_track(
     user: AuthUser,
     id: Result<Path<Id>, PathRejection>,
     params: Result<Query<StreamQuery>, QueryRejection>,
-    mut request: Request,
+    request: Request,
 ) -> Result<Response, HttpError> {
     let Query(params) = params?;
     let track_id = id?.0.get();
     let viewer = crate::http::catalog::track_viewer(&state, &user, track_id).await;
-    // ServeFile ignores If-Range; a full response is always a valid answer to it.
-    if request.headers().contains_key(header::IF_RANGE) {
-        request.headers_mut().remove(header::RANGE);
-    }
     if let Some(profile) = params.profile.as_deref() {
         let profile = Profile::from_id(profile).ok_or_else(|| {
             HttpError::new(
@@ -86,9 +83,7 @@ pub async fn stream_track(
         .await
         .map_err(|err| HttpError::internal(&err))?
         .ok_or_else(|| HttpError::not_found("Track not found"))?;
-    let response = ServeFile::new(&file.path)
-        .ignore_multi_range_requests(true)
-        .try_call(request)
+    let response = serve_file(&file.path, request)
         .await
         .map_err(|err| HttpError::internal(&err))?;
     state.metrics().stream(response.status());
@@ -144,9 +139,7 @@ async fn transcode(
             LiveRange::Finished => live.finished().await.map_err(transcode_error)?,
         },
     };
-    let response = ServeFile::new(&path)
-        .ignore_multi_range_requests(true)
-        .try_call(request)
+    let response = serve_file(&path, request)
         .await
         .map_err(|err| HttpError::internal(&err))?;
     if response.status() != StatusCode::NOT_FOUND {
@@ -169,6 +162,32 @@ async fn transcode(
     }
 }
 
+async fn serve_file(
+    path: &std::path::Path,
+    request: Request,
+) -> std::io::Result<axum::http::Response<ServeFileSystemResponseBody>> {
+    let mut file = ServeFile::new(path).ignore_multi_range_requests(true);
+    let Some(validator) = request.headers().get(header::IF_RANGE).cloned() else {
+        return file.try_call(request).await;
+    };
+    let mut whole = Request::new(Body::empty());
+    whole.method_mut().clone_from(request.method());
+    whole.headers_mut().clone_from(request.headers());
+    whole.headers_mut().remove(header::RANGE);
+    let response = file.try_call(request).await?;
+    let ranged = matches!(
+        response.status(),
+        StatusCode::PARTIAL_CONTENT | StatusCode::RANGE_NOT_SATISFIABLE
+    );
+    let current = [header::ETAG, header::LAST_MODIFIED]
+        .iter()
+        .any(|name| response.headers().get(name) == Some(&validator));
+    if ranged && !current {
+        return file.try_call(whole).await;
+    }
+    Ok(response)
+}
+
 #[derive(Debug, PartialEq, Eq)]
 enum LiveRange {
     Whole,
@@ -178,6 +197,9 @@ enum LiveRange {
 
 /// What a still-encoding transcode can answer; unusable ranges get the whole stream, as for files.
 fn live_range(headers: &axum::http::HeaderMap) -> LiveRange {
+    if headers.contains_key(header::IF_RANGE) {
+        return LiveRange::Whole;
+    }
     let Some(spec) = headers
         .get(header::RANGE)
         .and_then(|value| value.to_str().ok())
@@ -902,6 +924,7 @@ mod tests {
             "audio is never recompressed"
         );
         let last_modified = headers[header::LAST_MODIFIED].to_str().unwrap().to_owned();
+        let etag = headers[header::ETAG].to_str().unwrap().to_owned();
         assert_eq!(bytes(full).await, original);
 
         let range = [(header::RANGE, "bytes=10-19")];
@@ -938,6 +961,23 @@ mod tests {
             "a stale resume gets the whole file"
         );
         assert_eq!(bytes(whole).await, original);
+
+        for validator in [etag.as_str(), last_modified.as_str()] {
+            let resume = [
+                (header::RANGE, "bytes=10-19"),
+                (header::IF_RANGE, validator),
+            ];
+            let partial = send(&app, Method::GET, &uri, &alice, &resume).await;
+            assert_eq!(partial.status(), StatusCode::PARTIAL_CONTENT, "{validator}");
+            assert_eq!(bytes(partial).await, &original[10..20]);
+        }
+        let weak = format!("W/{etag}");
+        let past_end = format!("bytes={len}-");
+        for (range, validator) in [("bytes=10-19", weak.as_str()), (&past_end, "\"stale\"")] {
+            let resume = [(header::RANGE, range), (header::IF_RANGE, validator)];
+            let whole = send(&app, Method::GET, &uri, &alice, &resume).await;
+            assert_eq!(whole.status(), StatusCode::OK, "{range} {validator}");
+        }
 
         let since = [(header::IF_MODIFIED_SINCE, last_modified.as_str())];
         let unchanged = send(&app, Method::GET, &uri, &alice, &since).await;
