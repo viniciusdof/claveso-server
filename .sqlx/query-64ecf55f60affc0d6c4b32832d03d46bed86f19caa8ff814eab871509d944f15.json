@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT DISTINCT t.id AS \"id!\" FROM tracks t\n               JOIN track_artists ta ON ta.track_id = t.id AND ta.role = 'artist'\n               JOIN library_permissions p ON p.library_id = t.library_id AND p.user_id = ?1\n               WHERE t.missing_at IS NULL\n                 AND ta.artist_id IN (SELECT value FROM json_each(?2))\n               ORDER BY t.id LIMIT ?3",
+  "describe": {
+    "columns": [
+      {
+        "name": "id!",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "tracks",
+            "name": "id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "64ecf55f60affc0d6c4b32832d03d46bed86f19caa8ff814eab871509d944f15"
+}

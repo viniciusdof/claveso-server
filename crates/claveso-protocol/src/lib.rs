@@ -2,6 +2,7 @@
 #![deny(missing_docs)]
 
 pub mod auth;
+pub mod autoplay;
 pub mod catalog;
 pub mod connect;
 pub mod connector;
@@ -17,6 +18,7 @@ pub mod playlist;
 use serde::{Deserialize, Serialize};
 
 pub use auth::{CurrentUser, SignInRequest, SignInResponse};
+pub use autoplay::{AutoplayRequest, AutoplayResult, AutoplaySeed};
 pub use catalog::{
     Album, AlbumDetail, AlbumRef, AlbumSort, Artist, ArtistDetail, ArtistListQuery, ArtistRef,
     CoverQuery, Credit, Favorite, FavoriteKind, ListQuery, Lyrics, LyricsCandidate, LyricsText,

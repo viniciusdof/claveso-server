@@ -251,6 +251,7 @@ CREATE TABLE unreadable_files (
 ) STRICT, WITHOUT ROWID;
 
 CREATE INDEX tracks_album_id_idx ON tracks (album_id);
+CREATE INDEX tracks_created_idx ON tracks (created_at, id);
 CREATE INDEX tracks_title_idx ON tracks (title COLLATE NOCASE, id);
 CREATE INDEX tracks_match_key_idx ON tracks (match_key);
 CREATE INDEX tracks_musicbrainz_recording_id_idx ON tracks (musicbrainz_recording_id)

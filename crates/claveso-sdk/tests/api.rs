@@ -4,9 +4,9 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use claveso_sdk::protocol::Id;
 use claveso_sdk::protocol::{
-    AlbumSort, ArtistListQuery, Condition, Favorite, FavoriteKind, HistoryKind, ListQuery,
-    ListenRule, NewHistoryEntry, NumberMatch, PageQuery, RelatedQuery, Rule, ScanStatus,
-    SearchQuery, SmartRules, TrackListQuery,
+    AlbumSort, ArtistListQuery, AutoplayRequest, AutoplaySeed, Condition, Favorite, FavoriteKind,
+    HistoryKind, ListQuery, ListenRule, NewHistoryEntry, NumberMatch, PageQuery, RelatedQuery,
+    Rule, ScanStatus, SearchQuery, SmartRules, TrackListQuery,
 };
 use claveso_sdk::{Client, SdkError};
 use common::{server, testdata};
@@ -168,6 +168,30 @@ async fn reads_and_sets_the_listen_rule() {
     let cleared = client.set_listen_rule(None).await.unwrap();
     assert_eq!(cleared.rule, cleared.server);
     assert!(!cleared.custom);
+}
+
+#[tokio::test]
+async fn autoplay_returns_no_tracks_without_other_matches_and_rejects_unknown_seeds() {
+    let server = server("autoplay").await.unwrap();
+    let mut client = Client::builder(&server.url).build().unwrap();
+    client.sign_in("alice", "password", "phone").await.unwrap();
+    let albums = client.albums(&ListQuery::default()).await.unwrap();
+    let track = client.album(albums.items[0].id).await.unwrap().tracks[0].id;
+    let request = AutoplayRequest {
+        seed: AutoplaySeed::Track { id: track },
+        limit: Some(5),
+    };
+    assert_eq!(client.autoplay(&request).await.unwrap().tracks, Vec::new());
+    let unknown = AutoplayRequest {
+        seed: AutoplaySeed::Artist {
+            id: Id::from(999_999),
+        },
+        limit: None,
+    };
+    assert!(matches!(
+        client.autoplay(&unknown).await,
+        Err(SdkError::NotFound(_))
+    ));
 }
 
 #[tokio::test]

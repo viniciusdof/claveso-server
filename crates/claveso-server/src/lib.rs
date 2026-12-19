@@ -7,6 +7,7 @@ pub mod account;
 pub mod admin;
 pub mod analysis;
 pub mod auth;
+pub mod autoplay;
 pub mod backup;
 pub mod catalog;
 pub mod cli;

@@ -404,11 +404,6 @@ impl ConnectService {
         Some(Attached { frames, updates })
     }
 
-    #[tracing::instrument(
-        name = "connect.command",
-        skip(self, user_id, device_id, expected_seq, command),
-        fields(%user_id, %device_id, command = machine::command_name(&command), result)
-    )]
     pub async fn command(
         &self,
         user_id: Id,
@@ -417,6 +412,32 @@ impl ConnectService {
         expected_seq: Option<u64>,
         command: SessionCommand,
     ) -> Utf8Bytes {
+        let (result, seq) = self
+            .run_command(user_id, device_id, expected_seq, command)
+            .await;
+        frame(&match result {
+            Ok(()) => ServerMessage::Accepted { id, seq },
+            Err(err) => ServerMessage::Rejected {
+                id: Some(id),
+                code: err.code().to_owned(),
+                message: err.to_string(),
+                seq,
+            },
+        })
+    }
+
+    #[tracing::instrument(
+        name = "connect.command",
+        skip(self, user_id, device_id, expected_seq, command),
+        fields(%user_id, %device_id, command = machine::command_name(&command), result)
+    )]
+    async fn run_command(
+        &self,
+        user_id: Id,
+        device_id: Id,
+        expected_seq: Option<u64>,
+        command: SessionCommand,
+    ) -> (Result<(), CommandError>, u64) {
         let name = machine::command_name(&command);
         let checked = self.check_tracks(user_id.get(), &command).await;
         let duration = if matches!(
@@ -467,14 +488,39 @@ impl ConnectService {
         {
             let _ = self.0.started.send(started.clone());
         }
-        frame(&match result {
-            Ok(_) => ServerMessage::Accepted { id, seq },
-            Err(err) => ServerMessage::Rejected {
-                id: Some(id),
-                code: err.code().to_owned(),
-                message: err.to_string(),
-                seq,
-            },
+        (result.map(drop), seq)
+    }
+
+    /// Appends tracks to the device's session queue; returns the new session revision.
+    ///
+    /// # Errors
+    ///
+    /// [`CommandError`] when the device is not in a session, its role cannot change the queue,
+    /// the queue is full, or a track is not playable by the user.
+    pub async fn enqueue(
+        &self,
+        user_id: Id,
+        device_id: Id,
+        tracks: Vec<Id>,
+    ) -> Result<u64, CommandError> {
+        let (result, seq) = self
+            .run_command(user_id, device_id, None, SessionCommand::Enqueue { tracks })
+            .await;
+        result.map(|()| seq)
+    }
+
+    /// Tracks in the user's session queue, whether or not this device has an open socket.
+    #[must_use]
+    pub fn queued(&self, user_id: i64, device_id: i64) -> Vec<i64> {
+        let world = self.world();
+        let session = world
+            .devices
+            .get(&Id::from(device_id))
+            .map(|presence| presence.session)
+            .or_else(|| world.current_of(Id::from(user_id)))
+            .and_then(|id| world.sessions.get(&id));
+        session.map_or_else(Vec::new, |session| {
+            session.state.queue.iter().map(|id| id.get()).collect()
         })
     }
 

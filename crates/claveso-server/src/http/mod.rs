@@ -1,4 +1,5 @@
 pub mod auth;
+pub mod autoplay;
 pub mod catalog;
 pub mod client_ip;
 pub mod connect;
@@ -124,6 +125,7 @@ fn api_routes() -> OpenApiRouter<AppState> {
         .routes(routes!(session::remove_member))
         .routes(routes!(session::end))
         .routes(routes!(session::leave))
+        .routes(routes!(autoplay::enqueue))
         .routes(
             routes!(history::record, history::list, history::delete)
                 .layer(DefaultBodyLimit::max(limits::MAX_HISTORY_BODY_BYTES)),

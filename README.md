@@ -50,6 +50,8 @@ server admin (`/admin`) and your own account (`/account`).
   without duplicates. Each user can favorite tracks, albums and artists.
 - **Playlists.** Regular playlists with conflict-safe edits, plus rule-based smart playlists built
   from tags, libraries, play history, skips, favorites and dates.
+- **Autoplay.** Picks tracks for a seed track or artist from what the user can play, using similar
+  artists and tracks, genres, favorites and listening history, and appends them to the Connect queue.
 - **Lyrics.** Synced and plain lyrics from `.lrc` sidecars and embedded tags, with remote lyrics as
   a fallback.
 - **Audio analysis.** Loudness normalization and waveforms are computed in the background.

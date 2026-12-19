@@ -4,6 +4,7 @@ mod service;
 mod socket;
 
 pub use jam::JamError;
+pub use machine::CommandError;
 pub use service::{
     Access, ConnectService, INVITATION_TTL, Joining, Listening, StartedTrack, UserRef,
 };

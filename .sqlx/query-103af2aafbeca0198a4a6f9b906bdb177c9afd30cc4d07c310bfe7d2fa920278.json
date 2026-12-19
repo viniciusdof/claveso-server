@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT h.track_id AS \"id!\" FROM history_entries h\n               JOIN tracks t ON t.id = h.track_id AND t.missing_at IS NULL\n               JOIN library_permissions p ON p.library_id = t.library_id AND p.user_id = ?1\n               WHERE h.user_id = ?1 AND h.kind = 'play' AND h.track_id IS NOT NULL\n                 AND h.started_at >= ?3\n               GROUP BY h.track_id\n               ORDER BY COUNT(*) DESC, MAX(h.started_at) DESC LIMIT ?2",
+  "describe": {
+    "columns": [
+      {
+        "name": "id!",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "history_entries",
+            "name": "track_id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": [
+      true
+    ]
+  },
+  "hash": "103af2aafbeca0198a4a6f9b906bdb177c9afd30cc4d07c310bfe7d2fa920278"
+}

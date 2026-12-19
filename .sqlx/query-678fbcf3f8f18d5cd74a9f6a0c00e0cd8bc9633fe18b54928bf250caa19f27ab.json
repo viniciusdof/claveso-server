@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT g.name AS \"name!\" FROM track_genres tg\n                       JOIN genres g ON g.id = tg.genre_id\n                       JOIN tracks t ON t.id = tg.track_id\n                       JOIN track_artists ta ON ta.track_id = t.id AND ta.role = 'artist'\n                       JOIN library_permissions p ON p.library_id = t.library_id AND p.user_id = ?2\n                       WHERE ta.artist_id = ?1 AND t.missing_at IS NULL\n                       GROUP BY g.id, g.name ORDER BY COUNT(*) DESC, g.name LIMIT ?3",
+  "describe": {
+    "columns": [
+      {
+        "name": "name!",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "genres",
+            "name": "name"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "678fbcf3f8f18d5cd74a9f6a0c00e0cd8bc9633fe18b54928bf250caa19f27ab"
+}

@@ -36,6 +36,12 @@ pub const MAX_DEVICE_NAME_CHARS: usize = 100;
 /// Longest username, in characters.
 pub const MAX_USERNAME_CHARS: usize = 100;
 
+/// Tracks picked by an autoplay request when no limit is given.
+pub const DEFAULT_AUTOPLAY_LIMIT: u32 = 20;
+
+/// Most tracks an autoplay request may ask for.
+pub const MAX_AUTOPLAY_LIMIT: u32 = 50;
+
 /// Most tracks a Connect queue may hold.
 pub const MAX_QUEUE_LEN: usize = 10_000;
 

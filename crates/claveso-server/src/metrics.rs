@@ -84,6 +84,7 @@ pub struct Metrics {
     smart_playlists: opentelemetry::metrics::Counter<u64>,
     settings_updates: opentelemetry::metrics::Counter<u64>,
     favorites: opentelemetry::metrics::Counter<u64>,
+    autoplay: opentelemetry::metrics::Counter<u64>,
     connector_requests: opentelemetry::metrics::Counter<u64>,
     connector_duration: opentelemetry::metrics::Histogram<f64>,
     listens_submitted: opentelemetry::metrics::Counter<u64>,
@@ -207,6 +208,10 @@ impl Metrics {
             favorites: meter
                 .u64_counter("claveso.favorites.changes")
                 .with_description("Favorites added or removed, by kind and action")
+                .build(),
+            autoplay: meter
+                .u64_counter("claveso.autoplay.selections")
+                .with_description("Autoplay selections, by seed kind and result")
                 .build(),
             settings_updates: meter
                 .u64_counter("claveso.settings.updates")
@@ -462,6 +467,16 @@ impl Metrics {
             &[
                 KeyValue::new("claveso.connect.command", command),
                 KeyValue::new("claveso.connect.result", result),
+            ],
+        );
+    }
+
+    pub fn autoplay(&self, seed: &'static str, result: &'static str) {
+        self.autoplay.add(
+            1,
+            &[
+                opentelemetry::KeyValue::new("claveso.autoplay.seed", seed),
+                opentelemetry::KeyValue::new("claveso.autoplay.result", result),
             ],
         );
     }

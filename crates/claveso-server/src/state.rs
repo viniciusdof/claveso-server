@@ -7,6 +7,7 @@ use claveso_protocol::{API_VERSION, CONNECT_PROTOCOL_VERSION, ServerFeatures, Se
 
 use crate::analysis::AnalysisService;
 use crate::auth::AuthService;
+use crate::autoplay::AutoplayService;
 use crate::backup::BackupService;
 use crate::catalog::{ArtworkService, CatalogService, Scanner, WatcherService};
 use crate::config::Config;
@@ -40,6 +41,7 @@ pub struct AppState {
     connectors: ConnectorsService,
     listens: ListensService,
     metadata: MetadataService,
+    autoplay: AutoplayService,
     history: HistoryService,
     playlists: PlaylistService,
     scanner: Scanner,
@@ -57,6 +59,10 @@ pub struct AppState {
 
 impl AppState {
     #[must_use]
+    #[allow(
+        clippy::too_many_lines,
+        reason = "one constructor wires every domain service"
+    )]
     pub fn new(config: Config, settings: Settings, db: Database) -> Self {
         let libraries = LibraryService::new(db.clone());
         let metrics = Metrics::new();
@@ -88,6 +94,12 @@ impl AppState {
             db.clone(),
             connectors.clone(),
             artwork.clone(),
+            metrics.clone(),
+        );
+        let autoplay = AutoplayService::new(
+            db.clone(),
+            catalog.clone(),
+            metadata.clone(),
             metrics.clone(),
         );
         let streaming = StreamingService::new(
@@ -140,6 +152,7 @@ impl AppState {
             playlists: PlaylistService::new(db.clone(), catalog.clone(), metrics.clone()),
             lyrics,
             metadata,
+            autoplay,
             catalog,
             auth,
             artwork,
@@ -228,6 +241,11 @@ impl AppState {
     #[must_use]
     pub fn metadata(&self) -> &MetadataService {
         &self.metadata
+    }
+
+    #[must_use]
+    pub fn autoplay(&self) -> &AutoplayService {
+        &self.autoplay
     }
 
     #[must_use]

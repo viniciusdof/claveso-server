@@ -1505,6 +1505,7 @@ mod tests {
                 "{path}"
             );
         }
+        assert!(spec["paths"]["/api/v1/session/autoplay"]["post"]["operationId"].is_string());
 
         let schemas = spec["components"]["schemas"].as_object().unwrap();
         let text = spec.to_string();

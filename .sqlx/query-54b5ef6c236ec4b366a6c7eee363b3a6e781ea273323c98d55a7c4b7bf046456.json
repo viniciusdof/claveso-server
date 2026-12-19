@@ -1,0 +1,68 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT t.id AS \"id!\",\n                      (SELECT json_group_array(ta.artist_id) FROM track_artists ta\n                       WHERE ta.track_id = t.id AND ta.role = 'artist')\n                        AS \"artists!: Json<Vec<i64>>\",\n                      (SELECT json_group_array(g.name)\n                       FROM track_genres tg JOIN genres g ON g.id = tg.genre_id\n                       WHERE tg.track_id = t.id) AS \"genres!: Json<Vec<String>>\",\n                      EXISTS (SELECT 1 FROM favorites f\n                              WHERE f.user_id = ?2 AND f.kind = 'track' AND f.target_id = t.id)\n                        AS \"favorite!: bool\",\n                      COALESCE(h.plays, 0) AS \"plays!: i64\",\n                      COALESCE(h.skips, 0) AS \"skips!: i64\",\n                      h.last_played AS \"last_played_ms: i64\"\n               FROM json_each(?1) ids\n               JOIN tracks t ON t.id = ids.value\n               JOIN library_permissions p ON p.library_id = t.library_id AND p.user_id = ?2\n               LEFT JOIN (SELECT track_id, SUM(kind = 'play') AS plays, SUM(kind = 'skip') AS skips,\n                                 MAX(CASE WHEN kind = 'play' THEN started_at END) AS last_played\n                          FROM history_entries\n                          WHERE user_id = ?2\n                            AND track_id IN (SELECT value FROM json_each(?1))\n                          GROUP BY track_id) h ON h.track_id = t.id\n               WHERE t.missing_at IS NULL\n               ORDER BY ids.key",
+  "describe": {
+    "columns": [
+      {
+        "name": "id!",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "tracks",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "name": "artists!: Json<Vec<i64>>",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "name": "genres!: Json<Vec<String>>",
+        "ordinal": 2,
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "name": "favorite!: bool",
+        "ordinal": 3,
+        "type_info": "Integer",
+        "origin": "Expression"
+      },
+      {
+        "name": "plays!: i64",
+        "ordinal": 4,
+        "type_info": "Integer",
+        "origin": "Expression"
+      },
+      {
+        "name": "skips!: i64",
+        "ordinal": 5,
+        "type_info": "Integer",
+        "origin": "Expression"
+      },
+      {
+        "name": "last_played_ms: i64",
+        "ordinal": 6,
+        "type_info": "Integer",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": [
+      false,
+      true,
+      true,
+      false,
+      false,
+      false,
+      true
+    ]
+  },
+  "hash": "54b5ef6c236ec4b366a6c7eee363b3a6e781ea273323c98d55a7c4b7bf046456"
+}

@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT f.target_id AS \"id!\" FROM favorites f\n               JOIN tracks t ON t.id = f.target_id AND t.missing_at IS NULL\n               JOIN library_permissions p ON p.library_id = t.library_id AND p.user_id = ?1\n               WHERE f.user_id = ?1 AND f.kind = 'track'\n               ORDER BY f.created_at DESC, f.target_id DESC LIMIT ?2",
+  "describe": {
+    "columns": [
+      {
+        "name": "id!",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "favorites",
+            "name": "target_id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "08ef68bc8225de457032af01687481d2a7146c8e40a6d413ea4feaed9fe200ab"
+}

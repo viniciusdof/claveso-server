@@ -5,12 +5,13 @@ use std::time::Duration;
 use bytes::Bytes;
 use claveso_protocol::{
     API_VERSION, Album, AlbumDetail, ApiResponse, Artist, ArtistDetail, ArtistListQuery,
-    CoverQuery, CreatePlaylistRequest, CurrentUser, Favorite, FavoriteKind, HistoryEntry,
-    HistoryReceipt, Id, Invitation, Invitations, InviteRequest, Library, ListQuery, ListenRule,
-    Lyrics, MemberRole, NewHistoryEntry, Page, PageQuery, Playlist, PlaylistDetail, PlaylistOp,
-    PlaylistPatch, RecordHistoryRequest, Related, RelatedQuery, ScanStatus, SearchQuery,
-    SearchResults, ServerInfo, SetListenRule, SetRoleRequest, SignInRequest, SignInResponse,
-    SmartRules, StartScanQuery, Track, TrackBatchRequest, TrackListQuery, UserListenRule, Waveform,
+    AutoplayRequest, AutoplayResult, CoverQuery, CreatePlaylistRequest, CurrentUser, Favorite,
+    FavoriteKind, HistoryEntry, HistoryReceipt, Id, Invitation, Invitations, InviteRequest,
+    Library, ListQuery, ListenRule, Lyrics, MemberRole, NewHistoryEntry, Page, PageQuery, Playlist,
+    PlaylistDetail, PlaylistOp, PlaylistPatch, RecordHistoryRequest, Related, RelatedQuery,
+    ScanStatus, SearchQuery, SearchResults, ServerInfo, SetListenRule, SetRoleRequest,
+    SignInRequest, SignInResponse, SmartRules, StartScanQuery, Track, TrackBatchRequest,
+    TrackListQuery, UserListenRule, Waveform,
 };
 use reqwest::{Method, RequestBuilder, Response, StatusCode, Url, header};
 use serde::de::DeserializeOwned;
@@ -466,6 +467,21 @@ impl Client {
         self.data(
             self.request(Method::GET, &format!("/tracks/{id}/similar"))
                 .query(query),
+        )
+        .await
+    }
+
+    /// Picks tracks for the seed and appends them to the caller's Connect queue.
+    ///
+    /// The caller's device must have joined Connect first.
+    ///
+    /// # Errors
+    ///
+    /// See [`SdkError`].
+    pub async fn autoplay(&self, request: &AutoplayRequest) -> Result<AutoplayResult, SdkError> {
+        self.data(
+            self.request(Method::POST, "/session/autoplay")
+                .json(request),
         )
         .await
     }
