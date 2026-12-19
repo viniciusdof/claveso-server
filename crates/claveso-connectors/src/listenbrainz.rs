@@ -1,16 +1,27 @@
-//! `ListenBrainz`: listens and now playing.
+//! `ListenBrainz`: listens, now playing, artist links, similar artists and tracks, top tracks.
 
 use claveso_connector::{
-    Account, AccountKind, AccountLinker, CONNECTOR_API_VERSION, Capability, ConfigSchema,
-    Connector, Host, HttpRequest, LinkedAccount, Listen, ListenReport, ListenSink, Manifest,
-    NetworkPolicy, NowPlaying, Outcome, TrackRef, async_trait,
+    Account, AccountKind, AccountLinker, AlbumMetadata, AlbumQuery, ArtistLookup, ArtistMetadata,
+    ArtistQuery, CONNECTOR_API_VERSION, Capability, ConfigSchema, Connector, Host, HttpRequest,
+    LinkedAccount, Listen, ListenReport, ListenSink, Manifest, MetadataSource, NetworkPolicy,
+    NowPlaying, Outcome, RelatedTrack, SimilarArtist, SimilaritySource, TrackRef, async_trait,
 };
+use std::collections::HashSet;
+
 use serde::Serialize;
+use serde::de::DeserializeOwned;
+
+use crate::util::percent_encode;
 
 const API: &str = "https://api.listenbrainz.org";
+const LABS: &str = "https://labs.api.listenbrainz.org";
+const ALGORITHM: &str =
+    "session_based_days_9000_session_300_contribution_5_threshold_15_limit_50_skip_30";
+const SIMILAR_LIMIT: usize = 100;
+const TOP_LIMIT: usize = 50;
 const UNEXPECTED_DATA: &str = "ListenBrainz returned data where none was expected";
 
-/// Sends listens and now playing to `ListenBrainz`.
+/// Sends listens and now playing to `ListenBrainz` and looks up related music and artist links.
 pub struct ListenBrainzConnector {
     manifest: Manifest,
 }
@@ -31,11 +42,18 @@ impl ListenBrainzConnector {
                 name: "ListenBrainz".to_owned(),
                 version: "0.1.0".to_owned(),
                 api_version: CONNECTOR_API_VERSION,
-                description: "Sends your listens and now playing to ListenBrainz.".to_owned(),
+                description: "Sends your listens and now playing to ListenBrainz and finds related music and artist links.".to_owned(),
                 homepage: Some("https://listenbrainz.org".to_owned()),
-                capabilities: vec![Capability::Listens],
+                capabilities: vec![
+                    Capability::Listens,
+                    Capability::ArtistMetadata,
+                    Capability::Similarity,
+                ],
                 network: NetworkPolicy {
-                    allowed_hosts: vec!["api.listenbrainz.org".to_owned()],
+                    allowed_hosts: vec![
+                        "api.listenbrainz.org".to_owned(),
+                        "labs.api.listenbrainz.org".to_owned(),
+                    ],
                     min_interval_ms: 200,
                 },
                 server_config: ConfigSchema { fields: Vec::new() },
@@ -54,6 +72,14 @@ impl Connector for ListenBrainzConnector {
     }
 
     fn listens(&self) -> Option<&dyn ListenSink> {
+        Some(self)
+    }
+
+    fn metadata(&self) -> Option<&dyn MetadataSource> {
+        Some(self)
+    }
+
+    fn similarity(&self) -> Option<&dyn SimilaritySource> {
         Some(self)
     }
 
@@ -226,6 +252,221 @@ async fn import(cx: &dyn Host, account: &Account, listens: &[&Listen]) -> Outcom
     }
 }
 
+async fn get<T: DeserializeOwned>(cx: &dyn Host, url: String) -> Outcome<T> {
+    match cx.http(HttpRequest::get(url)).await {
+        Outcome::Found(response) => match response.status {
+            200..=299 => match serde_json::from_slice::<T>(&response.body) {
+                Ok(value) => Outcome::Found(value),
+                Err(_) => Outcome::Failed {
+                    reason: "ListenBrainz returned an unreadable answer".to_owned(),
+                },
+            },
+            401 | 403 => Outcome::Unauthorized,
+            404 => Outcome::NotFound,
+            429 | 503 => Outcome::RetryLater { after_secs: 60 },
+            status => Outcome::Failed {
+                reason: format!("ListenBrainz answered {status}"),
+            },
+        },
+        outcome => other(outcome, UNEXPECTED_DATA),
+    }
+}
+
+fn usable_mbid(value: Option<&str>) -> Option<&str> {
+    value.map(str::trim).filter(|value| !value.is_empty())
+}
+
+#[derive(serde::Deserialize)]
+struct ArtistLink {
+    #[serde(default)]
+    rels: Option<ArtistRels>,
+}
+
+#[derive(serde::Deserialize)]
+struct ArtistRels {
+    #[serde(rename = "official homepage", default)]
+    homepage: Option<String>,
+}
+
+#[async_trait]
+impl MetadataSource for ListenBrainzConnector {
+    async fn artist(&self, cx: &dyn Host, query: ArtistQuery) -> Outcome<ArtistMetadata> {
+        let Some(mbid) = usable_mbid(query.musicbrainz_id.as_deref()) else {
+            return Outcome::NotFound;
+        };
+        let url = format!(
+            "{API}/1/metadata/artist/?artist_mbids={}",
+            percent_encode(mbid)
+        );
+        let entries = match get::<Vec<ArtistLink>>(cx, url).await {
+            Outcome::Found(entries) => entries,
+            outcome => return other(outcome, UNEXPECTED_DATA),
+        };
+        let homepage = entries
+            .into_iter()
+            .filter_map(|entry| entry.rels.and_then(|rels| rels.homepage))
+            .find(|url| !url.is_empty());
+        match homepage {
+            Some(url) => Outcome::Found(ArtistMetadata {
+                musicbrainz_id: Some(mbid.to_owned()),
+                bio: None,
+                url: Some(url),
+                external_ids: Vec::new(),
+            }),
+            None => Outcome::NotFound,
+        }
+    }
+
+    async fn album(&self, _cx: &dyn Host, _query: AlbumQuery) -> Outcome<AlbumMetadata> {
+        Outcome::NotFound
+    }
+}
+
+#[derive(serde::Deserialize)]
+struct SimilarArtistEntry {
+    #[serde(default)]
+    artist_mbid: String,
+    #[serde(default)]
+    name: String,
+    #[serde(default)]
+    score: i64,
+}
+
+#[derive(serde::Deserialize)]
+struct TopRecording {
+    #[serde(default)]
+    recording_name: String,
+    #[serde(default)]
+    recording_mbid: String,
+    #[serde(default)]
+    artist_name: String,
+}
+
+#[derive(serde::Deserialize)]
+struct SimilarRecording {
+    #[serde(default)]
+    recording_mbid: String,
+    #[serde(default)]
+    recording_name: String,
+    #[serde(default)]
+    artist_credit_name: String,
+    #[serde(default)]
+    score: i64,
+}
+
+#[async_trait]
+impl SimilaritySource for ListenBrainzConnector {
+    async fn similar_artists(
+        &self,
+        cx: &dyn Host,
+        artist: ArtistLookup,
+    ) -> Outcome<Vec<SimilarArtist>> {
+        let Some(mbid) = usable_mbid(artist.musicbrainz_id.as_deref()) else {
+            return Outcome::NotFound;
+        };
+        let url = format!(
+            "{LABS}/similar-artists/json?artist_mbids={}&algorithm={ALGORITHM}",
+            percent_encode(mbid)
+        );
+        let mut entries = match get::<Vec<SimilarArtistEntry>>(cx, url).await {
+            Outcome::Found(entries) => entries,
+            outcome => return other(outcome, UNEXPECTED_DATA),
+        };
+        entries.retain(|entry| !entry.artist_mbid.is_empty() && !entry.name.is_empty());
+        entries.sort_by(|left, right| {
+            right
+                .score
+                .cmp(&left.score)
+                .then_with(|| left.artist_mbid.cmp(&right.artist_mbid))
+        });
+        let mut seen = HashSet::new();
+        entries.retain(|entry| seen.insert(entry.artist_mbid.clone()));
+        let artists: Vec<SimilarArtist> = entries
+            .into_iter()
+            .take(SIMILAR_LIMIT)
+            .map(|entry| SimilarArtist {
+                name: entry.name,
+                musicbrainz_id: Some(entry.artist_mbid),
+            })
+            .collect();
+        if artists.is_empty() {
+            Outcome::NotFound
+        } else {
+            Outcome::Found(artists)
+        }
+    }
+
+    async fn top_tracks(&self, cx: &dyn Host, artist: ArtistLookup) -> Outcome<Vec<RelatedTrack>> {
+        let Some(mbid) = usable_mbid(artist.musicbrainz_id.as_deref()) else {
+            return Outcome::NotFound;
+        };
+        let url = format!(
+            "{API}/1/popularity/top-recordings-for-artist/{}",
+            percent_encode(mbid)
+        );
+        let entries = match get::<Vec<TopRecording>>(cx, url).await {
+            Outcome::Found(entries) => entries,
+            outcome => return other(outcome, UNEXPECTED_DATA),
+        };
+        let tracks: Vec<RelatedTrack> = entries
+            .into_iter()
+            .filter(|entry| !entry.recording_name.is_empty() && !entry.artist_name.is_empty())
+            .take(TOP_LIMIT)
+            .map(|entry| RelatedTrack {
+                title: entry.recording_name,
+                artist: entry.artist_name,
+                musicbrainz_recording_id: Some(entry.recording_mbid).filter(|id| !id.is_empty()),
+            })
+            .collect();
+        if tracks.is_empty() {
+            Outcome::NotFound
+        } else {
+            Outcome::Found(tracks)
+        }
+    }
+
+    async fn similar_tracks(&self, cx: &dyn Host, track: TrackRef) -> Outcome<Vec<RelatedTrack>> {
+        let Some(mbid) = usable_mbid(track.musicbrainz_recording_id.as_deref()) else {
+            return Outcome::NotFound;
+        };
+        let url = format!(
+            "{LABS}/similar-recordings/json?recording_mbids={}&algorithm={ALGORITHM}",
+            percent_encode(mbid)
+        );
+        let mut entries = match get::<Vec<SimilarRecording>>(cx, url).await {
+            Outcome::Found(entries) => entries,
+            outcome => return other(outcome, UNEXPECTED_DATA),
+        };
+        entries.retain(|entry| {
+            !entry.recording_mbid.is_empty()
+                && !entry.recording_name.is_empty()
+                && !entry.artist_credit_name.is_empty()
+        });
+        entries.sort_by(|left, right| {
+            right
+                .score
+                .cmp(&left.score)
+                .then_with(|| left.recording_mbid.cmp(&right.recording_mbid))
+        });
+        let mut seen = HashSet::new();
+        entries.retain(|entry| seen.insert(entry.recording_mbid.clone()));
+        let tracks: Vec<RelatedTrack> = entries
+            .into_iter()
+            .take(SIMILAR_LIMIT)
+            .map(|entry| RelatedTrack {
+                title: entry.recording_name,
+                artist: entry.artist_credit_name,
+                musicbrainz_recording_id: Some(entry.recording_mbid),
+            })
+            .collect();
+        if tracks.is_empty() {
+            Outcome::NotFound
+        } else {
+            Outcome::Found(tracks)
+        }
+    }
+}
+
 #[derive(serde::Deserialize)]
 struct ValidateResponse {
     valid: bool,
@@ -314,6 +555,16 @@ mod tests {
         let connector = ListenBrainzConnector::new();
         connector.manifest().validate().unwrap();
         assert!(connector.manifest().supports(Capability::Listens));
+        assert!(connector.manifest().supports(Capability::ArtistMetadata));
+        assert!(connector.manifest().supports(Capability::Similarity));
+        assert!(!connector.manifest().supports(Capability::AlbumMetadata));
+        assert!(
+            connector
+                .manifest()
+                .network
+                .allowed_hosts
+                .contains(&"labs.api.listenbrainz.org".to_owned())
+        );
     }
 
     #[tokio::test]
@@ -491,5 +742,251 @@ mod tests {
                 .await,
             Outcome::Failed { .. }
         ));
+    }
+
+    fn artist_query(mbid: Option<&str>) -> ArtistQuery {
+        ArtistQuery {
+            name: "Radiohead".to_owned(),
+            musicbrainz_id: mbid.map(ToOwned::to_owned),
+        }
+    }
+
+    fn artist_lookup(mbid: Option<&str>) -> ArtistLookup {
+        ArtistLookup {
+            name: "Radiohead".to_owned(),
+            musicbrainz_id: mbid.map(ToOwned::to_owned),
+            isrcs: Vec::new(),
+        }
+    }
+
+    #[tokio::test]
+    async fn artist_links_come_from_the_musicbrainz_metadata() {
+        let host = ScriptedHost::new(vec![json(
+            200,
+            r#"[{"artist_mbid":"artist-mbid","rels":{"official homepage":"https://example.invalid/band","wikidata":"x"}}]"#,
+        )]);
+        let connector = ListenBrainzConnector::new();
+        let outcome = connector
+            .metadata()
+            .unwrap()
+            .artist(&host, artist_query(Some("artist-mbid")))
+            .await;
+        assert_eq!(
+            outcome,
+            Outcome::Found(ArtistMetadata {
+                musicbrainz_id: Some("artist-mbid".to_owned()),
+                bio: None,
+                url: Some("https://example.invalid/band".to_owned()),
+                external_ids: Vec::new(),
+            })
+        );
+        let requests = host.take_requests();
+        assert_eq!(
+            requests[0].url,
+            "https://api.listenbrainz.org/1/metadata/artist/?artist_mbids=artist-mbid"
+        );
+
+        let host = ScriptedHost::new(vec![json(200, r#"[{"rels":{}}]"#)]);
+        assert_eq!(
+            connector
+                .metadata()
+                .unwrap()
+                .artist(&host, artist_query(Some("artist-mbid")))
+                .await,
+            Outcome::NotFound
+        );
+    }
+
+    #[tokio::test]
+    async fn lookups_without_an_mbid_use_no_network() {
+        let host = ScriptedHost::new(Vec::new());
+        let connector = ListenBrainzConnector::new();
+        let none = artist_query(None);
+        assert_eq!(
+            connector.metadata().unwrap().artist(&host, none).await,
+            Outcome::NotFound
+        );
+        let none = Some("  ");
+        assert_eq!(
+            connector
+                .similarity()
+                .unwrap()
+                .similar_artists(&host, artist_lookup(none))
+                .await,
+            Outcome::NotFound
+        );
+        let none = None;
+        assert_eq!(
+            connector
+                .similarity()
+                .unwrap()
+                .top_tracks(&host, artist_lookup(none))
+                .await,
+            Outcome::NotFound
+        );
+        let mut track = listen().track;
+        track.musicbrainz_recording_id = None;
+        assert_eq!(
+            connector
+                .similarity()
+                .unwrap()
+                .similar_tracks(&host, track)
+                .await,
+            Outcome::NotFound
+        );
+        assert_eq!(host.take_requests(), Vec::<HttpRequest>::new());
+    }
+
+    #[tokio::test]
+    async fn similar_lists_are_ranked_on_ties_and_deduplicated() {
+        let host = ScriptedHost::new(vec![
+            json(
+                200,
+                r#"[{"artist_mbid":"b","name":"B","score":10},
+                    {"artist_mbid":"a","name":"A","score":20},
+                    {"artist_mbid":"a","name":"A again","score":20},
+                    {"artist_mbid":"c","name":"C","score":15},
+                    {"artist_mbid":"a","name":"A lower","score":5},
+                    {"artist_mbid":"","name":"No id","score":99},
+                    {"artist_mbid":"c","name":"","score":50}]"#,
+            ),
+            json(
+                200,
+                r#"[{"recording_name":"Top","recording_mbid":"r1","artist_name":"Artist"},
+                    {"recording_name":"","recording_mbid":"r2","artist_name":"Artist"},
+                    {"recording_name":"Other","recording_mbid":"r3","artist_name":"Guest"}]"#,
+            ),
+            json(
+                200,
+                r#"[{"recording_mbid":"r2","recording_name":"Two","artist_credit_name":"A","score":5},
+                    {"recording_mbid":"r1","recording_name":"One","artist_credit_name":"B","score":9},
+                    {"recording_mbid":"r1","recording_name":"One","artist_credit_name":"B","score":9},
+                    {"recording_mbid":"r3","recording_name":"Three","artist_credit_name":"C","score":9},
+                    {"recording_mbid":"r1","recording_name":"One lower","artist_credit_name":"B","score":4},
+                    {"recording_mbid":"r4","recording_name":"","artist_credit_name":"C","score":99}]"#,
+            ),
+            json(200, "[]"),
+        ]);
+        let connector = ListenBrainzConnector::new();
+        let similarity = connector.similarity().unwrap();
+        let mbid = Some("artist-mbid");
+        let artists = similarity.similar_artists(&host, artist_lookup(mbid)).await;
+        let Outcome::Found(artists) = artists else {
+            panic!("expected similar artists");
+        };
+        let names: Vec<(&str, Option<&str>)> = artists
+            .iter()
+            .map(|artist| (artist.name.as_str(), artist.musicbrainz_id.as_deref()))
+            .collect();
+        assert_eq!(
+            names,
+            [("A", Some("a")), ("C", Some("c")), ("B", Some("b"))],
+            "ranked by score, ties by id, duplicates and invalid entries dropped"
+        );
+
+        let top = similarity.top_tracks(&host, artist_lookup(mbid)).await;
+        let Outcome::Found(top) = top else {
+            panic!("expected top tracks");
+        };
+        let titles: Vec<&str> = top.iter().map(|track| track.title.as_str()).collect();
+        assert_eq!(titles, ["Top", "Other"]);
+        assert_eq!(top[0].musicbrainz_recording_id.as_deref(), Some("r1"));
+
+        let mut track = listen().track;
+        track.musicbrainz_recording_id = Some("rec-mbid".to_owned());
+        let similar = similarity.similar_tracks(&host, track).await;
+        let Outcome::Found(similar) = similar else {
+            panic!("expected similar tracks");
+        };
+        let titles: Vec<(&str, &str, Option<&str>)> = similar
+            .iter()
+            .map(|track| {
+                (
+                    track.title.as_str(),
+                    track.artist.as_str(),
+                    track.musicbrainz_recording_id.as_deref(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            titles,
+            [
+                ("One", "B", Some("r1")),
+                ("Three", "C", Some("r3")),
+                ("Two", "A", Some("r2"))
+            ]
+        );
+        let urls: Vec<String> = host
+            .take_requests()
+            .into_iter()
+            .map(|request| request.url)
+            .collect();
+        assert_eq!(
+            urls,
+            [
+                "https://labs.api.listenbrainz.org/similar-artists/json?artist_mbids=artist-mbid&algorithm=session_based_days_9000_session_300_contribution_5_threshold_15_limit_50_skip_30",
+                "https://api.listenbrainz.org/1/popularity/top-recordings-for-artist/artist-mbid",
+                "https://labs.api.listenbrainz.org/similar-recordings/json?recording_mbids=rec-mbid&algorithm=session_based_days_9000_session_300_contribution_5_threshold_15_limit_50_skip_30",
+            ]
+        );
+
+        assert_eq!(
+            similarity.similar_artists(&host, artist_lookup(mbid)).await,
+            Outcome::NotFound
+        );
+    }
+
+    #[tokio::test]
+    async fn metadata_errors_are_reported_and_unreadable_answers_fail() {
+        let host = ScriptedHost::new(vec![json(500, ""), json(200, "not json"), json(404, "{}")]);
+        let connector = ListenBrainzConnector::new();
+        let mbid = Some("artist-mbid");
+        assert!(matches!(
+            connector
+                .metadata()
+                .unwrap()
+                .artist(&host, artist_query(mbid))
+                .await,
+            Outcome::Failed { .. }
+        ));
+        assert!(matches!(
+            connector
+                .similarity()
+                .unwrap()
+                .similar_artists(&host, artist_lookup(mbid))
+                .await,
+            Outcome::Failed { .. }
+        ));
+        assert_eq!(
+            connector
+                .similarity()
+                .unwrap()
+                .top_tracks(&host, artist_lookup(mbid))
+                .await,
+            Outcome::NotFound
+        );
+    }
+
+    #[tokio::test]
+    async fn retry_and_unauthorized_answers_are_reported() {
+        let host = ScriptedHost::new(vec![json(429, ""), json(403, "")]);
+        let connector = ListenBrainzConnector::new();
+        let mbid = Some("artist-mbid");
+        assert_eq!(
+            connector
+                .similarity()
+                .unwrap()
+                .similar_artists(&host, artist_lookup(mbid))
+                .await,
+            Outcome::RetryLater { after_secs: 60 }
+        );
+        assert_eq!(
+            connector
+                .similarity()
+                .unwrap()
+                .similar_artists(&host, artist_lookup(mbid))
+                .await,
+            Outcome::Unauthorized
+        );
     }
 }
