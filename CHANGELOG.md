@@ -2,6 +2,34 @@
 
 All notable changes to this project are documented in this file.
 
+## [0.1.0] - 2026-12-20
+
+### Added
+
+- **web:** Translate the web UI with rust-i18n (en, pt-BR) (91247e8)
+- **server:** Finish background passes and configure connector rate limits (d50f2c9)
+- **server:** Watch library changes and update dependencies (903b59d)
+- **server:** Add Deezer artist images and manage accounts only on the web (272bf2e)
+- **server:** Add similar artists, similar tracks and top tracks (34bc21b)
+- **connectors:** Add ListenBrainz metadata and similarity (3be83d8)
+- **server:** Add autoplay that appends selected tracks to Connect (70a1678)
+- **streaming:** Negotiate transcodes with configurable profiles (e8d6f29)
+- **lyrics:** Cover ttml, srt and txt sidecars (2954e7b)
+- **playlists:** Add m3u import, export and library sync (9ad0cf8)
+
+### Fixed
+
+- **server:** Harden connectors, invitations and web responses (35c3fc2)
+
+### Changed
+
+- **server:** Stream capped covers and render thumbnails once per key (3cd1c2f)
+- **server:** Stream scans and skip unchanged folders (f3e6357)
+
+### Documentation
+
+- Remove unused docs (c02a8ae)
+- Rewrite README with setup and usage guide (9847cf1)
 ## [0.0.3] - 2026-12-12
 
 ### Added
