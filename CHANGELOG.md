@@ -2,6 +2,11 @@
 
 All notable changes to this project are documented in this file.
 
+## [0.1.1] - 2026-12-20
+
+### Fixed
+
+- **server:** Release cover memory, prerender thumbnails, authorize ListenBrainz top tracks and verify SDK TLS (18b013b)
 ## [0.1.0] - 2026-12-20
 
 ### Added

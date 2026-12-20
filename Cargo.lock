@@ -461,7 +461,7 @@ dependencies = [
 
 [[package]]
 name = "claveso-connector"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "async-trait",
  "serde",
@@ -470,7 +470,7 @@ dependencies = [
 
 [[package]]
 name = "claveso-connectors"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "claveso-connector",
  "md-5",
@@ -482,7 +482,7 @@ dependencies = [
 
 [[package]]
 name = "claveso-protocol"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "serde",
  "serde_json",
@@ -491,7 +491,7 @@ dependencies = [
 
 [[package]]
 name = "claveso-sdk"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "axum",
  "bytes",
@@ -511,7 +511,7 @@ dependencies = [
 
 [[package]]
 name = "claveso-server"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "aes-gcm",
  "argon2",
