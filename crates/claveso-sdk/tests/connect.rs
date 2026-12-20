@@ -39,7 +39,11 @@ impl Proxy {
                     }
                 });
                 if let Ok(mut links) = accepted.lock() {
-                    links.push(link.abort_handle());
+                    if refused.load(Ordering::SeqCst) {
+                        link.abort();
+                    } else {
+                        links.push(link.abort_handle());
+                    }
                 }
             }
         });
@@ -81,7 +85,7 @@ async fn wait_for(
     done: impl Fn(&ConnectState) -> bool,
 ) -> TestResult<ConnectState> {
     let mut state = connect.subscribe();
-    let ready = tokio::time::timeout(Duration::from_secs(10), state.wait_for(|s| done(s)));
+    let ready = tokio::time::timeout(Duration::from_secs(30), state.wait_for(|s| done(s)));
     Ok(ready.await??.clone())
 }
 
@@ -190,14 +194,13 @@ async fn a_revoked_device_stops_for_good() {
     let phone_client = logged_in(&server.url, "phone").await.unwrap();
     let phone = phone_client.connect(true).await.unwrap();
     phone_client.clone().sign_out().await.unwrap();
-
+    wait_for(&phone, |state| state.status == ConnectStatus::Closed)
+        .await
+        .unwrap();
     assert!(matches!(
         phone.send(SessionCommand::Pause).await,
         Err(SdkError::Disconnected)
     ));
-    wait_for(&phone, |state| state.status == ConnectStatus::Closed)
-        .await
-        .unwrap();
 }
 
 #[tokio::test]

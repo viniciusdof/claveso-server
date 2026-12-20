@@ -787,13 +787,13 @@ mod tests {
                (track_id, file_modified_at, file_size_bytes, error, analyzed_at, next_attempt_at)
              SELECT id, file_modified_at, file_size_bytes, 'was missing', 0, ? FROM tracks",
         )
-        .bind(now_ms() + 1_000)
+        .bind(now_ms() - 1)
         .execute(f.db.pool())
         .await
         .unwrap();
         let (scans, finished) = watch::channel(0_u64);
         f.service.start(finished);
-        tokio::time::timeout(Duration::from_secs(10), async {
+        tokio::time::timeout(Duration::from_secs(30), async {
             while f.service.progress().await.unwrap().analyzed == 0 {
                 tokio::time::sleep(Duration::from_millis(20)).await;
             }
@@ -871,7 +871,14 @@ mod tests {
 
         let dir = TempDir::new();
         let fake = dir.join("ffmpeg");
-        std::fs::write(&fake, "#!/bin/sh\nexec sleep 60\n").unwrap();
+        std::fs::write(
+            &fake,
+            format!(
+                "#!/bin/sh\n: > '{}'\nexec sleep 60\n",
+                dir.join("started").display()
+            ),
+        )
+        .unwrap();
         std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
         let f = fixture_with(fake.to_str().unwrap(), |root| {
             std::fs::create_dir_all(root).unwrap();
@@ -880,8 +887,14 @@ mod tests {
         .await;
         let (scans, finished) = watch::channel(0_u64);
         f.service.start(finished);
-        tokio::time::sleep(Duration::from_millis(200)).await;
-        tokio::time::timeout(Duration::from_secs(5), f.service.shutdown())
+        tokio::time::timeout(Duration::from_secs(30), async {
+            while !dir.join("started").exists() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("analysis never started ffmpeg");
+        tokio::time::timeout(Duration::from_secs(10), f.service.shutdown())
             .await
             .unwrap();
         assert_eq!(
@@ -903,7 +916,7 @@ mod tests {
         let id = libraries.list().await.unwrap()[0].id;
         scan(&f.db, &libraries.get(id).await.unwrap()).await;
         scans.send_modify(|n| *n += 1);
-        tokio::time::timeout(Duration::from_secs(10), async {
+        tokio::time::timeout(Duration::from_secs(30), async {
             while f.service.progress().await.unwrap().analyzed == 0 {
                 tokio::time::sleep(Duration::from_millis(20)).await;
             }

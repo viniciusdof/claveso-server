@@ -548,6 +548,25 @@ mod tests {
         std::fs::read_dir(dir.join("data/cache/transcodes")).map_or(0, std::iter::Iterator::count)
     }
 
+    fn finished_cache_files(dir: &TempDir) -> usize {
+        std::fs::read_dir(dir.join("data/cache/transcodes")).map_or(0, |entries| {
+            entries
+                .filter_map(Result::ok)
+                .filter(|entry| entry.path().extension().is_none_or(|ext| ext != "part"))
+                .count()
+        })
+    }
+
+    async fn wait_activity(activity: &mut tokio::sync::watch::Receiver<u64>, wanted: u64) {
+        let result = tokio::time::timeout(
+            std::time::Duration::from_secs(30),
+            activity.wait_for(|tick| *tick >= wanted),
+        )
+        .await
+        .expect("transcode activity timed out");
+        result.expect("transcode activity channel closed");
+    }
+
     #[cfg(unix)]
     #[tokio::test]
     async fn profile_streams_run_ffmpeg_from_the_requested_position() {
@@ -706,7 +725,12 @@ mod tests {
             alice,
             uri,
             ..
-        } = fixture_with("printf 'fake-transcode'\nexec 1>&-\nsleep 0.2\n").await;
+        } = fixture_with(
+            "printf 'fake-transcode'\nexec 1>&-\n\
+             : > \"$(dirname \"$0\")/closed\"\n\
+             while [ ! -e \"$(dirname \"$0\")/exit\" ]; do sleep 0.02; done\n",
+        )
+        .await;
         let response = send(
             &app,
             Method::GET,
@@ -715,27 +739,42 @@ mod tests {
             &[],
         )
         .await;
-        assert_eq!(bytes(response).await, b"fake-transcode".to_vec());
-        for _ in 0..50 {
-            if cache_files(&dir) == 1 {
-                return;
+        tokio::time::timeout(std::time::Duration::from_secs(30), async {
+            while !dir.join("closed").exists() {
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
             }
-            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
-        }
-        panic!("the finished transcode was not cached");
+        })
+        .await
+        .expect("ffmpeg did not close its output");
+        assert_eq!(
+            finished_cache_files(&dir),
+            0,
+            "nothing is stored before ffmpeg exits"
+        );
+        std::fs::write(dir.join("exit"), "").unwrap();
+        assert_eq!(bytes(response).await, b"fake-transcode".to_vec());
+        assert_eq!(
+            (cache_files(&dir), finished_cache_files(&dir)),
+            (1, 1),
+            "the finished transcode is cached"
+        );
     }
 
     #[cfg(unix)]
     #[tokio::test]
     async fn shutdown_stops_a_paused_transcode_at_once() {
         let Fixture {
-            dir: _dir,
+            dir,
             state,
             app,
             alice,
             uri,
             ..
-        } = fixture_with("head -c 1000000 /dev/zero\nexec sleep 30\n").await;
+        } = fixture_with(
+            "printf 'started' > \"$(dirname \"$0\")/started\"\n\
+             printf 'a'\nexec sleep 30\n",
+        )
+        .await;
         let paused = send(
             &app,
             Method::GET,
@@ -745,9 +784,9 @@ mod tests {
         )
         .await;
         assert_eq!(paused.status(), StatusCode::OK);
-        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        assert!(dir.join("started").exists());
         tokio::time::timeout(
-            std::time::Duration::from_secs(3),
+            std::time::Duration::from_secs(10),
             state.streaming().shutdown(),
         )
         .await
@@ -764,12 +803,15 @@ mod tests {
             alice,
             uri,
             ..
-        } = fixture_with("sleep 0.2\nprintf 'fake-transcode'\n").await;
+        } = fixture_with(&format!("printf 'fake-transcode'\n{HOLD}")).await;
         let url = format!("{uri}?profile=opus-128&start_ms=1000");
         let (first, second) = tokio::join!(
             send(&app, Method::GET, &url, &alice, &[]),
             send(&app, Method::GET, &url, &alice, &[]),
         );
+        assert_eq!(first.status(), StatusCode::OK);
+        assert_eq!(second.status(), StatusCode::OK);
+        release(&dir);
         let (first, second) = tokio::join!(bytes(first), bytes(second));
         assert_eq!(first, b"fake-transcode".to_vec());
         assert_eq!(second, b"fake-transcode".to_vec());
@@ -818,7 +860,7 @@ mod tests {
             (StatusCode::OK, StatusCode::OK)
         );
         let third = tokio::time::timeout(
-            std::time::Duration::from_secs(5),
+            std::time::Duration::from_secs(30),
             send(&app, Method::GET, &at(2000), &alice, &[]),
         )
         .await
@@ -855,11 +897,13 @@ mod tests {
                 .lines()
                 .count()
         };
+        let mut activity = state.streaming().transcode_activity();
+        let before = *activity.borrow_and_update();
         let second = tokio::spawn({
             let (app, url, alice) = (app.clone(), at(1000), alice.clone());
             async move { send(&app, Method::GET, &url, &alice, &[]).await }
         });
-        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        wait_activity(&mut activity, before + 1).await;
         assert_eq!(runs(), 1, "alice's second encode waits for her first");
 
         let other = send(&app, Method::GET, &at(2000), &bob, &[]).await;
@@ -916,32 +960,22 @@ mod tests {
         let busy = send(&app, Method::GET, &at(0), &alice, &[]).await;
         assert_eq!(busy.status(), StatusCode::OK);
 
-        let listeners_reach = |count: usize| {
-            let state = state.clone();
-            async move {
-                let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
-                while state.streaming().transcode_listeners_from(1000) != Some(count) {
-                    assert!(
-                        tokio::time::Instant::now() < deadline,
-                        "the encode never had {count} listeners"
-                    );
-                    tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-                }
-            }
-        };
+        let mut activity = state.streaming().transcode_activity();
+        let before_owner = *activity.borrow_and_update();
         let owner = tokio::spawn({
             let (app, url, alice) = (app.clone(), at(1000), alice.clone());
             async move { send(&app, Method::GET, &url, &alice, &[]).await }
         });
-        listeners_reach(1).await;
+        wait_activity(&mut activity, before_owner + 1).await;
+        let before_follower = *activity.borrow_and_update();
         let follower = tokio::spawn({
             let (app, url, bob) = (app.clone(), at(1000), bob.clone());
             async move { send(&app, Method::GET, &url, &bob, &[]).await }
         });
-        listeners_reach(2).await;
+        wait_activity(&mut activity, before_follower + 1).await;
         owner.abort();
 
-        let follower = tokio::time::timeout(std::time::Duration::from_secs(5), follower)
+        let follower = tokio::time::timeout(std::time::Duration::from_secs(30), follower)
             .await
             .expect("the follower kept waiting for an encode nobody would start")
             .unwrap();

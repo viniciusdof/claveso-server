@@ -45,9 +45,9 @@ pub use info::{HealthResponse, HealthStatus, ServerFeatures, ServerInfo, Transco
 pub use library::{Library, ScanReport, ScanStatus, StartScanQuery};
 pub use listen::{ListenRule, SetListenRule, UserListenRule};
 pub use playlist::{
-    Condition, CreatePlaylistRequest, DateMatch, IdMatch, NumberMatch, Playlist, PlaylistDetail,
-    PlaylistEntry, PlaylistOp, PlaylistPatch, Rule, SmartLimit, SmartRules, SortBy, SortKey,
-    TextMatch, TextOp,
+    Condition, CreatePlaylistRequest, DateMatch, IdMatch, ImportPlaylistRequest, NumberMatch,
+    Playlist, PlaylistDetail, PlaylistEntry, PlaylistOp, PlaylistPatch, Rule, SmartLimit,
+    SmartRules, SortBy, SortKey, TextMatch, TextOp,
 };
 
 /// HTTP API version segment.

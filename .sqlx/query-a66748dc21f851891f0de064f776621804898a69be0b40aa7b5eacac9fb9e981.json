@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE playlists SET name = ?, rules = ?, revision = revision + 1, updated_at = ?\n             WHERE id = ? AND revision = ? AND user_id = ?",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 6
+    },
+    "nullable": []
+  },
+  "hash": "a66748dc21f851891f0de064f776621804898a69be0b40aa7b5eacac9fb9e981"
+}

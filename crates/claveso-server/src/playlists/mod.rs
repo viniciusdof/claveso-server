@@ -15,7 +15,12 @@ use crate::db::{BudgetError, ClockMovedBack, Database, Tx, now_ms};
 use crate::metrics::Metrics;
 
 mod cache;
+mod m3u;
+mod portability;
 mod smart;
+
+pub(crate) use m3u::is_playlist_path;
+pub(crate) use portability::sync_library_playlists;
 
 const SMART_BUDGET: Duration = Duration::from_secs(5);
 
@@ -24,11 +29,20 @@ pub enum PlaylistError {
     #[error("playlist not found")]
     NotFound,
 
+    #[error("this playlist is kept in sync from a library file and is read-only")]
+    ReadOnly,
+
     #[error("the playlist changed; reload it and try again")]
     Conflict,
 
     #[error("{0}")]
     InvalidEdit(String),
+
+    #[error("{0}")]
+    InvalidM3u(String),
+
+    #[error("playlist task failed: {0}")]
+    Task(#[from] tokio::task::JoinError),
 
     #[error("name must be 1 to {MAX_PLAYLIST_NAME_CHARS} characters")]
     InvalidName,
@@ -60,6 +74,9 @@ struct Editable {
 }
 
 struct Stored {
+    user_id: Option<i64>,
+    library_id: Option<i64>,
+    source_path: Option<String>,
     name: String,
     rules: Option<Json<SmartRules>>,
     revision: i64,
@@ -111,6 +128,52 @@ impl PlaylistService {
         self
     }
 
+    #[tracing::instrument(skip(self, content), fields(bytes = content.len()), err(level = "info"))]
+    pub async fn import_m3u(
+        &self,
+        user_id: i64,
+        name: Option<&str>,
+        content: &str,
+    ) -> Result<PlaylistDetail, PlaylistError> {
+        let text = content.to_owned();
+        let parsed = tokio::task::spawn_blocking(move || m3u::parse(&text))
+            .await
+            .map_err(PlaylistError::Task)?
+            .map_err(|err| PlaylistError::InvalidM3u(err.to_string()))?;
+        let name = match name {
+            Some(name) => valid_name(name)?.to_owned(),
+            None => portability::import_name(parsed.name.as_deref()),
+        };
+        let scope = portability::user_scope(&self.db, user_id).await?;
+        let ids = portability::resolve_entries(&self.db, &scope, None, &parsed.entries).await?;
+        let tracks: Vec<Id> = ids.into_iter().map(Id::from).collect();
+        self.create(user_id, &name, &tracks, None).await
+    }
+
+    #[tracing::instrument(skip(self), err(level = "info"))]
+    pub async fn export_m3u(
+        &self,
+        user_id: i64,
+        playlist_id: i64,
+    ) -> Result<String, PlaylistError> {
+        let detail = self
+            .get(user_id, playlist_id)
+            .await?
+            .ok_or(PlaylistError::NotFound)?;
+        let ids: Vec<i64> = detail
+            .entries
+            .iter()
+            .filter(|entry| entry.track.is_some())
+            .map(|entry| entry.track_id.get())
+            .collect();
+        let paths = portability::export_paths(&self.db, user_id, &ids).await?;
+        Ok(portability::format_export(
+            &detail.playlist.name,
+            &detail.entries,
+            &paths,
+        ))
+    }
+
     #[tracing::instrument(skip(self), err(level = "info"))]
     pub async fn list(
         &self,
@@ -118,17 +181,22 @@ impl PlaylistService {
         page: PageRequest,
     ) -> Result<Page<Playlist>, sqlx::Error> {
         let rows = sqlx::query!(
-            r#"SELECT p.id AS "id!", p.name, p.rules AS "rules: Json<SmartRules>",
+            r#"SELECT p.id AS "id!", p.name, p.library_id AS "library_id", p.source_path,
+                      p.rules AS "rules: Json<SmartRules>",
                       p.revision, p.created_at, p.updated_at,
                       (SELECT COUNT(*) FROM playlist_tracks pt WHERE pt.playlist_id = p.id)
                         AS "track_count!: i64",
                       (SELECT COALESCE(SUM(t.duration_ms), 0) FROM playlist_tracks pt
                        JOIN tracks t ON t.id = pt.track_id AND t.missing_at IS NULL
                        JOIN library_permissions lp ON lp.library_id = t.library_id
-                                                  AND lp.user_id = p.user_id
+                                                  AND lp.user_id = ?1
                        WHERE pt.playlist_id = p.id) AS "duration_ms!: i64",
                       COUNT(*) OVER () AS "total!: i64"
-               FROM playlists p WHERE p.user_id = ?1
+               FROM playlists p
+               WHERE p.user_id = ?1
+                  OR (p.library_id IS NOT NULL AND EXISTS (
+                        SELECT 1 FROM library_permissions lp
+                        WHERE lp.library_id = p.library_id AND lp.user_id = ?1))
                ORDER BY p.updated_at DESC, p.id DESC LIMIT ?2 OFFSET ?3"#,
             user_id,
             page.limit,
@@ -145,6 +213,8 @@ impl PlaylistService {
                 Playlist {
                     id: row.id.into(),
                     name: row.name,
+                    library_id: row.library_id.map(Id::from),
+                    source_path: row.source_path,
                     track_count: plain.then_some(row.track_count),
                     duration_ms: plain.then_some(row.duration_ms),
                     revision: row.revision,
@@ -194,6 +264,8 @@ impl PlaylistService {
             playlist: Playlist {
                 id: playlist_id.into(),
                 name: row.name,
+                library_id: row.library_id.map(Id::from),
+                source_path: row.source_path,
                 track_count: Some(i64::try_from(entries.len()).unwrap_or(i64::MAX)),
                 duration_ms: Some(duration_ms),
                 revision: row.revision,
@@ -279,6 +351,9 @@ impl PlaylistService {
             .fetch(user_id, playlist_id)
             .await?
             .ok_or(PlaylistError::NotFound)?;
+        if stored.user_id != Some(user_id) {
+            return Err(PlaylistError::ReadOnly);
+        }
         if stored.revision != patch.revision {
             return Err(PlaylistError::Conflict);
         }
@@ -301,12 +376,13 @@ impl PlaylistService {
         // The revision check replaces locking around the reads and access check above.
         let updated = sqlx::query!(
             "UPDATE playlists SET name = ?, rules = ?, revision = revision + 1, updated_at = ?
-             WHERE id = ? AND revision = ?",
+             WHERE id = ? AND revision = ? AND user_id = ?",
             after.name,
             after.rules.as_ref().map(Json),
             now,
             playlist_id,
-            patch.revision
+            patch.revision,
+            user_id
         )
         .with_operation("UPDATE", "playlists")
         .execute(&mut tx)
@@ -333,8 +409,15 @@ impl PlaylistService {
     ) -> Result<Option<(Stored, Vec<i64>)>, sqlx::Error> {
         let Some(stored) = sqlx::query_as!(
             Stored,
-            r#"SELECT name, rules AS "rules: Json<SmartRules>", revision, created_at, updated_at
-               FROM playlists WHERE id = ? AND user_id = ?"#,
+            r#"SELECT p.user_id, p.library_id, p.source_path, p.name,
+                      p.rules AS "rules: Json<SmartRules>",
+                      p.revision, p.created_at, p.updated_at
+               FROM playlists p
+               WHERE p.id = ?1
+                 AND (p.user_id = ?2
+                      OR (p.library_id IS NOT NULL AND EXISTS (
+                            SELECT 1 FROM library_permissions lp
+                            WHERE lp.library_id = p.library_id AND lp.user_id = ?2)))"#,
             playlist_id,
             user_id
         )
@@ -358,7 +441,26 @@ impl PlaylistService {
     }
 
     #[tracing::instrument(skip(self), err(level = "info"))]
-    pub async fn delete(&self, user_id: i64, playlist_id: i64) -> Result<bool, sqlx::Error> {
+    pub async fn delete(&self, user_id: i64, playlist_id: i64) -> Result<bool, PlaylistError> {
+        let owner = sqlx::query_scalar!(
+            r#"SELECT p.user_id FROM playlists p
+               WHERE p.id = ?1
+                 AND (p.user_id = ?2
+                      OR (p.library_id IS NOT NULL AND EXISTS (
+                            SELECT 1 FROM library_permissions lp
+                            WHERE lp.library_id = p.library_id AND lp.user_id = ?2)))"#,
+            playlist_id,
+            user_id
+        )
+        .with_operation("SELECT", "playlists")
+        .fetch_optional(self.db.pool())
+        .await?;
+        let Some(owner) = owner else {
+            return Ok(false);
+        };
+        if owner != Some(user_id) {
+            return Err(PlaylistError::ReadOnly);
+        }
         let deleted = sqlx::query!(
             "DELETE FROM playlists WHERE id = ? AND user_id = ?",
             playlist_id,
@@ -437,7 +539,11 @@ impl PlaylistService {
     }
 }
 
-async fn write_tracks(tx: &mut Tx, playlist_id: i64, ids: &[i64]) -> Result<(), sqlx::Error> {
+pub(super) async fn write_tracks(
+    tx: &mut Tx,
+    playlist_id: i64,
+    ids: &[i64],
+) -> Result<(), sqlx::Error> {
     sqlx::query!(
         "DELETE FROM playlist_tracks WHERE playlist_id = ?",
         playlist_id
@@ -559,6 +665,8 @@ fn new_tracks<'a>(before: &Editable, after: &'a Editable) -> impl Iterator<Item 
 
 #[cfg(test)]
 mod tests {
+    use claveso_protocol::limits::MAX_M3U_BYTES;
+
     use super::*;
     use crate::library::LibraryService;
     use crate::testing::{TempDir, put, scan, user};
@@ -684,6 +792,7 @@ mod tests {
         libraries: LibraryService,
         alice: i64,
         bob: i64,
+        rock: i64,
         jazz: i64,
         rock_track: Id,
         jazz_track: Id,
@@ -702,7 +811,10 @@ mod tests {
                 std::path::Path::new(&root),
                 "1.flac",
                 "silence.flac",
-                &[(ItemKey::TrackTitle, name)],
+                &[
+                    (ItemKey::TrackTitle, name),
+                    (ItemKey::TrackArtist, "Artist"),
+                ],
             );
             let id = libraries.create(name, &root, None).await.unwrap();
             libraries.set_access(id, &[alice]).await.unwrap();
@@ -723,6 +835,7 @@ mod tests {
             libraries,
             alice,
             bob,
+            rock: ids[0].0,
             jazz: ids[1].0,
             rock_track: ids[0].1,
             jazz_track: ids[1].1,
@@ -941,5 +1054,136 @@ mod tests {
                 .await,
             Err(PlaylistError::Conflict)
         ));
+    }
+
+    #[tokio::test]
+    async fn imports_and_exports_m3u_by_path_and_metadata() {
+        let f = fixture().await;
+        let created = f
+            .service
+            .create(f.alice, "Mix", &[f.rock_track, f.jazz_track], None)
+            .await
+            .unwrap();
+        let id = created.playlist.id.get();
+        let exported = f.service.export_m3u(f.alice, id).await.unwrap();
+        assert!(
+            exported.starts_with("#EXTM3U\n#PLAYLIST:Mix\n"),
+            "{exported}"
+        );
+        assert_eq!(exported.matches("\n1.flac\n").count(), 2, "{exported}");
+        let root = f.libraries.get(f.rock).await.unwrap().root_path;
+        assert!(!exported.contains(&root), "{exported}");
+        assert!(exported.contains("#EXTINF:"), "{exported}");
+        assert!(exported.contains("Artist - rock"), "{exported}");
+
+        let imported = f
+            .service
+            .import_m3u(f.alice, None, &exported)
+            .await
+            .unwrap();
+        assert_eq!(imported.playlist.name, "Mix");
+        let ids: Vec<Id> = imported
+            .entries
+            .iter()
+            .map(|entry| entry.track_id)
+            .collect();
+        assert_eq!(ids, [f.rock_track, f.jazz_track]);
+
+        let metadata = "#EXTM3U\n#PLAYLIST:Meta\n#EXTINF:-1,Artist - rock\n/old/rock.flac\n\
+                        #EXTINF:-1,Artist - jazz\n/old/jazz.flac\n\
+                        #EXTINF:-1,Nobody - Missing\n/missing.flac\n";
+        let imported = f.service.import_m3u(f.alice, None, metadata).await.unwrap();
+        assert_eq!(imported.playlist.name, "Meta");
+        let ids: Vec<Id> = imported
+            .entries
+            .iter()
+            .map(|entry| entry.track_id)
+            .collect();
+        assert_eq!(ids, [f.rock_track, f.jazz_track]);
+
+        let duplicates = format!(
+            "#EXTM3U\n{}\n{}\n",
+            std::path::Path::new(&f.libraries.get(f.rock).await.unwrap().root_path)
+                .join("1.flac")
+                .to_string_lossy(),
+            std::path::Path::new(&f.libraries.get(f.rock).await.unwrap().root_path)
+                .join("1.flac")
+                .to_string_lossy()
+        );
+        let imported = f
+            .service
+            .import_m3u(f.alice, Some(" Twice "), &duplicates)
+            .await
+            .unwrap();
+        assert_eq!(imported.playlist.name, "Twice");
+        assert_eq!(imported.entries.len(), 2);
+        assert!(matches!(
+            f.service
+                .import_m3u(f.alice, Some("Big"), &"a".repeat(MAX_M3U_BYTES + 1))
+                .await,
+            Err(PlaylistError::InvalidM3u(_))
+        ));
+    }
+
+    #[tokio::test]
+    async fn library_playlist_files_are_shared_read_only_and_synced_at_scan() {
+        let f = fixture().await;
+        let root = f.libraries.get(f.rock).await.unwrap().root_path;
+        let folder = std::path::Path::new(&root).join("playlists");
+        std::fs::create_dir_all(&folder).unwrap();
+        let file = folder.join("mix.m3u");
+        std::fs::write(&file, "#EXTM3U\n#PLAYLIST:Road\n../1.flac\n").unwrap();
+        scan(&f.db, &f.libraries.get(f.rock).await.unwrap()).await;
+
+        let page = PageRequest {
+            offset: 0,
+            limit: 10,
+        };
+        let listed = f.service.list(f.alice, page).await.unwrap();
+        let shared = listed
+            .items
+            .iter()
+            .find(|playlist| playlist.source_path.as_deref() == Some("playlists/mix.m3u"))
+            .expect("the library playlist is listed");
+        assert_eq!(shared.name, "Road");
+        assert_eq!(shared.library_id, Some(Id::from(f.rock)));
+        assert_eq!(shared.track_count, Some(1));
+        let id = shared.id.get();
+        let detail = f.service.get(f.alice, id).await.unwrap().unwrap();
+        assert_eq!(detail.entries[0].track_id, f.rock_track);
+        assert!(f.service.get(f.bob, id).await.unwrap().is_none());
+        assert!(matches!(
+            f.service
+                .patch(f.alice, id, &patch(0, r#"[{"op":"rename","name":"Mine"}]"#))
+                .await,
+            Err(PlaylistError::ReadOnly)
+        ));
+        assert!(matches!(
+            f.service.delete(f.alice, id).await,
+            Err(PlaylistError::ReadOnly)
+        ));
+        let exported = f.service.export_m3u(f.alice, id).await.unwrap();
+        assert!(exported.contains("#PLAYLIST:Road"), "{exported}");
+
+        scan(&f.db, &f.libraries.get(f.rock).await.unwrap()).await;
+        assert_eq!(
+            f.service
+                .get(f.alice, id)
+                .await
+                .unwrap()
+                .unwrap()
+                .playlist
+                .revision,
+            0,
+            "an unchanged file does not bump the revision"
+        );
+        std::fs::write(&file, "#EXTM3U\n#PLAYLIST:Changed\n1.flac\n").unwrap();
+        scan(&f.db, &f.libraries.get(f.rock).await.unwrap()).await;
+        let changed = f.service.get(f.alice, id).await.unwrap().unwrap().playlist;
+        assert_eq!((changed.name.as_str(), changed.revision), ("Changed", 1));
+
+        std::fs::remove_file(&file).unwrap();
+        scan(&f.db, &f.libraries.get(f.rock).await.unwrap()).await;
+        assert!(f.service.get(f.alice, id).await.unwrap().is_none());
     }
 }

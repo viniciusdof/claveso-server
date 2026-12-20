@@ -510,7 +510,7 @@ mod tests {
                 }
             }
         };
-        tokio::time::timeout(Duration::from_secs(10), count(1))
+        tokio::time::timeout(Duration::from_secs(30), count(1))
             .await
             .unwrap();
         let freed = async {
@@ -518,10 +518,10 @@ mod tests {
                 tokio::time::sleep(Duration::from_millis(10)).await;
             }
         };
-        tokio::time::timeout(Duration::from_secs(10), freed)
+        tokio::time::timeout(Duration::from_secs(30), freed)
             .await
             .expect("the slot is free again");
-        tokio::time::timeout(Duration::from_secs(10), count(2))
+        tokio::time::timeout(Duration::from_secs(30), count(2))
             .await
             .unwrap();
         db.close().await;

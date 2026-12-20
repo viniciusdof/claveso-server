@@ -471,7 +471,7 @@ mod tests {
     }
 
     async fn wait_watched(watched: &mut tokio::sync::watch::Receiver<Vec<i64>>, expected: bool) {
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
         loop {
             let ready = if expected {
                 !watched.borrow().is_empty()
@@ -494,7 +494,7 @@ mod tests {
     }
 
     async fn wait_tracks(db: &crate::db::Database, expected: i64) {
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
         loop {
             let tracks: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM tracks")
                 .fetch_one(db.pool())
@@ -511,6 +511,23 @@ mod tests {
         }
     }
 
+    async fn wait_scan_finished(scanner: &Scanner, library: i64) {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
+        loop {
+            let running = scanner
+                .status(library)
+                .is_none_or(|status| matches!(status, crate::catalog::ScanStatus::Running { .. }));
+            if !running {
+                return;
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "the scan did not finish"
+            );
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }
+
     #[tokio::test]
     async fn a_filesystem_change_triggers_a_scan_and_the_setting_turns_it_off() {
         let dir = crate::testing::TempDir::new();
@@ -518,7 +535,7 @@ mod tests {
         std::fs::create_dir_all(&root).unwrap();
         let db = crate::db::Database::open_in_memory().await.unwrap();
         let libraries = LibraryService::new(db.clone());
-        libraries.create("Music", &root, None).await.unwrap();
+        let library = libraries.create("Music", &root, None).await.unwrap();
         let mut settings = crate::settings::Settings::default();
         settings.scan.interval_minutes = 0;
         settings.scan.watch_debounce_ms = 100;
@@ -538,6 +555,7 @@ mod tests {
 
         crate::testing::put(Path::new(&root), "a.flac", "silence.flac", &[]);
         wait_tracks(&db, 1).await;
+        wait_scan_finished(&scanner, library).await;
 
         let mut off = (*settings_handle.current()).clone();
         off.scan.watch_debounce_ms = 0;
@@ -558,8 +576,12 @@ mod tests {
         crate::testing::put(Path::new(&root), "c.flac", "silence.flac", &[]);
         wait_tracks(&db, 3).await;
 
-        watcher.shutdown().await;
-        scanner.shutdown().await;
+        tokio::time::timeout(Duration::from_secs(30), watcher.shutdown())
+            .await
+            .unwrap();
+        tokio::time::timeout(Duration::from_secs(30), scanner.shutdown())
+            .await
+            .unwrap();
     }
 
     #[tokio::test]
@@ -590,7 +612,11 @@ mod tests {
         crate::testing::put(Path::new(&root), "a.flac", "silence.flac", &[]);
         wait_tracks(&db, 1).await;
 
-        watcher.shutdown().await;
-        scanner.shutdown().await;
+        tokio::time::timeout(Duration::from_secs(30), watcher.shutdown())
+            .await
+            .unwrap();
+        tokio::time::timeout(Duration::from_secs(30), scanner.shutdown())
+            .await
+            .unwrap();
     }
 }

@@ -929,8 +929,23 @@ pub(crate) mod tests {
         signed_in_db(config, Database::open_in_memory().await.unwrap()).await
     }
 
+    pub(crate) async fn signed_in_with(
+        config: Config,
+        settings: Settings,
+    ) -> (Router, AppState, String) {
+        signed_in_db_with(config, settings, Database::open_in_memory().await.unwrap()).await
+    }
+
     pub(crate) async fn signed_in_db(config: Config, db: Database) -> (Router, AppState, String) {
-        let state = AppState::new(config, Settings::default(), db);
+        signed_in_db_with(config, Settings::default(), db).await
+    }
+
+    async fn signed_in_db_with(
+        config: Config,
+        settings: Settings,
+        db: Database,
+    ) -> (Router, AppState, String) {
+        let state = AppState::new(config, settings, db);
         let code = state.auth().setup_code().to_owned();
         let app = crate::http::build_router(state.clone()).unwrap();
         let body = format!("setup_code={code}&username=root&password=password1");

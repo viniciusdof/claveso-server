@@ -46,6 +46,8 @@ struct Inner {
     tasks: TaskTracker,
     open: Mutex<OpenSockets>,
     invites: DefaultKeyedRateLimiter<Id>,
+    #[cfg(test)]
+    command_quota: Mutex<Option<Quota>>,
 }
 
 #[derive(Default)]
@@ -187,6 +189,8 @@ impl ConnectService {
             tasks: TaskTracker::new(),
             open: Mutex::new(OpenSockets::default()),
             invites: RateLimiter::keyed(Quota::per_minute(INVITES_PER_MINUTE)),
+            #[cfg(test)]
+            command_quota: Mutex::new(None),
         }))
     }
 
@@ -238,6 +242,28 @@ impl ConnectService {
     #[must_use]
     pub fn metrics(&self) -> &Metrics {
         &self.0.metrics
+    }
+
+    #[cfg(test)]
+    pub(crate) fn command_quota(&self) -> Quota {
+        self.0
+            .command_quota
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .unwrap_or_else(|| {
+                Quota::per_second(
+                    NonZeroU32::new(super::MAX_COMMANDS_PER_SECOND).unwrap_or(NonZeroU32::MIN),
+                )
+            })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_command_quota(&self, quota: Quota) {
+        *self
+            .0
+            .command_quota
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Some(quota);
     }
 
     /// A failed check counts as active, so a database hiccup does not drop players.
@@ -541,6 +567,23 @@ impl ConnectService {
                 () = service.0.cancel.cancelled() => {}
             }
         });
+    }
+
+    #[cfg(test)]
+    pub(crate) fn grace_epoch(&self, device_id: Id) -> Option<u64> {
+        let world = self.world();
+        match world.devices.get(&device_id) {
+            Some(Presence {
+                link: Link::Grace { epoch },
+                ..
+            }) => Some(*epoch),
+            _ => None,
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn expire_grace_epoch(&self, device_id: Id, epoch: u64, now: i64) {
+        self.world().expire(device_id, epoch, now, None);
     }
 
     /// Moves a connected device to standby or back to its owner's session.
@@ -1749,10 +1792,12 @@ mod tests {
         let db = Database::open_in_memory().await.unwrap();
         let (service, alice) = service_with_grace(&db, 1);
         let track = queue_one_track(&db, 28_000).await;
-        play(&service, alice, track, now_ms());
+        let started = now_ms();
+        play(&service, alice, track, started);
         service.leave(Id::from(10));
+        let left = now_ms();
 
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
         let position_ms = loop {
             {
                 let world = service.world();
@@ -1769,9 +1814,10 @@ mod tests {
             );
             tokio::time::sleep(Duration::from_millis(20)).await;
         };
+        let before_leave = u64::try_from(left.saturating_sub(started)).unwrap_or(0);
         assert!(
-            position_ms < 500,
-            "the grace window must not count as playback: {position_ms}"
+            position_ms <= before_leave + 100,
+            "the grace window must not count as playback: {position_ms} ms, left after {before_leave} ms"
         );
     }
 

@@ -63,12 +63,13 @@ pub fn put(root: &Path, relative: &str, source: &str, items: &[(ItemKey, &str)])
     }
 }
 
-fn modified_after(path: &Path, previous: SystemTime) {
-    std::fs::File::options()
+pub(crate) fn modified_after(path: &Path, previous: SystemTime) {
+    let file = std::fs::File::options()
         .write(true)
         .open(path)
-        .unwrap()
-        .set_modified(previous + Duration::from_secs(1))
+        .or_else(|_| std::fs::File::open(path))
+        .unwrap();
+    file.set_modified(previous + Duration::from_secs(1))
         .unwrap();
 }
 

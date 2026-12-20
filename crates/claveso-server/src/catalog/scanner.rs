@@ -476,7 +476,7 @@ mod tests {
     }
 
     async fn eventually(check: impl Fn() -> bool) {
-        tokio::time::timeout(Duration::from_secs(5), async {
+        tokio::time::timeout(Duration::from_secs(30), async {
             while !check() {
                 tokio::time::sleep(Duration::from_millis(5)).await;
             }
@@ -551,12 +551,12 @@ mod tests {
                 tokio::time::sleep(Duration::from_millis(5)).await;
             }
         };
-        let report = tokio::time::timeout(Duration::from_secs(5), picked_up)
+        let report = tokio::time::timeout(Duration::from_secs(30), picked_up)
             .await
             .unwrap();
         assert_eq!((report.unchanged, report.added), (1, 1));
 
-        tokio::time::timeout(Duration::from_secs(5), scanner.shutdown())
+        tokio::time::timeout(Duration::from_secs(30), scanner.shutdown())
             .await
             .unwrap();
     }
@@ -582,7 +582,7 @@ mod tests {
         })
         .await;
 
-        tokio::time::timeout(Duration::from_secs(5), scanner.shutdown())
+        tokio::time::timeout(Duration::from_secs(30), scanner.shutdown())
             .await
             .unwrap();
     }

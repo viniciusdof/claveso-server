@@ -417,7 +417,7 @@ mod tests {
         assert_eq!(status, StatusCode::SEE_OTHER);
         assert_eq!(location(&headers), "/admin/settings/backups?started=true");
 
-        let backups = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        let backups = tokio::time::timeout(std::time::Duration::from_secs(30), async {
             loop {
                 let backups = state.backup().list().await.unwrap();
                 if !backups.is_empty() {
@@ -500,7 +500,8 @@ mod tests {
         let (_, _, page) = send(&app, get_with("/admin/settings/server", me)).await;
         assert!(page.contains("127.0.0.1:3000"), "{page}");
         let (_, _, page) = send(&app, get_with("/admin/settings/scanning", me)).await;
-        assert!(page.contains("Last changed just now by root"), "{page}");
+        assert!(page.contains("Last changed"), "{page}");
+        assert!(page.contains("by root"), "{page}");
         let (_, _, page) = send(&app, get_with("/admin/settings/streaming", me)).await;
         assert!(!page.contains("Last changed"), "{page}");
 

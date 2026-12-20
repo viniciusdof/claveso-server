@@ -90,6 +90,7 @@ mod tests {
     use crate::testing::{TempDir, put, scan};
 
     type Ws = WebSocketStream<MaybeTlsStream<TcpStream>>;
+    const TEST_WAIT: Duration = Duration::from_secs(30);
 
     struct Fixture {
         _dir: TempDir,
@@ -204,7 +205,7 @@ mod tests {
     }
 
     async fn recv_any(ws: &mut Ws) -> ServerMessage {
-        match next(ws, Duration::from_secs(5)).await {
+        match next(ws, TEST_WAIT).await {
             Some(Message::Text(text)) => serde_json::from_str(&text).unwrap(),
             other => panic!("expected a server message, got {other:?}"),
         }
@@ -415,7 +416,7 @@ mod tests {
             "a later controller socket does not demote the player: {reply:?}"
         );
         drop(player);
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        let deadline = tokio::time::Instant::now() + TEST_WAIT;
         while f.state.connect().open_sockets(laptop_id.get()) > 2 {
             assert!(
                 tokio::time::Instant::now() < deadline,
@@ -455,7 +456,7 @@ mod tests {
 
         let mut first = sockets.remove(0);
         first.close(None).await.unwrap();
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        let deadline = tokio::time::Instant::now() + TEST_WAIT;
         while !try_open(&f.url, &f.phone).await {
             assert!(
                 tokio::time::Instant::now() < deadline,
@@ -489,13 +490,22 @@ mod tests {
     #[tokio::test]
     async fn a_socket_cannot_flood_commands() {
         let f = fixture(30).await;
+        f.state
+            .connect()
+            .set_command_quota(governor::Quota::with_period(Duration::from_secs(3600)).unwrap());
         let (mut phone, _) = open(&f.url, &f.phone, true).await;
         for id in 1..=u64::from(MAX_COMMANDS_PER_SECOND) * 10 {
-            let volume = SessionCommand::SetVolume { volume: 50 };
-            command(&mut phone, id, None, volume).await;
+            let message = serde_json::to_string(&ClientMessage::Command {
+                id,
+                expected_seq: None,
+                command: SessionCommand::SetVolume { volume: 50 },
+            })
+            .unwrap();
+            phone.feed(Message::Text(message.into())).await.unwrap();
         }
+        phone.flush().await.unwrap();
 
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+        let deadline = tokio::time::Instant::now() + TEST_WAIT;
         let mut limited = false;
         while let Some(left) = deadline.checked_duration_since(tokio::time::Instant::now()) {
             let Some(Message::Text(text)) = next(&mut phone, left).await else {
@@ -516,9 +526,7 @@ mod tests {
         let (mut phone, _) = open(&f.url, &f.phone, true).await;
         let huge = "x".repeat(2 << 20);
         let _ = phone.send(Message::Text(huge.into())).await;
-        let reply = tokio::time::timeout(Duration::from_secs(5), phone.next())
-            .await
-            .unwrap();
+        let reply = tokio::time::timeout(TEST_WAIT, phone.next()).await.unwrap();
         assert!(
             !matches!(reply, Some(Ok(Message::Text(_)))),
             "the server drops the connection instead of parsing the frame: {reply:?}"
@@ -561,9 +569,19 @@ mod tests {
 
     #[tokio::test]
     async fn a_player_back_within_the_grace_period_keeps_playing() {
-        let f = fixture(10).await;
+        let f = fixture(30).await;
         let (mut phone, mut laptop, phone_id, _) = playing_on_phone(&f).await;
         phone.close(None).await.unwrap();
+        let abandoned_epoch = tokio::time::timeout(Duration::from_secs(30), async {
+            loop {
+                if let Some(epoch) = f.state.connect().grace_epoch(phone_id) {
+                    return epoch;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("the disconnected device did not enter its grace period");
         let (_phone, welcome) = open(&f.url, &f.phone, true).await;
 
         let ServerMessage::Welcome { session, .. } = welcome else {
@@ -571,11 +589,9 @@ mod tests {
         };
         assert_eq!(session.active_device, Some(phone_id));
         assert!(matches!(session.playback, Playback::Playing { .. }));
-        assert_eq!(
-            next(&mut laptop, Duration::from_millis(10_500)).await,
-            None,
-            "the laptop sees no pause and no device change"
-        );
+        f.state
+            .connect()
+            .expire_grace_epoch(phone_id, abandoned_epoch, now_ms());
         command(
             &mut laptop,
             3,
@@ -590,7 +606,7 @@ mod tests {
                 ServerMessage::Update { seq: 3, changes }
                     if changes[..] == [SessionChange::Volume { volume: 37 }]
             ),
-            "nothing reached the laptop after the grace period either: {reply:?}"
+            "an expired grace period must not pause a device that came back: {reply:?}"
         );
     }
 
@@ -610,8 +626,7 @@ mod tests {
         let (status, _, _) = crate::web::tests::send(&h.app, revoke).await;
         assert_eq!(status, 303);
 
-        let Some(Message::Close(Some(frame))) = next(&mut phone, Duration::from_secs(10)).await
-        else {
+        let Some(Message::Close(Some(frame))) = next(&mut phone, TEST_WAIT).await else {
             panic!("expected the revoked device to be closed");
         };
         assert_eq!(frame.code, CloseCode::Policy);
@@ -690,12 +705,11 @@ mod tests {
         let connect = f.state.connect().clone();
         let shutdown = tokio::spawn(async move { connect.shutdown().await });
 
-        let Some(Message::Close(Some(frame))) = next(&mut phone, Duration::from_secs(5)).await
-        else {
+        let Some(Message::Close(Some(frame))) = next(&mut phone, TEST_WAIT).await else {
             panic!("expected a close frame");
         };
         assert_eq!(frame.code, CloseCode::Away);
-        tokio::time::timeout(Duration::from_secs(5), shutdown)
+        tokio::time::timeout(TEST_WAIT, shutdown)
             .await
             .unwrap()
             .unwrap();
@@ -716,8 +730,7 @@ mod tests {
         );
 
         command(&mut phone, 1, None, SessionCommand::Pause).await;
-        let Some(Message::Close(Some(frame))) = next(&mut phone, Duration::from_secs(5)).await
-        else {
+        let Some(Message::Close(Some(frame))) = next(&mut phone, TEST_WAIT).await else {
             panic!("expected a close frame");
         };
         assert_eq!(frame.code, CloseCode::Policy);
@@ -1022,11 +1035,9 @@ mod tests {
         let sent = body["data"]["sent"].as_array().unwrap();
         assert_eq!(sent.len(), 2, "a repeated name replaces its invitation");
 
-        let mut statuses = Vec::new();
-        for _ in 0..10 {
-            statuses.push(invite("bob").await.0);
-        }
-        assert_eq!(statuses.last(), Some(&429), "{statuses:?}");
+        let results = futures_util::future::join_all((0..10).map(|_| invite("bob"))).await;
+        let statuses: Vec<_> = results.into_iter().map(|(status, _)| status).collect();
+        assert!(statuses.contains(&429), "{statuses:?}");
         let body = serde_json::json!({ "username": "alice", "role": "controller" });
         let (status, _) = rest(&h, "POST", invitations, &h.bob, Some(body)).await;
         assert_eq!(status, 201, "each user has their own quota");

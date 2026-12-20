@@ -332,6 +332,8 @@ pub struct Transcoder {
     cancel: CancellationToken,
     tasks: TaskTracker,
     metrics: Metrics,
+    #[cfg(test)]
+    activity: watch::Sender<u64>,
 }
 
 impl std::fmt::Debug for Transcoder {
@@ -363,6 +365,8 @@ impl Transcoder {
             cancel: CancellationToken::new(),
             tasks: TaskTracker::new(),
             metrics,
+            #[cfg(test)]
+            activity: watch::channel(0_u64).0,
         };
         transcoder.watch(settings.subscribe());
         transcoder
@@ -433,6 +437,8 @@ impl Transcoder {
             Claimed::Joined(encode) => {
                 self.metrics.transcode(&profile.id, "joined");
                 let listening = encode.progress.subscribe();
+                #[cfg(test)]
+                self.note_activity();
                 (encode, listening)
             }
             Claimed::Owned(claim, listening) => {
@@ -449,14 +455,14 @@ impl Transcoder {
     }
 
     #[cfg(test)]
-    pub(crate) fn listeners_from(&self, start_ms: u32) -> Option<usize> {
-        let suffix = format!("-{start_ms}");
-        self.inflight
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .iter()
-            .find(|(key, _)| key.ends_with(&suffix))
-            .map(|(_, encode)| encode.progress.receiver_count())
+    pub(crate) fn activity(&self) -> watch::Receiver<u64> {
+        self.activity.subscribe()
+    }
+
+    #[cfg(test)]
+    fn note_activity(&self) {
+        self.activity
+            .send_modify(|tick| *tick = tick.wrapping_add(1));
     }
 
     fn claim(&self, key: &str, path: PathBuf) -> Claimed {
@@ -478,6 +484,8 @@ impl Transcoder {
             cancel: self.cancel.child_token(),
         });
         inflight.insert(key.to_owned(), Arc::clone(&encode));
+        #[cfg(test)]
+        self.note_activity();
         let claim = Claim {
             inflight: Arc::clone(&self.inflight),
             key: key.to_owned(),

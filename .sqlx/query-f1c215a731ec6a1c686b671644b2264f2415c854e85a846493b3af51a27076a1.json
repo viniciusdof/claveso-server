@@ -1,0 +1,69 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT t.id AS \"id!\", t.match_key AS \"match_key!\", t.duration_ms AS \"duration_ms!\",\n                  t.artist_tag,\n                  (SELECT json_group_array(ar.name)\n                   FROM track_artists ta JOIN artists ar ON ar.id = ta.artist_id\n                   WHERE ta.track_id = t.id AND ta.role = 'artist') AS \"artists!: Json<Vec<String>>\"\n           FROM tracks t\n           WHERE t.missing_at IS NULL\n             AND t.match_key IN (SELECT value FROM json_each(?1))\n             AND (?2 IS NULL OR t.library_id = ?2)\n             AND (?3 IS NULL OR EXISTS (SELECT 1 FROM library_permissions lp\n                                        WHERE lp.library_id = t.library_id AND lp.user_id = ?3))\n           ORDER BY t.id",
+  "describe": {
+    "columns": [
+      {
+        "name": "id!",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "tracks",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "name": "match_key!",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "tracks",
+            "name": "match_key"
+          }
+        }
+      },
+      {
+        "name": "duration_ms!",
+        "ordinal": 2,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "tracks",
+            "name": "duration_ms"
+          }
+        }
+      },
+      {
+        "name": "artist_tag",
+        "ordinal": 3,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "tracks",
+            "name": "artist_tag"
+          }
+        }
+      },
+      {
+        "name": "artists!: Json<Vec<String>>",
+        "ordinal": 4,
+        "type_info": "Text",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      true,
+      true
+    ]
+  },
+  "hash": "f1c215a731ec6a1c686b671644b2264f2415c854e85a846493b3af51a27076a1"
+}

@@ -16,6 +16,7 @@ pub const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 pub const MAX_BODY_BYTES: usize = 64 * 1024;
 pub const MAX_HISTORY_BODY_BYTES: usize = 512 * 1024;
 pub const MAX_PLAYLIST_BODY_BYTES: usize = 1024 * 1024;
+pub const MAX_PLAYLIST_IMPORT_BODY_BYTES: usize = 4 * 1024 * 1024;
 
 pub(crate) fn is_stream(request: &Request) -> bool {
     let path = request.uri().path();

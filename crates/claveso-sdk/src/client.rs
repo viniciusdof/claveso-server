@@ -6,12 +6,12 @@ use bytes::Bytes;
 use claveso_protocol::{
     API_VERSION, Album, AlbumDetail, ApiResponse, Artist, ArtistDetail, ArtistListQuery,
     AutoplayRequest, AutoplayResult, CoverQuery, CreatePlaylistRequest, CurrentUser, Favorite,
-    FavoriteKind, HistoryEntry, HistoryReceipt, Id, Invitation, Invitations, InviteRequest,
-    Library, ListQuery, ListenRule, Lyrics, MemberRole, NewHistoryEntry, Page, PageQuery, Playlist,
-    PlaylistDetail, PlaylistOp, PlaylistPatch, RecordHistoryRequest, Related, RelatedQuery,
-    ScanStatus, SearchQuery, SearchResults, ServerInfo, SetListenRule, SetRoleRequest,
-    SignInRequest, SignInResponse, SmartRules, StartScanQuery, Track, TrackBatchRequest,
-    TrackListQuery, UserListenRule, Waveform,
+    FavoriteKind, HistoryEntry, HistoryReceipt, Id, ImportPlaylistRequest, Invitation, Invitations,
+    InviteRequest, Library, ListQuery, ListenRule, Lyrics, MemberRole, NewHistoryEntry, Page,
+    PageQuery, Playlist, PlaylistDetail, PlaylistOp, PlaylistPatch, RecordHistoryRequest, Related,
+    RelatedQuery, ScanStatus, SearchQuery, SearchResults, ServerInfo, SetListenRule,
+    SetRoleRequest, SignInRequest, SignInResponse, SmartRules, StartScanQuery, Track,
+    TrackBatchRequest, TrackListQuery, UserListenRule, Waveform,
 };
 use reqwest::{Method, RequestBuilder, Response, StatusCode, Url, header};
 use serde::de::DeserializeOwned;
@@ -743,6 +743,42 @@ impl Client {
         };
         self.data(self.request(Method::POST, "/playlists").json(&body))
             .await
+    }
+
+    /// Imports an M3U/M3U8 playlist, matching entries by path then metadata.
+    ///
+    /// # Errors
+    ///
+    /// [`SdkError::Validation`] for a bad name or M3U content; see [`Client::create_playlist`].
+    pub async fn import_playlist(
+        &self,
+        name: Option<&str>,
+        content: &str,
+    ) -> Result<PlaylistDetail, SdkError> {
+        let body = ImportPlaylistRequest {
+            name: name.map(ToOwned::to_owned),
+            content: content.to_owned(),
+        };
+        self.data(self.request(Method::POST, "/playlists/import").json(&body))
+            .await
+    }
+
+    /// URL of a playlist as M3U8; needs the Bearer token.
+    #[must_use]
+    pub fn playlist_export_url(&self, id: Id) -> String {
+        self.url(&format!("/playlists/{id}/export"))
+    }
+
+    /// Exports a playlist as M3U8.
+    ///
+    /// # Errors
+    ///
+    /// See [`SdkError`].
+    pub async fn export_playlist(&self, id: Id) -> Result<String, SdkError> {
+        let response = self
+            .send(self.request(Method::GET, &format!("/playlists/{id}/export")))
+            .await?;
+        Ok(response.text().await?)
     }
 
     /// Creates a smart playlist, whose entries are the tracks `rules` match on each read.

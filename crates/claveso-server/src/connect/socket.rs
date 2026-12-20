@@ -1,9 +1,11 @@
-use std::num::NonZeroU32;
-
 use axum::extract::ws::{CloseFrame, Message, Utf8Bytes, WebSocket, close_code};
 use claveso_protocol::connect::{HELLO_TIMEOUT, IDLE_TIMEOUT, PING_INTERVAL};
 use claveso_protocol::{ClientMessage, Id, ServerMessage};
-use governor::{Quota, RateLimiter};
+#[cfg(not(test))]
+use governor::Quota;
+use governor::RateLimiter;
+#[cfg(not(test))]
+use std::num::NonZeroU32;
 use tokio::sync::broadcast;
 use tokio::sync::broadcast::error::RecvError;
 use tokio::time::{Instant, interval, timeout};
@@ -50,9 +52,13 @@ pub async fn serve(
     let mut ping = interval(PING_INTERVAL);
     let mut last_heard = Instant::now();
     let mut last_touched = Instant::now();
-    let commands = RateLimiter::direct(Quota::per_second(
+    #[cfg(test)]
+    let quota = connect.command_quota();
+    #[cfg(not(test))]
+    let quota = Quota::per_second(
         NonZeroU32::new(super::MAX_COMMANDS_PER_SECOND).unwrap_or(NonZeroU32::MIN),
-    ));
+    );
+    let commands = RateLimiter::direct(quota);
 
     if let Some(mut attached) = reattach(&connect, &mut socket, device_id, &mut personal).await {
         loop {

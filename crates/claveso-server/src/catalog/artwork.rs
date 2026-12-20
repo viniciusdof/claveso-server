@@ -705,9 +705,13 @@ mod tests {
             let source = source.clone();
             async move { service.render(&source).await }
         });
-        while Arc::strong_count(&service.flights.lock().unwrap()[&cached]) < 3 {
-            tokio::task::yield_now().await;
-        }
+        tokio::time::timeout(Duration::from_secs(30), async {
+            while Arc::strong_count(&service.flights.lock().unwrap()[&cached]) < 3 {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("the waiting render never registered");
         std::fs::create_dir_all(cached.parent().unwrap()).unwrap();
         std::fs::write(&cached, b"rendered by the first request").unwrap();
         drop(first);

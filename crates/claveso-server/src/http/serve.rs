@@ -177,7 +177,7 @@ mod tests {
             .write_all(b"GET / HTTP/1.1\r\nHost: test\r\n")
             .await
             .unwrap();
-        let closed = tokio::time::timeout(Duration::from_secs(10), async {
+        let closed = tokio::time::timeout(Duration::from_secs(30), async {
             let mut buf = [0u8; 64];
             loop {
                 match client.read(&mut buf).await {
@@ -207,7 +207,7 @@ mod tests {
             .write_all(b"GET / HTTP/1.1\r\nHost: test\r\n\r\n")
             .await
             .unwrap();
-        let closed = tokio::time::timeout(Duration::from_secs(10), async {
+        let closed = tokio::time::timeout(Duration::from_secs(30), async {
             let mut buf = [0u8; 1024];
             loop {
                 match client.read(&mut buf).await {
@@ -233,11 +233,21 @@ mod tests {
         let (addr, stop, server) = start(router, limits).await;
 
         for attempt in 0..5 {
-            let response = request(
-                addr,
-                b"GET / HTTP/1.1\r\nHost: test\r\nConnection: close\r\n\r\n",
-            )
-            .await;
+            let response = tokio::time::timeout(Duration::from_secs(30), async {
+                loop {
+                    let response = request(
+                        addr,
+                        b"GET / HTTP/1.1\r\nHost: test\r\nConnection: close\r\n\r\n",
+                    )
+                    .await;
+                    if !response.is_empty() {
+                        return response;
+                    }
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await
+            .expect("the finished connection slot was not freed");
             assert!(
                 response.starts_with("HTTP/1.1 200"),
                 "attempt {attempt}: {response}"

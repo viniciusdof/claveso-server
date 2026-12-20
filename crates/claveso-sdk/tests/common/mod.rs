@@ -49,13 +49,20 @@ pub async fn server(name: &str) -> Result<Server, Box<dyn std::error::Error>> {
     if !state.scanner().start(library, false) {
         return Err("scan did not start".into());
     }
-    loop {
-        match state.scanner().status(library) {
-            Some(ScanStatus::Finished { .. }) => break,
-            Some(ScanStatus::Running { .. }) => tokio::time::sleep(Duration::from_millis(10)).await,
-            other => return Err(format!("scan did not finish: {other:?}").into()),
+    let finished = async {
+        loop {
+            match state.scanner().status(library) {
+                Some(ScanStatus::Finished { .. }) => return Ok(()),
+                Some(ScanStatus::Running { .. }) => {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+                other => return Err(format!("scan did not finish: {other:?}")),
+            }
         }
-    }
+    };
+    tokio::time::timeout(Duration::from_secs(30), finished)
+        .await
+        .map_err(|_| "scan timed out")??;
 
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
     let url = format!("http://{}", listener.local_addr()?);

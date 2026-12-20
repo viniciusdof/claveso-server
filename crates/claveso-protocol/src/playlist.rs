@@ -11,6 +11,10 @@ pub struct Playlist {
     pub id: Id,
     /// Display name, 1 to 100 characters.
     pub name: String,
+    /// Library whose playlist file this playlist is kept in sync from; `null` for a user's own playlist.
+    pub library_id: Option<Id>,
+    /// File path inside that library, relative to its root; `null` for a user's own playlist.
+    pub source_path: Option<String>,
     /// Number of entries, available or not; `null` for a smart playlist in a list.
     pub track_count: Option<i64>,
     /// Total duration of the available entries, in milliseconds; `null` for a smart playlist in a list.
@@ -283,6 +287,17 @@ pub struct CreatePlaylistRequest {
     pub rules: Option<SmartRules>,
 }
 
+/// A playlist imported from M3U/M3U8 text.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct ImportPlaylistRequest {
+    /// Playlist name; derived from `#PLAYLIST`, or `Imported playlist` when omitted.
+    #[serde(default)]
+    pub name: Option<String>,
+    /// M3U/M3U8 contents, up to 2 MiB.
+    pub content: String,
+}
+
 /// An edit to a playlist, applied only if it is still at `revision`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
@@ -368,6 +383,14 @@ mod tests {
             serde_json::from_str(r#"{"name":"Road trip"}"#).unwrap();
         assert_eq!(request.tracks, Vec::<Id>::new());
         assert_eq!(request.rules, None);
+    }
+
+    #[test]
+    fn an_import_needs_only_the_content() {
+        let request: ImportPlaylistRequest =
+            serde_json::from_str(r##"{"content":"#EXTM3U"}"##).unwrap();
+        assert_eq!(request.name, None);
+        assert_eq!(request.content, "#EXTM3U");
     }
 
     #[test]

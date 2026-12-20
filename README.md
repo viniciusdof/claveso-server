@@ -49,8 +49,10 @@ server admin (`/admin`) and your own account (`/account`).
   sessions are supported; in a Jam, contributors can only add to the queue.
 - **Listening history and favorites.** Every play and skip is recorded, and offline plays sync later
   without duplicates. Each user can favorite tracks, albums and artists.
-- **Playlists.** Regular playlists with conflict-safe edits, plus rule-based smart playlists built
-  from tags, libraries, play history, skips, favorites and dates.
+- **Playlists.** Regular playlists with conflict-safe edits, rule-based smart playlists built
+  from tags, libraries, play history, skips, favorites and dates, and M3U/M3U8 import/export.
+  `.m3u`/`.m3u8` files inside a library folder become read-only shared playlists kept in sync by
+  scans, matching entries by path and then `#EXTINF` metadata.
 - **Autoplay.** Picks tracks for a seed track or artist from what the user can play, using similar
   artists and tracks, genres, favorites and listening history, and appends them to the Connect queue.
 - **Lyrics.** Synced and plain lyrics from `.lrc`, `.ttml`, `.srt` and `.txt` sidecars and

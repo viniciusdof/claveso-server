@@ -1,0 +1,38 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT t.id AS \"id!\", t.relative_path AS \"relative_path!\"\n           FROM json_each(?1) ids\n           JOIN tracks t ON t.id = ids.value AND t.missing_at IS NULL\n           WHERE EXISTS (SELECT 1 FROM library_permissions p\n                         WHERE p.library_id = t.library_id AND p.user_id = ?2)",
+  "describe": {
+    "columns": [
+      {
+        "name": "id!",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "tracks",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "name": "relative_path!",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "tracks",
+            "name": "relative_path"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": [
+      false,
+      false
+    ]
+  },
+  "hash": "da26677a26bcdda14aeb70384667209fa787de49c5d85ff4a3b055c7811464da"
+}

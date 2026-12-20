@@ -56,6 +56,9 @@ pub enum ScanError {
 
     #[error("scan task failed: {0}")]
     Task(#[from] tokio::task::JoinError),
+
+    #[error(transparent)]
+    Playlist(#[from] crate::playlists::PlaylistError),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -83,6 +86,7 @@ struct FolderRow {
     deep_at: i64,
     cover: Option<(usize, String)>,
     sidecars: Vec<String>,
+    playlists: Vec<String>,
     present_tracks: i64,
 }
 
@@ -106,6 +110,7 @@ enum WalkEvent {
 struct Walked {
     covers: HashMap<PathBuf, (usize, String)>,
     sidecars_by_stem: HashMap<String, String>,
+    playlists: Vec<String>,
     unreadable: Vec<PathBuf>,
 }
 
@@ -300,7 +305,7 @@ pub(crate) async fn scan_library_with_hints(
         &mut report,
     )
     .await?;
-    reconcile(&mut cache, library.id, &view, &failures).await?;
+    reconcile(&mut cache, library.id, &root, &view, &failures).await?;
     save_folders(db, library.id, &summary.folders).await?;
     clear_scan_seen(db, library.id).await?;
     save_fingerprint(db, library.id, &fingerprint).await?;
@@ -326,7 +331,8 @@ async fn load_folders(
     library_id: i64,
 ) -> Result<HashMap<String, FolderRow>, sqlx::Error> {
     let rows = sqlx::query!(
-        "SELECT relative_path, mtime_ns, deep_at, cover, cover_rank, sidecars, present_tracks
+        "SELECT relative_path, mtime_ns, deep_at, cover, cover_rank, sidecars, playlists,
+                present_tracks
          FROM scan_folders WHERE library_id = ?",
         library_id
     )
@@ -346,6 +352,7 @@ async fn load_folders(
                         .zip(row.cover_rank)
                         .map(|(path, rank)| (usize::try_from(rank).unwrap_or(usize::MAX), path)),
                     sidecars: serde_json::from_str(&row.sidecars).unwrap_or_default(),
+                    playlists: serde_json::from_str(&row.playlists).unwrap_or_default(),
                     present_tracks: row.present_tracks,
                 },
             )
@@ -405,16 +412,19 @@ async fn save_folders(
                 None => (None, None),
             };
             let sidecars = serde_json::to_string(&row.sidecars).unwrap_or_else(|_| "[]".to_owned());
+            let playlists =
+                serde_json::to_string(&row.playlists).unwrap_or_else(|_| "[]".to_owned());
             let present = counts.get(*folder).copied().unwrap_or(0);
             sqlx::query!(
                 "INSERT INTO scan_folders
                    (library_id, relative_path, mtime_ns, deep_at, cover, cover_rank, sidecars,
-                    present_tracks)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+                    playlists, present_tracks)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
                  ON CONFLICT (library_id, relative_path) DO UPDATE SET
                    mtime_ns = excluded.mtime_ns, deep_at = excluded.deep_at,
                    cover = excluded.cover, cover_rank = excluded.cover_rank,
-                   sidecars = excluded.sidecars, present_tracks = excluded.present_tracks",
+                   sidecars = excluded.sidecars, playlists = excluded.playlists,
+                   present_tracks = excluded.present_tracks",
                 library_id,
                 folder,
                 row.mtime_ns,
@@ -422,6 +432,7 @@ async fn save_folders(
                 cover,
                 rank,
                 sidecars,
+                playlists,
                 present,
             )
             .with_operation("INSERT", "scan_folders")
@@ -803,6 +814,7 @@ pub(crate) fn id_list(ids: impl IntoIterator<Item = i64>) -> String {
 async fn reconcile(
     cache: &mut Cache,
     library_id: i64,
+    root: &Path,
     walked: &Walked,
     failures: &[(String, String)],
 ) -> Result<(), ScanError> {
@@ -831,6 +843,16 @@ async fn reconcile(
     sync_track_lyrics(&cache.db, library_id, walked).await?;
     tokio::task::yield_now().await;
 
+    crate::playlists::sync_library_playlists(
+        &cache.db,
+        library_id,
+        root,
+        &walked.playlists,
+        &walked.unreadable,
+    )
+    .await?;
+    tokio::task::yield_now().await;
+
     let mut tx = cache.db.begin_write().await?;
     sync_unreadable_files(&mut tx, library_id, failures).await?;
     tx.commit().await?;
@@ -841,7 +863,9 @@ impl Walked {
     fn from_folders(summary: &WalkSummary) -> Self {
         let mut covers = HashMap::new();
         let mut sidecars_by_stem = HashMap::new();
+        let mut playlists = Vec::new();
         for (folder, entry) in &summary.folders {
+            playlists.extend(entry.row.playlists.iter().cloned());
             if let Some((rank, cover)) = &entry.row.cover {
                 covers.insert(PathBuf::from(folder), (*rank, cover.clone()));
             }
@@ -861,9 +885,12 @@ impl Walked {
                 }
             }
         }
+        playlists.sort();
+        playlists.dedup();
         Self {
             covers,
             sidecars_by_stem,
+            playlists,
             unreadable: summary.unreadable.clone(),
         }
     }
@@ -1076,6 +1103,8 @@ fn walk_sync(
             if replace {
                 entry_state.row.cover = Some((rank, relative.to_owned()));
             }
+        } else if crate::playlists::is_playlist_path(path) {
+            entry_state.row.playlists.push(relative.to_owned());
         } else if lyrics::is_sidecar(path) {
             entry_state.row.sidecars.push(relative.to_owned());
         } else if tags::is_audio(path)
@@ -2649,6 +2678,7 @@ mod tests {
         put(&root, "a/01.flac", "silence.flac", ONE);
         std::fs::write(root.join("a/cover.jpg"), jpeg(4, 4)).unwrap();
         std::fs::write(root.join("a/01.lrc"), "[00:01.00]Line").unwrap();
+        std::fs::write(root.join("a/mix.m3u"), "#EXTM3U\n01.flac\n").unwrap();
         let (db, library) = library(&root).await;
         let title = || async {
             sqlx::query_scalar::<_, String>(
@@ -2687,6 +2717,15 @@ mod tests {
             Some("a/01.lrc"),
             "cached sidecars survive"
         );
+        let playlist_tracks: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM playlist_tracks pt
+             JOIN playlists p ON p.id = pt.playlist_id
+             WHERE p.source_path = 'a/mix.m3u'",
+        )
+        .fetch_one(db.pool())
+        .await
+        .unwrap();
+        assert_eq!(playlist_tracks, 1, "cached playlist files survive");
 
         let forced = scan_library_with_hints(
             &db,
@@ -2723,8 +2762,9 @@ mod tests {
             &root.join("a/01.flac"),
             &[(ItemKey::TrackTitle, "Edited third")],
         );
-        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        let previous = std::fs::metadata(&root).unwrap().modified().unwrap();
         put(&root, "b/02.flac", "silence.flac", TWO);
+        crate::testing::modified_after(&root, previous);
         let changed = scan_mode(&db, &library, false).await;
         assert_eq!(
             (changed.added, changed.unchanged, changed.updated),

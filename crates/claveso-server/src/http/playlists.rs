@@ -1,10 +1,11 @@
 use axum::Json;
 use axum::extract::rejection::{JsonRejection, PathRejection, QueryRejection};
 use axum::extract::{Path, Query, State};
-use axum::http::StatusCode;
+use axum::http::{HeaderValue, StatusCode, header};
+use axum::response::{IntoResponse as _, Response};
 use claveso_protocol::{
-    ApiErrorResponse, ApiResponse, CreatePlaylistRequest, Id, Page, PageQuery, Playlist,
-    PlaylistDetail, PlaylistPatch,
+    ApiErrorResponse, ApiResponse, CreatePlaylistRequest, Id, ImportPlaylistRequest, Page,
+    PageQuery, Playlist, PlaylistDetail, PlaylistPatch,
 };
 
 use super::catalog::page_request;
@@ -21,8 +22,12 @@ impl From<PlaylistError> for HttpError {
             PlaylistError::Conflict => {
                 Self::new(StatusCode::CONFLICT, "revision_conflict", message)
             }
+            PlaylistError::ReadOnly => Self::new(StatusCode::FORBIDDEN, "read_only", message),
             PlaylistError::InvalidEdit(_) => {
                 Self::new(StatusCode::UNPROCESSABLE_ENTITY, "invalid_edit", message)
+            }
+            PlaylistError::InvalidM3u(_) => {
+                Self::validation(vec![field_error("content", "invalid", &message)])
             }
             PlaylistError::InvalidName => {
                 Self::validation(vec![field_error("name", "invalid", &message)])
@@ -43,6 +48,7 @@ impl From<PlaylistError> for HttpError {
             ),
             PlaylistError::Database(err) => Self::internal(&err),
             PlaylistError::Clock(err) => Self::internal(&err),
+            PlaylistError::Task(err) => Self::internal(&err),
         }
     }
 }
@@ -112,6 +118,72 @@ pub async fn create(
 }
 
 #[utoipa::path(
+    post,
+    path = "/api/v1/playlists/import",
+    operation_id = "importPlaylist",
+    summary = "Import an M3U/M3U8 playlist",
+    description = "Resolves entries against the user's accessible libraries by path first, then by `#EXTINF` metadata; unmatched entries are skipped and repeated entries are kept.",
+    tag = "playlists",
+    security(("bearer_auth" = [])),
+    request_body = ImportPlaylistRequest,
+    responses(
+        (status = 201, description = "The new playlist", body = ApiResponse<PlaylistDetail>),
+        (status = 400, description = "Malformed body", body = ApiErrorResponse),
+        (status = 401, description = "Missing, invalid or revoked token", body = ApiErrorResponse),
+        (status = 422, description = "Invalid name or M3U content", body = ApiErrorResponse)
+    )
+)]
+pub async fn import(
+    State(state): State<AppState>,
+    user: AuthUser,
+    body: Result<Json<ImportPlaylistRequest>, JsonRejection>,
+) -> Result<(StatusCode, Json<ApiResponse<PlaylistDetail>>), HttpError> {
+    let Json(request) = body?;
+    let detail = state
+        .playlists()
+        .import_m3u(user.user_id, request.name.as_deref(), &request.content)
+        .await?;
+    Ok((StatusCode::CREATED, Json(ApiResponse::new(detail))))
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/v1/playlists/{id}/export",
+    operation_id = "exportPlaylist",
+    summary = "Export a playlist as M3U8",
+    description = "Entries whose track is unavailable are skipped; paths are relative to each track's library root and `#EXTINF` carries metadata for matching elsewhere.",
+    tag = "playlists",
+    security(("bearer_auth" = [])),
+    params(("id" = Id, Path, description = "Playlist id")),
+    responses(
+        (status = 200, description = "The playlist as M3U8", content((String = "audio/x-mpegurl"))),
+        (status = 400, description = "Malformed id", body = ApiErrorResponse),
+        (status = 401, description = "Missing, invalid or revoked token", body = ApiErrorResponse),
+        (status = 404, description = "No such playlist of this user", body = ApiErrorResponse),
+        (status = 503, description = "A smart playlist's rules ran past the evaluation time budget", body = ApiErrorResponse)
+    )
+)]
+pub async fn export(
+    State(state): State<AppState>,
+    user: AuthUser,
+    id: Result<Path<Id>, PathRejection>,
+) -> Result<Response, HttpError> {
+    let id = id?.0.get();
+    let m3u = state.playlists().export_m3u(user.user_id, id).await?;
+    let mut response = m3u.into_response();
+    let headers = response.headers_mut();
+    headers.insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("audio/x-mpegurl; charset=utf-8"),
+    );
+    let disposition =
+        HeaderValue::from_str(&format!("attachment; filename=\"playlist-{id}.m3u8\""))
+            .map_err(|err| HttpError::internal(&err))?;
+    headers.insert(header::CONTENT_DISPOSITION, disposition);
+    Ok(response)
+}
+
+#[utoipa::path(
     get,
     path = "/api/v1/playlists/{id}",
     operation_id = "getPlaylist",
@@ -155,6 +227,7 @@ pub async fn get(
         (status = 200, description = "The edited playlist", body = ApiResponse<PlaylistDetail>),
         (status = 400, description = "Malformed id or body", body = ApiErrorResponse),
         (status = 401, description = "Missing, invalid or revoked token", body = ApiErrorResponse),
+        (status = 403, description = "The playlist is kept in sync from a library file", body = ApiErrorResponse),
         (status = 404, description = "No such playlist of this user", body = ApiErrorResponse),
         (status = 409, description = "The playlist changed since `revision`", body = ApiErrorResponse),
         (status = 415, description = "Not a JSON body", body = ApiErrorResponse),
@@ -175,9 +248,13 @@ pub async fn patch(
         Ok(_) => "applied",
         Err(PlaylistError::Conflict) => "conflict",
         Err(PlaylistError::NotFound) => "not_found",
-        Err(PlaylistError::Database(_) | PlaylistError::Clock(_) | PlaylistError::TooSlow(_)) => {
-            "failed"
-        }
+        Err(
+            PlaylistError::Database(_)
+            | PlaylistError::Clock(_)
+            | PlaylistError::Task(_)
+            | PlaylistError::TooSlow(_),
+        ) => "failed",
+        Err(PlaylistError::ReadOnly) => "read_only",
         Err(_) => "invalid",
     });
     Ok(Json(ApiResponse::new(result?)))
@@ -195,6 +272,7 @@ pub async fn patch(
         (status = 204, description = "Deleted"),
         (status = 400, description = "Malformed id", body = ApiErrorResponse),
         (status = 401, description = "Missing, invalid or revoked token", body = ApiErrorResponse),
+        (status = 403, description = "The playlist is kept in sync from a library file", body = ApiErrorResponse),
         (status = 404, description = "No such playlist of this user", body = ApiErrorResponse)
     )
 )]
@@ -203,11 +281,7 @@ pub async fn delete(
     user: AuthUser,
     id: Result<Path<Id>, PathRejection>,
 ) -> Result<StatusCode, HttpError> {
-    let deleted = state
-        .playlists()
-        .delete(user.user_id, id?.0.get())
-        .await
-        .map_err(|err| HttpError::internal(&err))?;
+    let deleted = state.playlists().delete(user.user_id, id?.0.get()).await?;
     if deleted {
         Ok(StatusCode::NO_CONTENT)
     } else {
@@ -223,6 +297,8 @@ mod tests {
     use lofty::prelude::ItemKey;
     use serde_json::{Value, json};
     use tower::ServiceExt as _;
+
+    use claveso_protocol::limits::MAX_M3U_BYTES;
 
     use crate::config::Config;
     use crate::db::Database;
@@ -587,5 +663,83 @@ mod tests {
         let (_, detail) = call(&f.app, Method::GET, &uri, &f.alice, None).await;
         assert_eq!(detail["data"]["entries"].as_array().unwrap().len(), 1);
         assert_eq!(detail["data"]["playlist"]["revision"], 1);
+    }
+
+    #[tokio::test]
+    async fn imports_and_exports_m3u_over_http() {
+        let f = fixture().await;
+        let (_, created) = call(
+            &f.app,
+            Method::POST,
+            "/api/v1/playlists",
+            &f.alice,
+            Some((
+                "application/json",
+                json!({ "name": "Mix", "tracks": [f.track] }),
+            )),
+        )
+        .await;
+        let id = created["data"]["playlist"]["id"].as_str().unwrap();
+        let export_uri = format!("/api/v1/playlists/{id}/export");
+        let response = f
+            .app
+            .clone()
+            .oneshot(
+                Request::get(&export_uri)
+                    .header(header::AUTHORIZATION, format!("Bearer {}", f.alice))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(
+            response.headers()[header::CONTENT_TYPE],
+            "audio/x-mpegurl; charset=utf-8"
+        );
+        let disposition = response.headers()[header::CONTENT_DISPOSITION]
+            .to_str()
+            .unwrap();
+        assert!(
+            disposition.contains(&format!("playlist-{id}.m3u8")),
+            "{disposition}"
+        );
+        let m3u = String::from_utf8(
+            response
+                .into_body()
+                .collect()
+                .await
+                .unwrap()
+                .to_bytes()
+                .to_vec(),
+        )
+        .unwrap();
+        assert!(m3u.starts_with("#EXTM3U\n#PLAYLIST:Mix\n"), "{m3u}");
+
+        let (status, imported) = call(
+            &f.app,
+            Method::POST,
+            "/api/v1/playlists/import",
+            &f.alice,
+            Some(("application/json", json!({ "content": m3u }))),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED, "{imported}");
+        assert_eq!(imported["data"]["playlist"]["name"], "Mix");
+        assert_eq!(imported["data"]["entries"][0]["track"]["title"], "One");
+
+        let (status, reply) = call(
+            &f.app,
+            Method::POST,
+            "/api/v1/playlists/import",
+            &f.alice,
+            Some((
+                "application/json",
+                json!({ "name": "Big", "content": "a".repeat(MAX_M3U_BYTES + 1) }),
+            )),
+        )
+        .await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{reply}");
+        assert_eq!(reply["error"]["details"][0]["field"], "content");
     }
 }

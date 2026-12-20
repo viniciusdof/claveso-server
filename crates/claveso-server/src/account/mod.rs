@@ -665,10 +665,20 @@ async fn delete_history(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::num::NonZeroU32;
+
     use crate::config::Config;
+    use crate::settings::Settings;
     use crate::web::tests::{
         QUOTE_PAYLOAD, assert_payload_is_inert, get_with, location, post_form, send, signed_in,
+        signed_in_with,
     };
+
+    async fn signed_in_with_one_attempt() -> (axum::Router, AppState, String) {
+        let mut settings = Settings::default();
+        settings.auth.sign_in_attempts_per_minute = NonZeroU32::new(1).unwrap();
+        signed_in_with(Config::default(), settings).await
+    }
 
     #[tokio::test]
     async fn pages_render_for_a_signed_in_user() {
@@ -719,7 +729,7 @@ mod tests {
 
     #[tokio::test]
     async fn password_attempts_are_rate_limited() {
-        let (app, state, cookie) = signed_in(Config::default()).await;
+        let (app, state, cookie) = signed_in_with_one_attempt().await;
         let me = Some(cookie.as_str());
         let quota = state.settings().current().auth.sign_in_attempts_per_minute;
         let body = "current_password=wrong&new_password=short";
@@ -784,7 +794,7 @@ mod tests {
 
     #[tokio::test]
     async fn rename_attempts_are_rate_limited() {
-        let (app, state, cookie) = signed_in(Config::default()).await;
+        let (app, state, cookie) = signed_in_with_one_attempt().await;
         let me = Some(cookie.as_str());
         state
             .auth()

@@ -851,13 +851,14 @@ mod tests {
         assert_eq!(body["data"]["pending"], true);
 
         let mut body = body;
-        for _ in 0..200 {
-            if body["data"]["pending"] == false {
-                break;
+        tokio::time::timeout(std::time::Duration::from_secs(30), async {
+            while body["data"]["pending"] != false {
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+                body = get(uri.clone()).await.1;
             }
-            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-            body = get(uri.clone()).await.1;
-        }
+        })
+        .await
+        .expect("the background lookup did not finish");
         assert_eq!(body["data"]["pending"], false);
         assert_eq!(body["data"]["sources"], serde_json::json!(["fake"]));
         let titles: Vec<&str> = body["data"]["items"]
@@ -975,18 +976,19 @@ mod tests {
         set_similarity(&catalog.fixture, "retry").await;
         let first = metadata.similar_tracks(*user, catalog.seed, 50).await;
         assert!(first.unwrap().unwrap().pending);
-        for _ in 0..200 {
-            if metadata
+        tokio::time::timeout(std::time::Duration::from_secs(30), async {
+            while !metadata
                 .0
                 .track_failures
                 .lock()
                 .unwrap()
                 .contains_key(&catalog.seed)
             {
-                break;
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
             }
-            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-        }
+        })
+        .await
+        .expect("the failed lookup was not recorded");
         assert!(
             metadata
                 .0
@@ -999,13 +1001,16 @@ mod tests {
         set_similarity(&catalog.fixture, "found").await;
         let again = metadata.similar_tracks(*user, catalog.seed, 50).await;
         assert!(again.unwrap().unwrap().pending);
-        tokio::time::sleep(std::time::Duration::from_millis(80)).await;
+        assert!(
+            metadata.0.track_lookups.lock().unwrap().is_empty(),
+            "not asked again while cooling down"
+        );
         let rows: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM track_related WHERE track_id = ?")
             .bind(catalog.seed)
             .fetch_one(pool)
             .await
             .unwrap();
-        assert_eq!(rows, 0, "not asked again while cooling down");
+        assert_eq!(rows, 0);
 
         metadata
             .0
@@ -1017,18 +1022,21 @@ mod tests {
             .similar_tracks(*user, catalog.seed, 50)
             .await
             .unwrap();
-        for _ in 0..200 {
-            let rows: i64 =
-                sqlx::query_scalar("SELECT COUNT(*) FROM track_related WHERE track_id = ?")
-                    .bind(catalog.seed)
-                    .fetch_one(pool)
-                    .await
-                    .unwrap();
-            if rows > 0 {
-                return;
+        tokio::time::timeout(std::time::Duration::from_secs(30), async {
+            loop {
+                let rows: i64 =
+                    sqlx::query_scalar("SELECT COUNT(*) FROM track_related WHERE track_id = ?")
+                        .bind(catalog.seed)
+                        .fetch_one(pool)
+                        .await
+                        .unwrap();
+                if rows > 0 {
+                    return;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
             }
-            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-        }
-        panic!("a lookup resumes after the cooldown");
+        })
+        .await
+        .expect("a lookup resumes after the cooldown");
     }
 }

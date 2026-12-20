@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT p.user_id FROM playlists p\n               WHERE p.id = ?1\n                 AND (p.user_id = ?2\n                      OR (p.library_id IS NOT NULL AND EXISTS (\n                            SELECT 1 FROM library_permissions lp\n                            WHERE lp.library_id = p.library_id AND lp.user_id = ?2)))",
+  "describe": {
+    "columns": [
+      {
+        "name": "user_id",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "playlists",
+            "name": "user_id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": [
+      true
+    ]
+  },
+  "hash": "6d6adb4a2ebe73b271ee041489845034c93c2da8c07441fac3880bec1d86caa8"
+}

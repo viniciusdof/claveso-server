@@ -54,6 +54,9 @@ pub const MAX_PLAYLIST_OPS: usize = 1_000;
 /// Longest playlist name, in characters.
 pub const MAX_PLAYLIST_NAME_CHARS: usize = 100;
 
+/// Largest M3U/M3U8 playlist file or import body, in bytes.
+pub const MAX_M3U_BYTES: usize = 2 * 1024 * 1024;
+
 /// Most rules, groups included, in one smart playlist.
 pub const MAX_RULES: usize = 30;
 

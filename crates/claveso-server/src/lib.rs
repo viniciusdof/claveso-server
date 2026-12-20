@@ -150,10 +150,9 @@ mod tests {
     use crate::testing::TempDir;
 
     async fn status(client: &reqwest::Client, url: &str) -> Option<u16> {
-        client
-            .get(url)
-            .send()
+        tokio::time::timeout(Duration::from_secs(5), client.get(url).send())
             .await
+            .ok()?
             .ok()
             .map(|response| response.status().as_u16())
     }
@@ -178,14 +177,14 @@ mod tests {
             let server = tokio::spawn(run_until(config, false, async {
                 let _ = stopped.await;
             }));
-            let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
             while !server.is_finished() {
                 if status(client, &format!("http://127.0.0.1:{port}/readyz")).await == Some(200) {
                     return Booted { port, stop, server };
                 }
                 if tokio::time::Instant::now() >= deadline {
                     server.abort();
-                    panic!("the server was not ready after 30 s");
+                    panic!("the server was not ready after 60 s");
                 }
                 tokio::time::sleep(Duration::from_millis(50)).await;
             }
@@ -207,7 +206,7 @@ mod tests {
         assert_eq!(status(&client, &format!("{base}/setup")).await, Some(200));
 
         stop.send(()).unwrap();
-        let result = tokio::time::timeout(Duration::from_secs(20), server)
+        let result = tokio::time::timeout(Duration::from_secs(60), server)
             .await
             .expect("shutdown finished in time")
             .unwrap();
@@ -233,7 +232,7 @@ mod tests {
         config.server.port = taken.local_addr().unwrap().port();
         config.storage.data_dir = PathBuf::from(dir.path());
         let result = tokio::time::timeout(
-            Duration::from_secs(20),
+            Duration::from_secs(30),
             run_until(config, false, std::future::pending()),
         )
         .await

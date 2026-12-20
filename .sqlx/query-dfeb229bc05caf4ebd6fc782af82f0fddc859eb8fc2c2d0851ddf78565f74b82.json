@@ -1,6 +1,6 @@
 {
   "db_name": "SQLite",
-  "query": "SELECT relative_path, mtime_ns, deep_at, cover, cover_rank, sidecars, present_tracks\n         FROM scan_folders WHERE library_id = ?",
+  "query": "SELECT relative_path, mtime_ns, deep_at, cover, cover_rank, sidecars, playlists,\n                present_tracks\n         FROM scan_folders WHERE library_id = ?",
   "describe": {
     "columns": [
       {
@@ -70,8 +70,19 @@
         }
       },
       {
-        "name": "present_tracks",
+        "name": "playlists",
         "ordinal": 6,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "scan_folders",
+            "name": "playlists"
+          }
+        }
+      },
+      {
+        "name": "present_tracks",
+        "ordinal": 7,
         "type_info": "Integer",
         "origin": {
           "Table": {
@@ -91,8 +102,9 @@
       true,
       true,
       false,
+      false,
       false
     ]
   },
-  "hash": "c5d8338fb689b50cc827eda95b9e4f2407a27f5830ed1a148d1ae638331da1f8"
+  "hash": "dfeb229bc05caf4ebd6fc782af82f0fddc859eb8fc2c2d0851ddf78565f74b82"
 }

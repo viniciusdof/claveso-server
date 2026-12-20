@@ -364,6 +364,24 @@ async fn edits_playlists() {
     );
     assert_eq!(client.playlist(id).await.unwrap().entries.len(), 2);
 
+    let exported = client.export_playlist(id).await.unwrap();
+    assert!(
+        exported.starts_with("#EXTM3U\n#PLAYLIST:Road trip\n"),
+        "{exported}"
+    );
+    let imported = client
+        .import_playlist(Some("Copy"), &exported)
+        .await
+        .unwrap();
+    assert_eq!(
+        (imported.playlist.name.as_str(), imported.entries.len()),
+        ("Copy", 2)
+    );
+    assert_eq!(
+        client.playlist_export_url(id),
+        format!("{}/api/v1/playlists/{id}/export", server.url)
+    );
+
     client.delete_playlist(id).await.unwrap();
     assert!(matches!(
         client.playlist(id).await,
@@ -485,13 +503,8 @@ async fn records_history_and_lets_admins_scan() {
     assert!(root.start_scan(library).await.unwrap().is_some());
 }
 
-/// Answers one request: the head and `first`, then `rest` after `pause`.
-async fn slow_server(
-    first: &'static str,
-    rest: &'static str,
-    pause: Duration,
-) -> std::io::Result<String> {
-    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+async fn hanging_server() -> std::io::Result<String> {
+    use tokio::io::AsyncReadExt as _;
 
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
     let url = format!("http://{}", listener.local_addr()?);
@@ -501,24 +514,43 @@ async fn slow_server(
         };
         let mut request = [0u8; 1024];
         let _ = socket.read(&mut request).await;
-        let head = format!(
-            "HTTP/1.1 200 OK\r\nContent-Type: audio/flac\r\nContent-Length: {}\r\n\r\n",
-            first.len() + rest.len()
-        );
-        let _ = socket.write_all(head.as_bytes()).await;
-        let _ = socket.write_all(first.as_bytes()).await;
-        tokio::time::sleep(pause).await;
-        let _ = socket.write_all(rest.as_bytes()).await;
+        let mut closed = [0u8; 1];
+        let _ = socket.read(&mut closed).await;
     });
     Ok(url)
 }
 
+async fn gated_stream_server(
+    first: &'static str,
+) -> std::io::Result<(String, tokio::sync::oneshot::Sender<()>)> {
+    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let url = format!("http://{}", listener.local_addr()?);
+    let (release, released) = tokio::sync::oneshot::channel();
+    tokio::spawn(async move {
+        let Ok((mut socket, _)) = listener.accept().await else {
+            return;
+        };
+        let mut request = [0u8; 1024];
+        let _ = socket.read(&mut request).await;
+        let head = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: audio/flac\r\nContent-Length: {}\r\n\r\n",
+            first.len() + 2
+        );
+        let _ = socket.write_all(head.as_bytes()).await;
+        let _ = socket.write_all(first.as_bytes()).await;
+        let _ = released.await;
+        let _ = socket.write_all(b"cd").await;
+    });
+    Ok((url, release))
+}
+
 #[tokio::test]
 async fn api_calls_time_out_but_audio_streams_do_not() {
-    let pause = Duration::from_millis(400);
     let timeout = Duration::from_millis(100);
 
-    let url = slow_server("{\"data\":", "{}}", pause).await.unwrap();
+    let url = hanging_server().await.unwrap();
     let client = Client::builder(url)
         .request_timeout(timeout)
         .build()
@@ -529,13 +561,17 @@ async fn api_calls_time_out_but_audio_streams_do_not() {
         "{err:?}"
     );
 
-    let url = slow_server("ab", "cd", pause).await.unwrap();
+    let (url, release) = gated_stream_server("ab").await.unwrap();
     let client = Client::builder(url)
         .request_timeout(timeout)
         .build()
         .unwrap();
     let mut stream = client.stream(Id::from(1), 0).await.unwrap();
-    let mut audio = Vec::new();
+    let first = stream.chunk().await.unwrap().unwrap();
+    assert_eq!(&first[..], b"ab");
+    tokio::time::sleep(timeout * 3).await;
+    release.send(()).unwrap();
+    let mut audio = first.to_vec();
     while let Some(chunk) = stream.chunk().await.unwrap() {
         audio.extend_from_slice(&chunk);
     }

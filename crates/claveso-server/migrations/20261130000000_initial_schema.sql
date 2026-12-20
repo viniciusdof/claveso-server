@@ -91,6 +91,7 @@ CREATE TABLE scan_folders (
     cover          TEXT,
     cover_rank     INTEGER,
     sidecars       TEXT    NOT NULL DEFAULT '[]' CHECK (json_valid(sidecars)),
+    playlists      TEXT    NOT NULL DEFAULT '[]' CHECK (json_valid(playlists)),
     present_tracks INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (library_id, relative_path)
 ) STRICT, WITHOUT ROWID;
@@ -350,16 +351,22 @@ CREATE TRIGGER albums_external_ids_delete AFTER DELETE ON albums BEGIN
 END;
 
 CREATE TABLE playlists (
-    id         INTEGER PRIMARY KEY,
-    user_id    INTEGER NOT NULL REFERENCES users (id) ON DELETE CASCADE,
-    name       TEXT    NOT NULL,
-    rules      TEXT    CHECK (rules IS NULL OR json_valid(rules)),
-    revision   INTEGER NOT NULL DEFAULT 0,
-    created_at INTEGER NOT NULL,
-    updated_at INTEGER NOT NULL
+    id          INTEGER PRIMARY KEY,
+    user_id     INTEGER REFERENCES users (id) ON DELETE CASCADE,
+    library_id  INTEGER REFERENCES libraries (id) ON DELETE CASCADE,
+    source_path TEXT,
+    name        TEXT    NOT NULL,
+    rules       TEXT    CHECK (rules IS NULL OR json_valid(rules)),
+    revision    INTEGER NOT NULL DEFAULT 0,
+    created_at  INTEGER NOT NULL,
+    updated_at  INTEGER NOT NULL,
+    CHECK ((user_id IS NOT NULL AND library_id IS NULL AND source_path IS NULL)
+        OR (user_id IS NULL AND library_id IS NOT NULL AND source_path IS NOT NULL))
 ) STRICT;
 
 CREATE INDEX playlists_user_id_idx ON playlists (user_id);
+CREATE UNIQUE INDEX playlists_library_source_idx ON playlists (library_id, source_path)
+    WHERE library_id IS NOT NULL;
 
 CREATE TABLE playlist_tracks (
     playlist_id INTEGER NOT NULL REFERENCES playlists (id) ON DELETE CASCADE,

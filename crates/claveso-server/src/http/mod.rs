@@ -136,10 +136,14 @@ fn api_routes() -> OpenApiRouter<AppState> {
             routes!(playlists::list, playlists::create)
                 .layer(DefaultBodyLimit::max(limits::MAX_PLAYLIST_BODY_BYTES)),
         )
+        .routes(routes!(playlists::import).layer(DefaultBodyLimit::max(
+            limits::MAX_PLAYLIST_IMPORT_BODY_BYTES,
+        )))
         .routes(
             routes!(playlists::get, playlists::patch, playlists::delete)
                 .layer(DefaultBodyLimit::max(limits::MAX_PLAYLIST_BODY_BYTES)),
         )
+        .routes(routes!(playlists::export))
         .routes(routes!(connectors::list_connectors))
         .routes(routes!(connectors::list_connections))
         .routes(routes!(
@@ -161,6 +165,11 @@ fn build_router_with(state: AppState, request_timeout: Duration) -> Result<Route
     let (router, api) = api_routes().with_state(state).split_for_parts();
 
     let router = router.merge(admin).merge(account).merge(web);
+    #[cfg(test)]
+    let router = router.route(
+        "/__test__/hang",
+        get(|| async { std::future::pending::<axum::http::StatusCode>().await }),
+    );
     let mut api = api;
     if let Some(url) = &public_url {
         api.servers = Some(vec![utoipa::openapi::Server::new(url)]);
@@ -410,41 +419,20 @@ mod tests {
     #[tokio::test]
     async fn the_request_timeout_is_wired_into_the_router() {
         let state = test_state(Config::default()).await;
-        state
-            .auth()
-            .create_user("alice", "password", false)
-            .await
-            .unwrap();
-        let sign_in = |app: &Router| {
-            app.clone().oneshot(
-                Request::post("/api/v1/auth/sign-in")
-                    .header(header::CONTENT_TYPE, "application/json")
-                    .extension(axum::extract::ConnectInfo(
-                        "192.0.2.1:1".parse::<std::net::SocketAddr>().unwrap(),
-                    ))
-                    .body(Body::from(
-                        serde_json::json!({
-                            "username": "alice",
-                            "password": "wrong",
-                            "device_name": "phone",
-                        })
-                        .to_string(),
-                    ))
-                    .unwrap(),
-            )
-        };
 
         let impatient = build_router_with(state.clone(), Duration::from_millis(1)).unwrap();
-        assert_eq!(
-            sign_in(&impatient).await.unwrap().status(),
-            StatusCode::REQUEST_TIMEOUT
-        );
+        let response = impatient
+            .oneshot(Request::get("/__test__/hang").body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::REQUEST_TIMEOUT);
 
         let patient = build_router(state).unwrap();
-        assert_eq!(
-            sign_in(&patient).await.unwrap().status(),
-            StatusCode::UNAUTHORIZED
-        );
+        let response = patient
+            .oneshot(Request::get("/healthz").body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
     }
 
     #[tokio::test]
