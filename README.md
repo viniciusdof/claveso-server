@@ -89,7 +89,7 @@ podman run -d --name claveso \
   -p 3000:3000 \
   -v claveso-data:/data \
   -v /path/to/music:/music:ro \
-  ghcr.io/viniciusdof/claveso-server:0.1.0
+  ghcr.io/viniciusdof/claveso-server:0.1.1
 ```
 
 ### Release binary
@@ -243,7 +243,7 @@ Using the Rust SDK from git (it is not on crates.io yet):
 
 ```toml
 [dependencies]
-claveso-sdk = { git = "https://github.com/viniciusdof/claveso-server.git", tag = "v0.1.0" }
+claveso-sdk = { git = "https://github.com/viniciusdof/claveso-server.git", tag = "v0.1.1" }
 ```
 
 ## Observability
