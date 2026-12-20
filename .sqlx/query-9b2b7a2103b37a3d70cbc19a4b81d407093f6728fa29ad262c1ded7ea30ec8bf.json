@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "DELETE FROM artist_related WHERE connector_id = ?1 AND items = '[]'",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": []
+  },
+  "hash": "9b2b7a2103b37a3d70cbc19a4b81d407093f6728fa29ad262c1ded7ea30ec8bf"
+}

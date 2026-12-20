@@ -252,6 +252,19 @@ impl MetadataService {
         .await?;
         Ok(())
     }
+
+    #[tracing::instrument(skip(self), err(level = "info"))]
+    pub async fn forget_related_misses(&self, connector_id: &str) -> Result<(), sqlx::Error> {
+        sqlx::query!(
+            "DELETE FROM artist_related WHERE connector_id = ?1 AND items = '[]'",
+            connector_id,
+        )
+        .with_operation("DELETE", "artist_related")
+        .execute(self.0.db.pool())
+        .await?;
+        Ok(())
+    }
+
     #[tracing::instrument(skip(self), err(level = "info"))]
     pub async fn similar_artists(
         &self,
@@ -773,6 +786,12 @@ mod tests {
         let top = metadata.top_tracks(*user, *artist, 50).await.unwrap();
         let top = top.unwrap();
         assert_eq!((top.ids.len(), top.pending), (0, false), "a cached miss");
+
+        set_similarity(&catalog.fixture, "found").await;
+        metadata.forget_related_misses("fake").await.unwrap();
+        metadata.run_once().await;
+        let top = metadata.top_tracks(*user, *artist, 50).await.unwrap();
+        assert_eq!(top.unwrap().ids, catalog.owned, "asked again");
     }
 
     #[tokio::test]

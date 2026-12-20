@@ -2,9 +2,10 @@
 
 use claveso_connector::{
     Account, AccountKind, AccountLinker, AlbumMetadata, AlbumQuery, ArtistLookup, ArtistMetadata,
-    ArtistQuery, CONNECTOR_API_VERSION, Capability, ConfigSchema, Connector, Host, HttpRequest,
-    LinkedAccount, Listen, ListenReport, ListenSink, Manifest, MetadataSource, NetworkPolicy,
-    NowPlaying, Outcome, RelatedTrack, SimilarArtist, SimilaritySource, TrackRef, async_trait,
+    ArtistQuery, CONNECTOR_API_VERSION, Capability, ConfigField, ConfigFieldKind, ConfigSchema,
+    Connector, Host, HttpRequest, LinkedAccount, Listen, ListenReport, ListenSink, Manifest,
+    MetadataSource, NetworkPolicy, NowPlaying, Outcome, RelatedTrack, SimilarArtist,
+    SimilaritySource, TrackRef, async_trait,
 };
 use std::collections::HashSet;
 
@@ -17,6 +18,7 @@ const API: &str = "https://api.listenbrainz.org";
 const LABS: &str = "https://labs.api.listenbrainz.org";
 const ALGORITHM: &str =
     "session_based_days_9000_session_300_contribution_5_threshold_15_limit_50_skip_30";
+const TOKEN: &str = "token";
 const SIMILAR_LIMIT: usize = 100;
 const TOP_LIMIT: usize = 50;
 const UNEXPECTED_DATA: &str = "ListenBrainz returned data where none was expected";
@@ -56,7 +58,19 @@ impl ListenBrainzConnector {
                     ],
                     min_interval_ms: 200,
                 },
-                server_config: ConfigSchema { fields: Vec::new() },
+                server_config: ConfigSchema {
+                    fields: vec![ConfigField {
+                        key: TOKEN.to_owned(),
+                        label: "User token".to_owned(),
+                        help: Some(
+                            "Needed for top tracks only. Create one at https://listenbrainz.org/settings/."
+                                .to_owned(),
+                        ),
+                        kind: ConfigFieldKind::Secret,
+                        required: false,
+                        default: None,
+                    }],
+                },
                 user_config: ConfigSchema { fields: Vec::new() },
                 account: AccountKind::Token {
                     help: "Create a token at https://listenbrainz.org/settings/.".to_owned(),
@@ -252,8 +266,8 @@ async fn import(cx: &dyn Host, account: &Account, listens: &[&Listen]) -> Outcom
     }
 }
 
-async fn get<T: DeserializeOwned>(cx: &dyn Host, url: String) -> Outcome<T> {
-    match cx.http(HttpRequest::get(url)).await {
+async fn get<T: DeserializeOwned>(cx: &dyn Host, request: HttpRequest) -> Outcome<T> {
+    match cx.http(request).await {
         Outcome::Found(response) => match response.status {
             200..=299 => match serde_json::from_slice::<T>(&response.body) {
                 Ok(value) => Outcome::Found(value),
@@ -298,7 +312,7 @@ impl MetadataSource for ListenBrainzConnector {
             "{API}/1/metadata/artist/?artist_mbids={}",
             percent_encode(mbid)
         );
-        let entries = match get::<Vec<ArtistLink>>(cx, url).await {
+        let entries = match get::<Vec<ArtistLink>>(cx, HttpRequest::get(url)).await {
             Outcome::Found(entries) => entries,
             outcome => return other(outcome, UNEXPECTED_DATA),
         };
@@ -368,7 +382,7 @@ impl SimilaritySource for ListenBrainzConnector {
             "{LABS}/similar-artists/json?artist_mbids={}&algorithm={ALGORITHM}",
             percent_encode(mbid)
         );
-        let mut entries = match get::<Vec<SimilarArtistEntry>>(cx, url).await {
+        let mut entries = match get::<Vec<SimilarArtistEntry>>(cx, HttpRequest::get(url)).await {
             Outcome::Found(entries) => entries,
             outcome => return other(outcome, UNEXPECTED_DATA),
         };
@@ -400,12 +414,21 @@ impl SimilaritySource for ListenBrainzConnector {
         let Some(mbid) = usable_mbid(artist.musicbrainz_id.as_deref()) else {
             return Outcome::NotFound;
         };
+        let Some(token) = cx.server_secret(TOKEN).filter(|token| !token.is_empty()) else {
+            return Outcome::NotFound;
+        };
         let url = format!(
             "{API}/1/popularity/top-recordings-for-artist/{}",
             percent_encode(mbid)
         );
-        let entries = match get::<Vec<TopRecording>>(cx, url).await {
+        let request = authorized(HttpRequest::get(url), &token);
+        let entries = match get::<Vec<TopRecording>>(cx, request).await {
             Outcome::Found(entries) => entries,
+            Outcome::Unauthorized => {
+                return Outcome::Failed {
+                    reason: "ListenBrainz rejected the server's user token".to_owned(),
+                };
+            }
             outcome => return other(outcome, UNEXPECTED_DATA),
         };
         let tracks: Vec<RelatedTrack> = entries
@@ -433,7 +456,7 @@ impl SimilaritySource for ListenBrainzConnector {
             "{LABS}/similar-recordings/json?recording_mbids={}&algorithm={ALGORITHM}",
             percent_encode(mbid)
         );
-        let mut entries = match get::<Vec<SimilarRecording>>(cx, url).await {
+        let mut entries = match get::<Vec<SimilarRecording>>(cx, HttpRequest::get(url)).await {
             Outcome::Found(entries) => entries,
             outcome => return other(outcome, UNEXPECTED_DATA),
         };
@@ -866,7 +889,8 @@ mod tests {
                     {"recording_mbid":"r4","recording_name":"","artist_credit_name":"C","score":99}]"#,
             ),
             json(200, "[]"),
-        ]);
+        ])
+        .with_secret(TOKEN, "server-token");
         let connector = ListenBrainzConnector::new();
         let similarity = connector.similarity().unwrap();
         let mbid = Some("artist-mbid");
@@ -916,11 +940,17 @@ mod tests {
                 ("Two", "A", Some("r2"))
             ]
         );
-        let urls: Vec<String> = host
-            .take_requests()
-            .into_iter()
-            .map(|request| request.url)
+        let requests = host.take_requests();
+        let tokens: Vec<bool> = requests
+            .iter()
+            .map(|request| {
+                request
+                    .headers
+                    .contains(&("authorization".to_owned(), "Token server-token".to_owned()))
+            })
             .collect();
+        assert_eq!(tokens, [false, true, false]);
+        let urls: Vec<String> = requests.into_iter().map(|request| request.url).collect();
         assert_eq!(
             urls,
             [
@@ -938,7 +968,8 @@ mod tests {
 
     #[tokio::test]
     async fn metadata_errors_are_reported_and_unreadable_answers_fail() {
-        let host = ScriptedHost::new(vec![json(500, ""), json(200, "not json"), json(404, "{}")]);
+        let host = ScriptedHost::new(vec![json(500, ""), json(200, "not json"), json(404, "{}")])
+            .with_secret(TOKEN, "server-token");
         let connector = ListenBrainzConnector::new();
         let mbid = Some("artist-mbid");
         assert!(matches!(
@@ -965,6 +996,24 @@ mod tests {
                 .await,
             Outcome::NotFound
         );
+    }
+
+    #[tokio::test]
+    async fn top_tracks_need_a_token_and_report_a_rejected_one() {
+        let connector = ListenBrainzConnector::new();
+        let artist = || artist_lookup(Some("artist-mbid"));
+        let without = ScriptedHost::new(Vec::new());
+        assert_eq!(
+            connector.top_tracks(&without, artist()).await,
+            Outcome::NotFound
+        );
+        assert_eq!(without.take_requests().len(), 0);
+
+        let rejected = ScriptedHost::new(vec![json(401, "")]).with_secret(TOKEN, "revoked");
+        assert!(matches!(
+            connector.top_tracks(&rejected, artist()).await,
+            Outcome::Failed { reason } if reason.contains("token")
+        ));
     }
 
     #[tokio::test]

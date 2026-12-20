@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT al.id AS \"id!\" FROM albums al\n               WHERE al.missing_at IS NULL\n                 AND (al.cover_path IS NOT NULL\n                      OR EXISTS (SELECT 1 FROM album_artwork aw\n                                 WHERE aw.album_id = al.id AND aw.path IS NOT NULL))\n               ORDER BY al.id DESC",
+  "describe": {
+    "columns": [
+      {
+        "name": "id!",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "albums",
+            "name": "id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 0
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "b818609426c7d519f54e88cd8047ffaea23d6f6a6a9f8999761b1c58ec5b5d90"
+}

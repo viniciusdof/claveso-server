@@ -5,22 +5,27 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex as StdMutex, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use claveso_protocol::limits::COVER_SIZES;
 use image::codecs::jpeg::JpegEncoder;
 use image::{ImageError, ImageReader, Limits};
 use sha2::{Digest as _, Sha256};
 use sqlx_otel::QueryAnnotateExt as _;
 use thiserror::Error;
 use tokio::io::{AsyncReadExt as _, AsyncSeekExt as _};
-use tokio::sync::{Mutex as AsyncMutex, OwnedMutexGuard, Semaphore};
+use tokio::sync::{Mutex as AsyncMutex, OwnedMutexGuard, Semaphore, watch};
+use tokio_util::sync::CancellationToken;
+use tokio_util::task::TaskTracker;
 use uuid::Uuid;
 
 use super::tags;
 use crate::db::Database;
 use crate::library::resolve_inside;
 use crate::metrics::{ArtworkOutcome, Metrics};
+use crate::settings::SettingsService;
 
 const MAX_DECODE_BYTES: u64 = 128 * 1024 * 1024;
 const MAX_COVER_BYTES: u64 = 32 * 1024 * 1024;
+const MAX_DECODES: usize = 4;
 const REMOTE_FILE: &str = "remote";
 const ARTIST_DIR_PREFIX: &str = "artist-";
 const TEMPORARY_PREFIX: &str = "tmp-";
@@ -104,19 +109,109 @@ pub struct ArtworkService {
     metrics: Metrics,
     decode_permits: Arc<Semaphore>,
     flights: Arc<Flights>,
+    cancel: CancellationToken,
+    tasks: TaskTracker,
 }
 
 impl ArtworkService {
     #[must_use]
     pub fn new(db: Database, cache_dir: PathBuf, metrics: Metrics) -> Self {
-        let permits = std::thread::available_parallelism().map_or(1, NonZeroUsize::get);
+        let permits = std::thread::available_parallelism()
+            .map_or(1, NonZeroUsize::get)
+            .min(MAX_DECODES);
         Self {
             db,
             cache_dir,
             metrics,
             decode_permits: Arc::new(Semaphore::new(permits)),
             flights: Arc::default(),
+            cancel: CancellationToken::new(),
+            tasks: TaskTracker::new(),
         }
+    }
+
+    pub fn start(&self, settings: SettingsService, mut scans: watch::Receiver<u64>) {
+        let service = self.clone();
+        self.tasks.spawn(async move {
+            loop {
+                scans.borrow_and_update();
+                let max_bytes = settings.current().storage.cover_cache_max_bytes();
+                tokio::select! {
+                    () = service.cancel.cancelled() => return,
+                    warmed = service.warm(max_bytes) => if let Err(err) = warmed {
+                        tracing::warn!(error = %err, "cannot render covers ahead of time");
+                    },
+                }
+                tokio::select! {
+                    () = service.cancel.cancelled() => return,
+                    changed = scans.changed() => if changed.is_err() { return },
+                }
+            }
+        });
+    }
+
+    pub async fn shutdown(&self) {
+        self.cancel.cancel();
+        self.tasks.close();
+        self.tasks.wait().await;
+    }
+
+    #[tracing::instrument(
+        name = "artwork.warm",
+        skip(self),
+        fields(rendered),
+        err(level = "info")
+    )]
+    pub async fn warm(&self, max_bytes: Option<u64>) -> Result<u64, ArtworkError> {
+        let albums = sqlx::query_scalar!(
+            r#"SELECT al.id AS "id!" FROM albums al
+               WHERE al.missing_at IS NULL
+                 AND (al.cover_path IS NOT NULL
+                      OR EXISTS (SELECT 1 FROM album_artwork aw
+                                 WHERE aw.album_id = al.id AND aw.path IS NOT NULL))
+               ORDER BY al.id DESC"#
+        )
+        .with_operation("SELECT", "albums")
+        .fetch_all(self.db.pool())
+        .await?;
+        let dir = self.cache_dir.clone();
+        let (mut used, _) = tokio::task::spawn_blocking(move || trim(&dir, None)).await??;
+        let budget = max_bytes.map_or(u64::MAX, |max| max / 10 * 8);
+        let mut rendered = 0;
+        'albums: for album_id in albums {
+            for size in COVER_SIZES {
+                if used >= budget {
+                    break 'albums;
+                }
+                match self.warm_album(album_id, size).await {
+                    Ok(Some(bytes)) => {
+                        used += bytes;
+                        rendered += 1;
+                    }
+                    Ok(None) => {}
+                    Err(ArtworkError::Database(err)) => return Err(err.into()),
+                    Err(err) => {
+                        tracing::info!(error = %err, album_id, "cannot render a cover ahead of time");
+                    }
+                }
+            }
+        }
+        tracing::Span::current().record("rendered", rendered);
+        Ok(rendered)
+    }
+
+    async fn warm_album(&self, album_id: i64, size: u32) -> Result<Option<u64>, ArtworkError> {
+        let Some(source) = self.album_cover(None, album_id, Some(size)).await? else {
+            return Ok(None);
+        };
+        let cached = self
+            .cache_dir
+            .join(source.owner.dir_name())
+            .join(thumbnail_name(size, &source.etag));
+        if tokio::fs::try_exists(cached).await? {
+            return Ok(None);
+        }
+        Ok(self.render(&source).await?.map(|image| image.len))
     }
 
     /// `viewer` limits to libraries that user can open; `None` is an admin, who sees all.
@@ -242,7 +337,7 @@ impl ArtworkService {
         };
 
         let dir = self.cache_dir.join(source.owner.dir_name());
-        let name = format!("{size}-{}.jpg", source.etag);
+        let name = thumbnail_name(size, &source.etag);
         let cached = dir.join(&name);
         if let Some(image) = self.cached(&cached).await? {
             return Ok(Some(image));
@@ -458,6 +553,10 @@ fn cover_etag(file: &str, size: Option<u32>) -> String {
         Some(size) => format!("{file}\u{1f}{size}\u{1f}{THUMBNAIL_VERSION}\u{1f}{JPEG_QUALITY}"),
     };
     tags::hex(&Sha256::digest(key.as_bytes())[..12])
+}
+
+fn thumbnail_name(size: u32, etag: &str) -> String {
+    format!("{size}-{etag}.jpg")
 }
 
 /// Returns the cache size left and how many files were removed.

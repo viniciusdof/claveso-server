@@ -226,7 +226,12 @@ pub(super) async fn save_config(
     };
     let values = config_form_values(&entry.manifest().server_config, &fields);
     match state.connectors().set_server_config(&id, &values).await {
-        Ok(()) => Redirect::to("/admin/connectors?saved=true").into_response(),
+        Ok(()) => {
+            if let Err(err) = state.metadata().forget_related_misses(&id).await {
+                tracing::warn!(error = %err, connector = id, "cannot forget cached misses");
+            }
+            Redirect::to("/admin/connectors?saved=true").into_response()
+        }
         Err(err) => render(
             StatusCode::UNPROCESSABLE_ENTITY,
             &view(

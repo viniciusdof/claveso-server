@@ -210,7 +210,7 @@ Connectors link Claveso to external services. Each is off until an admin enables
 
 | Connector    | Provides                                                                          | Setup                                                              |
 | ------------ | --------------------------------------------------------------------------------- | ------------------------------------------------------------------ |
-| ListenBrainz | Listens, now playing, artist links, similar artists and tracks, top tracks        | Users paste a token for scrobbling; metadata needs no account      |
+| ListenBrainz | Listens, now playing, artist links, similar artists and tracks, top tracks        | Users paste a token for scrobbling; admin adds one for top tracks  |
 | Last.fm      | Listens, now playing, metadata, artwork, similar artists and tracks, top tracks   | Admin adds an API key and secret; users sign in with OAuth         |
 | LRCLIB       | Synced and plain lyrics                                                           | Nothing                                                            |
 | Deezer       | Artist images, similar artists, top tracks                                        | Nothing                                                            |

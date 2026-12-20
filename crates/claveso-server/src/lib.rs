@@ -78,6 +78,9 @@ pub async fn run_until(
     state.listens().start(state.connect().subscribe_started());
     state.lyrics().start();
     state.metadata().start();
+    state
+        .artwork()
+        .start(state.settings().clone(), state.scanner().finished());
     if state.streaming().available().await {
         state.analysis().start(state.scanner().finished());
     } else {
@@ -96,6 +99,7 @@ pub async fn run_until(
     let result = serve(addr, state.clone(), stop).await;
     state.streaming().shutdown().await;
     state.analysis().shutdown().await;
+    state.artwork().shutdown().await;
     state.connect().shutdown().await;
     state.watcher().shutdown().await;
     state.scanner().shutdown().await;

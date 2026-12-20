@@ -1800,6 +1800,47 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn covers_are_rendered_ahead_of_requests_within_the_cache_budget() {
+        let CoverFixture {
+            dir,
+            artwork,
+            db,
+            album_id,
+            ..
+        } = cover_fixture().await;
+        assert_eq!(artwork.warm(Some(1)).await.unwrap(), 0, "no room");
+        assert_eq!(artwork.warm(None).await.unwrap(), 2, "one per size");
+        assert_eq!(artwork.warm(None).await.unwrap(), 0, "already rendered");
+
+        let cache = dir.join("data/cache/covers").join(&album_id);
+        let rendered = || std::fs::read_dir(&cache).map_or(0, Iterator::count);
+        assert_eq!(rendered(), 2);
+        std::fs::remove_dir_all(&cache).unwrap();
+
+        let (scans, finished) = tokio::sync::watch::channel(0_u64);
+        let settings = crate::settings::SettingsService::new(
+            db,
+            crate::metrics::Metrics::new(),
+            Settings::default(),
+        );
+        artwork.start(settings, finished);
+        for pass in 1..=2 {
+            tokio::time::timeout(std::time::Duration::from_secs(30), async {
+                while rendered() < 2 {
+                    tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+                }
+            })
+            .await
+            .expect("the covers were never rendered");
+            if pass == 1 {
+                std::fs::remove_dir_all(&cache).unwrap();
+                scans.send_replace(1);
+            }
+        }
+        artwork.shutdown().await;
+    }
+
+    #[tokio::test]
     async fn oversized_covers_are_missing_and_originals_are_streamed() {
         let CoverFixture {
             dir,

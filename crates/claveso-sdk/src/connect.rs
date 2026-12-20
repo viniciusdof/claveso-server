@@ -1,6 +1,7 @@
 //! Connect session runtime: keeps a live copy of the user's playback session.
 
 use std::collections::HashMap;
+use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use claveso_protocol::connect::{HELLO_TIMEOUT, IDLE_TIMEOUT, PING_INTERVAL};
@@ -8,14 +9,16 @@ use claveso_protocol::{
     ClientMessage, ConnectDevice, Id, Invitations, ServerMessage, SessionCommand, SessionState,
 };
 use futures_util::{SinkExt as _, StreamExt as _};
+use rustls_platform_verifier::BuilderVerifierExt as _;
 use tokio::net::TcpStream;
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::time::{Instant, interval, sleep, timeout};
 use tokio_tungstenite::tungstenite::client::IntoClientRequest as _;
+use tokio_tungstenite::tungstenite::error::TlsError;
 use tokio_tungstenite::tungstenite::http::HeaderValue;
 use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
-use tokio_tungstenite::tungstenite::{Message, Utf8Bytes};
-use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
+use tokio_tungstenite::tungstenite::{Error as WsError, Message, Utf8Bytes};
+use tokio_tungstenite::{Connector, MaybeTlsStream, WebSocketStream};
 
 use crate::SdkError;
 
@@ -85,6 +88,7 @@ impl Connect {
             token,
             player,
             backoff,
+            connector: tls_connector()?,
         };
         let (ws, state) = dial.open().await?;
         let (state_tx, state) = watch::channel(state);
@@ -154,6 +158,23 @@ struct Dial {
     token: Option<String>,
     player: bool,
     backoff: Backoff,
+    connector: Connector,
+}
+
+fn tls_connector() -> Result<Connector, SdkError> {
+    let config = rustls::ClientConfig::builder_with_provider(Arc::new(
+        rustls::crypto::aws_lc_rs::default_provider(),
+    ))
+    .with_safe_default_protocol_versions()
+    .map_err(tls_error)?
+    .with_platform_verifier()
+    .map_err(tls_error)?
+    .with_no_client_auth();
+    Ok(Connector::Rustls(Arc::new(config)))
+}
+
+fn tls_error(err: rustls::Error) -> SdkError {
+    SdkError::from_websocket(WsError::Tls(TlsError::Rustls(Box::new(err))))
 }
 
 impl Dial {
@@ -174,9 +195,14 @@ impl Dial {
         {
             request.headers_mut().insert("authorization", value);
         }
-        let (mut ws, _) = tokio_tungstenite::connect_async(request)
-            .await
-            .map_err(SdkError::from_websocket)?;
+        let (mut ws, _) = tokio_tungstenite::connect_async_tls_with_config(
+            request,
+            None,
+            false,
+            Some(self.connector.clone()),
+        )
+        .await
+        .map_err(SdkError::from_websocket)?;
         let sent = local_now_ms();
         let hello = ClientMessage::Hello {
             player: self.player,

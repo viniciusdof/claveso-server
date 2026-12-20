@@ -23,7 +23,8 @@ COPY --from=build /src/crates/claveso-protocol/LICENSE /usr/local/share/claveso/
 COPY --from=build /src/crates/claveso-connector/LICENSE /usr/local/share/claveso/licenses/MIT-claveso-connector.txt
 
 ENV CLAVESO_SERVER_HOST=0.0.0.0 \
-    CLAVESO_STORAGE_DATA_DIR=/data
+    CLAVESO_STORAGE_DATA_DIR=/data \
+    MALLOC_MMAP_THRESHOLD_=1048576
 
 USER claveso
 WORKDIR /data

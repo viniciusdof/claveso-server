@@ -10,16 +10,19 @@ bytes.workspace = true
 claveso-protocol.workspace = true
 futures-util.workspace = true
 reqwest.workspace = true
+rustls.workspace = true
+rustls-platform-verifier.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
 tokio = { workspace = true, features = ["time"] }
-tokio-tungstenite = { workspace = true, features = ["rustls-tls-native-roots"] }
+tokio-tungstenite = { workspace = true, features = ["__rustls-tls"] }
 
 [dev-dependencies]
 axum.workspace = true
 claveso-server.workspace = true
 tokio = { workspace = true, features = ["io-util"] }
+tokio-rustls.workspace = true
 
 [lints]
 workspace = true
